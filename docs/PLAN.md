@@ -118,6 +118,9 @@ The two things that can sink the project are checked before anything else.
 - [ ] Decide recurrence handling: sync series masters and expand RRULEs
   locally, or sync expanded `singleEvents` (`syncToken` cannot be combined
   with `timeMin`/`timeMax`, so the expanded form is unbounded).
+  Recommended (2026-11-13, not yet confirmed): masters plus their
+  exceptions with `syncToken`, expanded locally for the visible range;
+  exceptions keyed on `iCalUID` + `originalStartTime`.
 - [ ] Sync per account: `calendarList`, incremental `events.list` with
   `syncToken`; `status: cancelled` deletes locally; on 410 clear that
   calendar's local data and resync fully; offline start from the store.
