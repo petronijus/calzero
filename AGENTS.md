@@ -1,0 +1,84 @@
+# chronos — instructions for coding agents
+
+chronos is a native, keyboard-first Google Calendar client for the Linux
+desktop (Omarchy/Hyprland, Wayland), written in Rust with GPUI. It replaces
+an Electron app that stays open all day: dense week and day views, fast
+event creation and editing from the keyboard, guests and availability, for
+two Google accounts (personal and a Google Workspace work account). No
+Notion integration, no borrowed branding. This file is for every coding
+agent (Claude Code, Cursor, Codex, …); humans start at `README.md`.
+
+Read `docs/PLAN.md` for the current phase before starting work, and
+`docs/research/` for the analysis of the app it replaces (input for the
+design, not a spec to copy).
+
+## Hard rules
+
+- **No remote write without a user action.** Sync only reads; every
+  insert, update, patch, move, delete or RSVP sent to Google traces back to
+  one explicit user action. Updates, patches, moves and deletes send
+  `If-Match: <etag>`; a 412 is a conflict shown to the user, never retried
+  without the etag. A missing or stale local cache never causes a remote
+  delete.
+- **No unconfirmed invitation e-mail.** Every write sets `sendUpdates`
+  explicitly (RSVPs and `events.move` included); `none` unless the user
+  confirmed notifying guests in that action. No shortcut sends e-mail
+  without asking.
+- **Time correctness.** UTC instants plus an IANA zone for timed events (an
+  event with an offset but no `timeZone` takes its calendar's zone); civil
+  dates with an exclusive end for all-day events; recurring edits say which
+  instances they touch.
+- **The UI thread never blocks.** Network, disk and keyring work runs off
+  it; views render from the local store.
+- **Keyboard first.** Every user-facing action has a shortcut in the
+  keymap, and an entry in the command menu once it exists (phase 4).
+- **Secrets.** OAuth tokens only in the Secret Service keyring; no tokens
+  in logs. The desktop OAuth client's secret is not confidential to Google
+  (it ships inside the binary), but it still stays out of the repo: it
+  lives in 1Password and is injected at build time.
+- No Notion (or any other product's) branding, icons or assets.
+- All code, comments, docs, logs, commit messages and UI strings are in
+  English.
+
+## Commands
+
+`just` is the only entry point; `just` alone lists every recipe.
+
+| Command | What it does |
+|---|---|
+| `just setup` | check the toolchain, install git hooks, fetch dependencies |
+| `just check` | fast lane: formatting, clippy, docs check, unit tests |
+| `just ci` | full gate: `just check` plus an optimised build |
+| `just fmt` | format everything (`tools/dev/format.sh`) |
+| `just test` | unit tests only |
+| `just run` | run the app (debug build) |
+| `just build` | optimised build (`target/release/chronos`) |
+| `just doctor` | check this machine against the pins below |
+
+There is no hosted CI. `just ci` is the CI, run on the Omarchy desktop. A
+change is done when `just ci` is green; a change to remote writes also
+needs a manual run against a test calendar.
+
+## Layout
+
+```
+src/lib.rs     library: everything testable without a window
+src/layout.rs  side-by-side layout of overlapping events in a day column
+src/main.rs    entry point (the GPUI app arrives in phase 0)
+tools/dev/     formatter, docs check, commit-msg check, toolchain doctor
+docs/          PLAN.md (phases, status), development.md, research/
+```
+
+## Conventions
+
+- Conventional Commits (`type(scope): summary`, ≤ 72 characters), enforced
+  by the commit-msg hook. Scopes: layout, sync, ui, auth, store, dev, docs.
+- Toolchain pins: Rust stable ≥ 1.99 (edition 2024); GPUI's system
+  libraries on Linux (Vulkan loader, Wayland, xkbcommon, fontconfig,
+  freetype). `just doctor` checks them.
+- Formatting is automatic (pre-commit hook): rustfmt (`rustfmt.toml`) and,
+  for the Python dev tooling, ruff (`ruff.toml`).
+- Git identity: personal (`petronijus`), repo private on GitHub.
+- Dates in docs: YYYY-MM-DD, Europe/Prague.
+
+Details, per-OS setup and troubleshooting: `docs/development.md`.

@@ -1,0 +1,61 @@
+# chronos task runner — https://just.systems. `just` lists the recipes.
+# The fast lane (`just check`) is what the pre-push hook and the Claude Code
+# Stop hook run; `just ci` is the full gate before a change counts as done.
+# There is no hosted CI: these recipes are the CI, run on the Omarchy desktop.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+# List the recipes
+default:
+    @just --list --unsorted
+
+# ── setup ────────────────────────────────────────────────────────────────
+
+# One-time setup of a clone on a new machine (idempotent)
+setup: doctor
+    lefthook install
+    cargo fetch --locked
+
+# Check this machine against the pinned toolchain
+doctor:
+    tools/dev/doctor.sh
+
+# ── fast lane (≲ 1 min once the dependency cache is warm) ───────────────
+
+# Formatting, clippy, the docs check and the unit tests
+check: fmt-check lint lint-docs test
+
+# Format every source file in place
+fmt:
+    tools/dev/format.sh --all
+
+# Fail if any source file is not formatted
+fmt-check:
+    tools/dev/format.sh --check --all
+
+# Clippy on every target, warnings are errors
+lint:
+    cargo clippy --locked --all-targets -- -D warnings
+
+# Docs name only recipes, files, headings and imports that exist
+lint-docs:
+    tools/dev/docs-check.py
+
+# Unit tests (library and binary)
+test:
+    cargo test --locked
+
+# ── full gate ────────────────────────────────────────────────────────────
+
+# Everything: the fast lane plus an optimised build of the app
+ci: check build
+
+# ── everyday ─────────────────────────────────────────────────────────────
+
+# Optimised build (target/release/chronos)
+build:
+    cargo build --locked --release
+
+# Run the app (debug build); arguments go to chronos
+run *args:
+    cargo run --locked -- {{args}}

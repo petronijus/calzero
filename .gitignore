@@ -1,0 +1,17 @@
+# Build output
+/target
+
+# Personal settings (Claude Code, lefthook)
+.claude/settings.local.json
+CLAUDE.local.md
+lefthook-local.yml
+
+# Tool caches
+.ruff_cache/
+__pycache__/
+
+# Secrets never live in the repo (1Password + Secret Service keyring)
+.env
+.env.*
+*.pem
+client_secret*.json

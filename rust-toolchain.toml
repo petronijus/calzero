@@ -1,0 +1,5 @@
+# Read by rustup (macOS, rustup-managed Linux). Arch's `rust` package has no
+# rustup and ignores this file; `just doctor` checks the minimum there.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]

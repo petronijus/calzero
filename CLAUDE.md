@@ -1,0 +1,40 @@
+@AGENTS.md
+
+## Claude Code in this repo
+
+Project configuration lives in `.claude/` (committed). What it does for you:
+
+- **Hooks** (`.claude/settings.json`):
+  - every file you write — with the edit tools or from the shell (`sed -i`,
+    `>`, heredocs) — is formatted with `tools/dev/format.sh`; a complaint it
+    cannot fix comes back to you;
+  - writing OAuth secrets or token files, `Cargo.lock` and anything under
+    `target/` is refused, from the shell too, and so is a shell command that
+    prints key material;
+  - when you finish a turn with code changes, `just check` runs; if it
+    fails, you get the output and must fix it before stopping.
+- **Rules** (`.claude/rules/`) load when you read files under `src/`,
+  `tests/`, `tools/dev/` or `.claude/hooks/`.
+
+## Subagents — delegate to them
+
+| Agent | Model / effort | When |
+|---|---|---|
+| `test-runner` | haiku / low | after code changes and before calling work done; read-only verdict |
+| `test-writer` | sonnet / high | when test-runner reports red, and to write tests; pass `model: "opus"` for a cross-module, racy or flaky failure |
+| `calendar-integrity-reviewer` | session / high | before committing anything that touches sync, the store, auth, event editing or input handling |
+| `docs-writer` | sonnet / medium | after a change to behaviour, commands, interfaces, the toolchain or the status |
+
+Each agent runs on the cheapest model that matches the session's result;
+the reviewer keeps the session model. Escalate one call with the Agent
+tool's `model` parameter rather than editing the frontmatter.
+
+## Committing
+
+When Petr asks to run the checks and commit a stretch of work, follow the
+global `commit-in-background` skill: snapshot the finished tree, let a
+background agent (haiku for a fully written plan, sonnet when it must split
+hunks or write tests) make small commits and verify each one in its own
+git worktree (`just ci` after the last), keep working meanwhile, then adopt
+its commits with `git reset --mixed`. Small diffs are committed inline.
+Never push without its own word.

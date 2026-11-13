@@ -1,0 +1,28 @@
+# Git hooks — https://lefthook.dev. Installed per clone by `just setup`.
+# Personal overrides go to lefthook-local.yml (gitignored).
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: format
+      glob:
+        - "*.rs"
+        - "*.py"
+      run: tools/dev/format.sh {staged_files}
+      stage_fixed: true
+    - name: secrets
+      run: gitleaks git --pre-commit --staged --no-banner --redact
+    - name: docs
+      # No glob: renaming a file or a recipe breaks docs the commit never
+      # touches. The whole run takes well under a second.
+      run: tools/dev/docs-check.py
+
+commit-msg:
+  jobs:
+    - name: conventional commit
+      run: tools/dev/commit-msg.sh {1}
+
+pre-push:
+  jobs:
+    - name: fast lane
+      run: just check

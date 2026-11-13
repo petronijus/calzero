@@ -1,0 +1,7 @@
+# Python here is dev tooling only (tools/dev, .claude/hooks): standard
+# library, Python >= 3.9, the same rules as Pinkni.
+target-version = "py39"
+line-length = 120
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
