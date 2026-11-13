@@ -48,9 +48,16 @@ possible. Requirements: the analysis in
     account gets the consent screen and Google redirects to the loopback
     with a code for `calendar`, `contacts.readonly`, `directory.readonly`;
     a non-org account gets `org_internal`.
-  - Personal: project `my-apps` (External, Testing), Desktop client
-    "chronos (desktop)". Testing means the refresh token expires after
-    7 days, see phase 0.
+  - Personal: project `my-apps` (organisation `example.org`, External,
+    **In production** since 2026-11-13 so refresh tokens no longer expire
+    after 7 days), Desktop client "chronos desktop (bastla)". 1Password:
+    "chronos Google OAuth (personal)". Unverified, so the first consent
+    shows Google's "unverified app" screen once. It stays External because
+    the project's other apps (Pinkni, Kulturní přehled, Mindbaboon,
+    Narrative) sign in non-example.org accounts; each of them enforces its
+    own allowlist. Its privacy policy:
+    https://petronijus.github.io/legal/privacy.html (repo
+    `petronijus/legal`).
   The app picks the client by account at sign-in (the user chooses
   "personal" or "Acme"; the Acme client is used for `example.com`).
 - 2026-11-13 — New meetings must show up within seconds, not on the next
@@ -94,11 +101,10 @@ The two things that can sink the project are checked before anything else.
   clients from 1Password (`op-cache`) into the build environment;
   `option_env!` compiles them in (`just run`, `just sign-in-spike`). Left:
   the same for the Arch package build (phase 5).
-- [ ] **Personal client out of Testing.** Publish the `my-apps` consent
-  screen to production (needs a privacy-policy link; affects every app in
-  that project) or give chronos its own personal project, so the refresh
-  token stops expiring after 7 days. Store its secret in 1Password as
-  "chronos Google OAuth (personal)".
+- [x] **Personal client out of Testing.** `my-apps` published to
+  production with a privacy policy (see Decisions). `just sign-in-spike
+  personal`, 2026-11-13: petronijus@example.org signed in, every scope
+  granted, refresh works, 5 calendars listed (3 owner, 2 reader).
 - [x] **Keyring.** `src/secrets.rs` (`TokenStore`, `oo7`) stores, reads and
   deletes a token in gnome-keyring on Omarchy from GPUI's background
   executor; `examples/keyring_spike.rs`, 2026-11-13.
