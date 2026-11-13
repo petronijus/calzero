@@ -56,6 +56,10 @@ ci: check build
 build:
     cargo build --locked --release
 
-# Run the app (debug build); arguments go to chronos
+# Run the app (debug build, OAuth clients from 1Password); arguments go to chronos
 run *args:
-    cargo run --locked -- {{args}}
+    tools/dev/with-oauth.sh cargo run --locked -- {{args}}
+
+# Sign a real Google account in (phase 0 spike); kind: acme or personal
+sign-in-spike kind="acme":
+    tools/dev/with-oauth.sh cargo run --locked --example sign_in_spike -- {{kind}}

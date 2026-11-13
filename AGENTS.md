@@ -51,7 +51,8 @@ design, not a spec to copy).
 | `just ci` | full gate: `just check` plus an optimised build |
 | `just fmt` | format everything (`tools/dev/format.sh`) |
 | `just test` | unit tests only |
-| `just run` | run the app (debug build) |
+| `just run` | run the app (debug build, OAuth clients from 1Password) |
+| `just sign-in-spike [acme\|personal]` | sign a real Google account in (phase 0 spike) |
 | `just build` | optimised build (`target/release/chronos`) |
 | `just doctor` | check this machine against the pins below |
 
@@ -63,9 +64,14 @@ needs a manual run against a test calendar.
 
 ```
 src/lib.rs     library: everything testable without a window
+src/auth.rs    Google sign-in: PKCE + loopback redirect, refresh, revoke
+src/http.rs    the shared HTTP client (ureq on the blocking pool, system CAs)
 src/layout.rs  side-by-side layout of overlapping events in a day column
-src/main.rs    entry point (the GPUI app arrives in phase 0)
-tools/dev/     formatter, docs check, commit-msg check, toolchain doctor
+src/secrets.rs OAuth refresh tokens in the Secret Service keyring
+src/main.rs    entry point (the GPUI app arrives in phase 1)
+examples/      phase 0 spikes (week grid benchmark, keyring round trip, sign-in)
+tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
+               with-oauth.sh (OAuth clients from 1Password into the build)
 docs/          PLAN.md (phases, status), development.md, research/
 ```
 
@@ -73,6 +79,8 @@ docs/          PLAN.md (phases, status), development.md, research/
 
 - Conventional Commits (`type(scope): summary`, ≤ 72 characters), enforced
   by the commit-msg hook. Scopes: layout, sync, ui, auth, store, dev, docs.
+- Dependencies: `gpui-kit` pins GPUI (`gpui-pre`) and `gpui-component`;
+  update them together, never one alone.
 - Toolchain pins: Rust stable ≥ 1.99 (edition 2024); GPUI's system
   libraries on Linux (Vulkan loader, Wayland, xkbcommon, fontconfig,
   freetype). `just doctor` checks them.

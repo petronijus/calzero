@@ -29,35 +29,79 @@ possible. Requirements: the analysis in
   `iCalUID` plus the instance start (`originalStartTime`); the block keeps
   every calendar's copy, and an edit goes to one copy with its own etag
   (the organiser's when the user organises it).
+- 2026-11-13 — UI stack: `gpui-kit` 0.9.1, one dependency that pins the
+  matching GPUI (`gpui-pre` 0.3.12, Zed's weekly upstream snapshot; the
+  crates.io `gpui` 0.2.x is a year old) and brings `gpui-component`: text
+  input, command palette, virtual lists, popovers, dialogs, menus, mini
+  calendar, date picker, notifications. Upstream GPUI, not the optional
+  `gpui-fast` fork. Updates move all of them in lockstep.
+- 2026-11-13 — Keyring: `oo7` 0.7 on its async-io runtime (the reactor GPUI
+  already uses), no tokio.
+- 2026-11-13 — One OAuth client per account, because the Acme Workspace
+  blocks third-party apps it has not configured (`access_not_configured`
+  for the personal project's client) but trusts its own internal apps:
+  - Acme: Google Cloud project `chronos-514618` in the `example.com`
+    organisation, consent screen **Internal** (org users only, no
+    verification, no 7-day token expiry), Desktop client
+    "chronos (desktop)". 1Password: "chronos Google OAuth (Acme)",
+    fields `client_id`, `client_secret`. Verified 2026-11-13: the Acme
+    account gets the consent screen and Google redirects to the loopback
+    with a code for `calendar`, `contacts.readonly`, `directory.readonly`;
+    a non-org account gets `org_internal`.
+  - Personal: project `my-apps` (External, Testing), Desktop client
+    "chronos (desktop)". Testing means the refresh token expires after
+    7 days, see phase 0.
+  The app picks the client by account at sign-in (the user chooses
+  "personal" or "Acme"; the Acme client is used for `example.com`).
+- 2026-11-13 — New meetings must show up within seconds, not on the next
+  poll. Google push (`events.watch`) needs a public HTTPS endpoint, so a
+  small relay (Proxmox VM behind a Cloudflare tunnel, per the deploy
+  standard) receives the notifications and forwards "calendar X changed"
+  to the running app over a websocket; the app then fetches with its own
+  `syncToken`. The relay never sees tokens or event data, only channel ids.
+  Without the relay (offline, relay down) the app polls with `syncToken`
+  every few seconds while focused and less often in the background.
+  Rejected: the Notion Calendar MCP (unclear whether it e-mails guests)
+  and driving the Google Calendar web app headless.
 
 ## Phase 0 — feasibility (next)
 
 The two things that can sink the project are checked before anything else.
 
-- [ ] **GPUI stack.** Decide the dependency: `gpui` from crates.io (0.2.x),
-  `gpui-component` (0.9.x, which depends on its own `gpui-pre` fork, not on
-  crates.io `gpui`), or a pinned git revision of Zed's `gpui`. Criterion:
-  builds on stable, has the widgets we would otherwise write (text input,
-  popovers, virtual lists), and a clear update path.
-- [ ] **GPUI on this desktop.** A window with a week grid and ~300 laid-out
-  events (`layout.rs`) on Hyprland/Wayland, RTX 5090, 7680×2160 @ 120 Hz:
-  frame time while scrolling, resident memory, HiDPI text, IME/keyboard.
-- [ ] **Google sign-in.** Google Cloud project with a desktop OAuth client,
-  loopback redirect + PKCE. Request every scope the plan needs in one
-  consent: `calendar`, and for guest autocomplete `contacts.readonly`,
-  `contacts.other.readonly`, `directory.readonly`. Sign in with the
-  personal account and the Acme Workspace account; find out whether the
-  Workspace admin blocks unverified apps or third-party API access, and
-  what it takes to allow it. Set the consent screen's publishing status to
-  production (unverified is fine under 100 users) or trust the app in the
-  Workspace admin console: a "Testing" app's refresh tokens expire after
-  7 days.
-- [ ] **Client secret at build time.** The desktop client's secret ships in
-  the binary (Google does not treat it as confidential) but not in the
-  repo: inject it from 1Password at build time (`option_env!`), with a
-  `just` recipe and the path for the Arch package.
-- [ ] **Keyring.** Store and read the refresh tokens through the Secret
-  Service API (e.g. the `oo7` crate) on Omarchy.
+- [x] **GPUI stack.** `gpui-kit` 0.9.1 (see Decisions), 2026-11-13.
+- [ ] **GPUI on this desktop.** `examples/week_spike.rs`: a week grid with
+  300 laid-out events on Hyprland/Wayland, RTX 5090. Measured 2026-11-13
+  in a 1268×1020 tiled window, redrawing every frame: the view renders in
+  0.2–0.45 ms (of the 8.3 ms budget at 120 Hz), 115–120 fps while the
+  window was visible (Hyprland throttles hidden windows), first build 48 s.
+  Memory: 224 MB RSS, of which ~120 MB is the shared Nvidia driver and
+  ~19 MB Mesa loaded by the Vulkan loader; 126 MB PSS, 61 MB private.
+  Left: Petr's look at full screen 7680×2160 (text sharpness, smoothness,
+  `+`/`-` zoom) —
+  `cargo run --release --example week_spike -- --fullscreen`.
+- [x] **Acme can be connected.** Internal app in the Acme organisation
+  (see Decisions); consent and loopback redirect verified 2026-11-13.
+- [x] **Google sign-in in the app.** `src/auth.rs`: loopback redirect on an
+  ephemeral `127.0.0.1` port + PKCE S256, `access_type=offline`, the client
+  chosen per account; code exchange with ID-token identity and `hd` check,
+  refresh, revoke. Scopes in one consent: `openid`, `email`, `calendar`,
+  `contacts.readonly`, `contacts.other.readonly`, `directory.readonly`.
+  `just sign-in-spike acme`, 2026-11-13: the Acme account signed in,
+  every scope granted, refresh token stored in the keyring and refreshed,
+  6 calendars listed (2 owner, 4 reader). Revoke is unit-tested only; it
+  runs live with sign-out in the app.
+- [x] **Client secret at build time.** `tools/dev/with-oauth.sh` reads the
+  clients from 1Password (`op-cache`) into the build environment;
+  `option_env!` compiles them in (`just run`, `just sign-in-spike`). Left:
+  the same for the Arch package build (phase 5).
+- [ ] **Personal client out of Testing.** Publish the `my-apps` consent
+  screen to production (needs a privacy-policy link; affects every app in
+  that project) or give chronos its own personal project, so the refresh
+  token stops expiring after 7 days. Store its secret in 1Password as
+  "chronos Google OAuth (personal)".
+- [x] **Keyring.** `src/secrets.rs` (`TokenStore`, `oo7`) stores, reads and
+  deletes a token in gnome-keyring on Omarchy from GPUI's background
+  executor; `examples/keyring_spike.rs`, 2026-11-13.
 - [ ] **Observe the old app** for the analysis' open questions 1, 2, 4, 8
   (block content per height, overlap layout, in-place title edit, agenda
   view): about 10 minutes at three zoom levels.
@@ -70,8 +114,10 @@ The two things that can sink the project are checked before anything else.
   with `timeMin`/`timeMax`, so the expanded form is unbounded).
 - [ ] Sync per account: `calendarList`, incremental `events.list` with
   `syncToken`; `status: cancelled` deletes locally; on 410 clear that
-  calendar's local data and resync fully; background polling; offline start
-  from the store.
+  calendar's local data and resync fully; offline start from the store.
+- [ ] Real-time updates (see Decisions): `syncToken` polling first, then
+  the push relay (`events.watch` channels renewed before expiry,
+  websocket to the app, reconnect with backoff).
 - [ ] Views: day (`1`/`D`), 2–9 days (`2`–`9`), week (`0`/`W`), month (`M`);
   horizontal scroll that snaps to periods; now line.
 - [ ] Density: hour-height zoom (`Shift+Mod+.` / `,` / `0`, persisted,
