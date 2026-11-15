@@ -282,6 +282,51 @@ impl Store {
         Ok(Self { conn })
     }
 
+    /// Runs `f` on one read snapshot: every query in it sees the database
+    /// as it was at its first read, though another connection (the
+    /// poller) commits meanwhile. The views read through this, so a page
+    /// landing halfway through a load cannot show an instance twice.
+    pub fn read_snapshot<R>(
+        &mut self,
+        f: impl FnOnce(&Store) -> Result<R, Error>,
+    ) -> Result<R, Error> {
+        // Dropping the transaction rolls it back: on an error from `f` and
+        // on a panic in it alike, so the snapshot never outlives the call.
+        let tx = self.conn.unchecked_transaction()?;
+        let value = f(self)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    /// A preference the app stored, `None` when it never stored one.
+    pub fn setting(&self, key: &str) -> Result<Option<String>, Error> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Stores a preference, replacing the one before.
+    pub fn set_setting(&mut self, key: &str, value: &str) -> Result<(), Error> {
+        self.set_settings(&[(key, value)])
+    }
+
+    /// Stores several preferences at once: all of them or none.
+    pub fn set_settings(&mut self, pairs: &[(&str, &str)]) -> Result<(), Error> {
+        let tx = self.conn.transaction()?;
+        for (key, value) in pairs {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                [key, value],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn schema_version(&self) -> Result<u32, Error> {
         Ok(user_version(&self.conn)?)
     }

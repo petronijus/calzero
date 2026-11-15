@@ -108,6 +108,85 @@ fn file_database_reopens_with_its_data_and_refuses_a_newer_schema() {
 }
 
 #[test]
+fn settings_round_trip_and_survive_a_reopen() {
+    let dir = std::env::temp_dir().join(format!("chronos-settings-{}", std::process::id()));
+    let path = dir.join("chronos.sqlite3");
+    {
+        let mut s = Store::open(&path).unwrap();
+        assert_eq!(s.setting("hours_per_screen").unwrap(), None);
+        s.set_setting("hours_per_screen", "12").unwrap();
+        s.set_setting("hours_per_screen", "8").unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.setting("hours_per_screen").unwrap().as_deref(), Some("8"));
+    drop(s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_version_1_database_gains_settings_and_keeps_its_data() {
+    let dir = std::env::temp_dir().join(format!("chronos-v1-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("chronos.sqlite3");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(schema::MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (email, added_utc) VALUES (?1, 0)",
+            [ACCOUNT],
+        )
+        .unwrap();
+    }
+    let mut s = Store::open(&path).unwrap();
+    assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+    assert_eq!(s.accounts().unwrap(), [ACCOUNT]);
+    s.set_setting("k", "v").unwrap();
+    drop(s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_read_snapshot_does_not_see_commits_made_during_it() {
+    let dir = std::env::temp_dir().join(format!("chronos-snapshot-{}", std::process::id()));
+    let path = dir.join("chronos.sqlite3");
+    let mut reader = Store::open(&path).unwrap();
+    let mut writer = Store::open(&path).unwrap();
+    writer.add_account(ACCOUNT).unwrap();
+    let seen = reader
+        .read_snapshot(|s| {
+            let before = s.accounts()?;
+            writer.add_account("other@example.com")?;
+            let after = s.accounts()?;
+            Ok((before, after))
+        })
+        .unwrap();
+    assert_eq!(seen.0, seen.1, "one snapshot");
+    assert_eq!(
+        reader.accounts().unwrap().len(),
+        2,
+        "the next read is fresh"
+    );
+
+    // An error inside ends the snapshot too.
+    let failed: Result<(), Error> = reader.read_snapshot(|_| Err(Error::NoDataDir));
+    assert!(failed.is_err());
+    assert_eq!(reader.accounts().unwrap().len(), 2);
+
+    // A panic inside ends it too: the connection stays usable.
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = reader.read_snapshot(|s| -> Result<(), Error> {
+            s.accounts()?;
+            panic!("a bug while loading");
+        });
+    }));
+    assert!(caught.is_err());
+    assert!(reader.read_snapshot(|s| s.accounts()).is_ok());
+    drop((reader, writer));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn data_path_follows_xdg_and_ignores_relative_paths() {
     let env = |pairs: &'static [(&'static str, &'static str)]| {
         move |name: &str| {

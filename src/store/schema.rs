@@ -107,7 +107,17 @@ CREATE INDEX events_masters ON events (cal) WHERE recurrence IS NOT NULL;
 CREATE INDEX events_ical_uid ON events (ical_uid);
 "#;
 
-pub(super) const MIGRATIONS: &[&str] = &[V1];
+/// Version 2: the app's own preferences (hour height, all-day lane, …),
+/// one text value per key. Values are the app's to parse; an unknown or
+/// unreadable value means the default.
+const V2: &str = r#"
+CREATE TABLE settings (
+    key   TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+"#;
+
+pub(super) const MIGRATIONS: &[&str] = &[V1, V2];
 
 /// The version a database has after every migration ran.
 pub const LATEST: u32 = MIGRATIONS.len() as u32;
