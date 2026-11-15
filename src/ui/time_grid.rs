@@ -1,0 +1,454 @@
+//! The time grid: 1–9 days or a week, hours down, days across, all-day
+//! events in a lane above the hours.
+//!
+//! The period before and the period after are laid out beside the shown
+//! one, in one strip that the pan shifts sideways (`chronos::view::pan`).
+
+use chronos::event::{EventTime, Status as EventStatus};
+use chronos::view::density::{LANE_ROWS, Lane};
+use chronos::view::grid::{
+    Bar, TimedBlock, bars, bars_per_column, day_columns, in_all_day_lane, lane_fit,
+};
+use chronos::view::occurrence::Occurrence;
+use chronos::view::period::ViewKind;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use jiff::civil::Date;
+
+use super::calendar::{CalendarView, SCROLL_SETTLE};
+use super::style::{self, Palette, palette};
+
+/// Everything a column needs to draw its blocks.
+struct Ctx<'a> {
+    view: &'a CalendarView,
+    p: &'a Palette,
+    hour_px: f32,
+    col_w: f32,
+    /// Where the window's first visible column sits in the strip.
+    visible_left: f32,
+}
+
+pub fn render(
+    view: &mut CalendarView,
+    window: &mut Window,
+    cx: &mut Context<CalendarView>,
+) -> impl IntoElement {
+    let p = palette();
+    let size = window.viewport_size();
+    let period_px = view.period_px(window);
+    let n = match view.period.kind() {
+        ViewKind::Days(n) => usize::from(n),
+        _ => 7,
+    };
+    let col_w = period_px / n as f32;
+    let hour_px = view
+        .density
+        .hour_px(f32::from(size.height) - style::TOOLBAR_PX - style::DAY_HEADER_PX);
+
+    // The window resized or the zoom changed: keep the same hour on top.
+    let offset = view.scroll.offset();
+    if view.last_hour_px > 0.0 && view.last_hour_px != hour_px {
+        let y = f32::from(offset.y) * hour_px / view.last_hour_px;
+        view.scroll.set_offset(point(offset.x, px(y)));
+    }
+    view.last_hour_px = hour_px;
+    // Re-applied on every frame while the window settles (a tiling window
+    // manager resizes it right after it opens), never after.
+    if let Some(since) = view.scroll_pending {
+        if since.elapsed() >= SCROLL_SETTLE {
+            view.scroll_pending = None;
+        } else {
+            let hour = if view.period.contains(view.today) {
+                let now = view.now.to_zoned(view.zone.clone());
+                (f32::from(now.hour()) - 2.0).max(0.0)
+            } else {
+                style::FIRST_HOUR
+            };
+            view.scroll.set_offset(point(px(0.0), px(-hour * hour_px)));
+        }
+    }
+
+    let periods = [view.period.prev(), view.period, view.period.next()];
+    let days: Vec<Date> = periods.iter().flat_map(|q| q.days()).collect();
+    let strip_left = -(period_px + view.pan.offset());
+    let strip_w = col_w * days.len() as f32;
+    let items = &view.snapshot.occurrences.items;
+    let min_span = (style::MIN_BLOCK_PX / hour_px * 60.0).ceil() as i64;
+    let columns = day_columns(items, &days, &view.zone, min_span);
+    // The lane is fitted per period, so a busy neighbour off screen never
+    // changes how the shown days look; its height is the shown period's.
+    let parts: Vec<LanePart> = periods
+        .iter()
+        .enumerate()
+        .map(|(k, q)| lane_part(view, &q.days(), k * n))
+        .collect();
+    let lane_lines = parts[1].lines;
+    let collapsed = view.density.lane == Lane::Collapsed;
+    let lane_h = lane_lines.max(1) as f32 * style::ROW_PX + 4.0;
+
+    let c = Ctx {
+        view,
+        p: &p,
+        hour_px,
+        col_w,
+        visible_left: -strip_left,
+    };
+
+    let header = div()
+        .flex()
+        .flex_none()
+        .h(px(style::DAY_HEADER_PX))
+        .border_b_1()
+        .border_color(p.border)
+        .child(div().w(px(style::GUTTER_PX)).flex_none())
+        .child(strip(
+            strip_left,
+            strip_w,
+            div()
+                .flex()
+                .h_full()
+                .children(days.iter().map(|&d| day_header(&c, d))),
+        ));
+
+    let lane = div()
+        .flex()
+        .flex_none()
+        .h(px(lane_h))
+        .border_b_1()
+        .border_color(p.border)
+        .child(
+            div()
+                .id("all-day-label")
+                .w(px(style::GUTTER_PX))
+                .flex_none()
+                .pt(px(4.0))
+                .pr(px(6.0))
+                .text_right()
+                .text_size(px(10.0))
+                .text_color(p.muted)
+                .cursor_pointer()
+                .on_click(cx.listener(|v, _, _, cx| v.cycle_lane_by_mouse(cx)))
+                .child(if collapsed { "all-day ▸" } else { "all-day" }),
+        )
+        .child(strip(
+            strip_left,
+            strip_w,
+            div()
+                .relative()
+                .size_full()
+                .children(days.iter().map(|&d| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(column_left(&days, d, col_w)))
+                        .w(px(col_w))
+                        .border_l_1()
+                        .border_color(p.border)
+                        .when(style::is_weekend(d), |e| e.bg(p.weekend))
+                }))
+                .children(parts.iter().flat_map(|part| {
+                    part.bars
+                        .iter()
+                        .filter(|b| b.row < part.shown_rows)
+                        .map(|b| lane_bar(&c, b, &items[b.item]))
+                }))
+                .children(
+                    parts
+                        .iter()
+                        .flat_map(|part| {
+                            part.more
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, n)| **n > 0)
+                                .map(|(i, &n)| (part.first_column + i, n, part.shown_rows))
+                        })
+                        .map(|(i, n, shown_rows)| {
+                            let label = if collapsed {
+                                format!("{n} all-day")
+                            } else {
+                                format!("+{n}")
+                            };
+                            div()
+                                .id(("all-day-more", i))
+                                .absolute()
+                                .top(px(2.0 + shown_rows as f32 * style::ROW_PX))
+                                .left(px(i as f32 * col_w + 6.0))
+                                .h(px(style::ROW_PX - 2.0))
+                                .text_size(px(11.0))
+                                .text_color(p.muted)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    if collapsed {
+                                        v.cycle_lane_by_mouse(cx)
+                                    } else {
+                                        v.expand_lane(cx)
+                                    }
+                                }))
+                                .child(label)
+                        }),
+                ),
+        ));
+
+    let grid_h = 24.0 * hour_px;
+    let gutter = div()
+        .relative()
+        .flex_none()
+        .w(px(style::GUTTER_PX))
+        .h(px(grid_h))
+        .children((1..24).map(|hour| {
+            div()
+                .absolute()
+                .top(px(hour as f32 * hour_px - 7.0))
+                .right(px(6.0))
+                .text_size(px(11.0))
+                .text_color(p.muted)
+                .child(format!("{hour:02}:00"))
+        }));
+    let body = div()
+        .id("time-grid")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&view.scroll)
+        .child(
+            div().flex().h(px(grid_h)).child(gutter).child(strip(
+                strip_left,
+                strip_w,
+                div().flex().h(px(grid_h)).children(
+                    days.iter()
+                        .zip(&columns)
+                        .map(|(&d, col)| day_column(&c, d, col)),
+                ),
+            )),
+        );
+
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .on_scroll(cx.listener(|v, e: &ScrollEvent, w, cx| v.on_scroll(e, w, cx)))
+        .child(header)
+        .child(lane)
+        .child(body)
+}
+
+/// One period's share of the all-day lane, in strip columns.
+struct LanePart {
+    first_column: usize,
+    bars: Vec<Bar>,
+    /// Bar rows drawn.
+    shown_rows: usize,
+    /// Per column of the period: "+N", or the count when collapsed.
+    more: Vec<usize>,
+    /// Lines the period needs.
+    lines: usize,
+}
+
+fn lane_part(view: &CalendarView, days: &[Date], first_column: usize) -> LanePart {
+    let items = &view.snapshot.occurrences.items;
+    let (mut lane_bars, rows) = bars(items, days, &view.zone, |o| in_all_day_lane(&o.time));
+    let (shown_rows, more, lines) = match view.density.lane {
+        Lane::Collapsed => {
+            let counts = bars_per_column(&lane_bars, days.len());
+            let any = counts.iter().any(|&n| n > 0);
+            (0, counts, usize::from(any))
+        }
+        lane => {
+            let cap = if lane == Lane::Expanded {
+                rows
+            } else {
+                LANE_ROWS
+            };
+            let fit = lane_fit(&lane_bars, rows, days.len(), cap);
+            let lines = fit.bar_rows + usize::from(fit.more.iter().any(|&n| n > 0));
+            (fit.bar_rows, fit.more, lines)
+        }
+    };
+    for b in &mut lane_bars {
+        b.first += first_column;
+        b.end += first_column;
+    }
+    LanePart {
+        first_column,
+        bars: lane_bars,
+        shown_rows,
+        more,
+        lines,
+    }
+}
+
+/// A clipping box whose content, `width` wide, is shifted to `left`.
+fn strip(left: f32, width: f32, content: Div) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .h_full()
+        .overflow_hidden()
+        .child(content.absolute().top_0().left(px(left)).w(px(width)))
+}
+
+fn column_left(days: &[Date], d: Date, col_w: f32) -> f32 {
+    let i = days.iter().position(|&x| x == d).unwrap_or(0);
+    i as f32 * col_w
+}
+
+fn day_header(c: &Ctx, d: Date) -> Div {
+    let today = d == c.view.today;
+    let number = div()
+        .px(px(6.0))
+        .rounded(px(10.0))
+        .when(today, |e| e.bg(c.p.today).text_color(gpui_kit::white()))
+        .child(d.day().to_string());
+    div()
+        .w(px(c.col_w))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .border_l_1()
+        .border_color(c.p.border)
+        .text_size(px(13.0))
+        .when(style::is_weekend(d), |e| e.bg(c.p.weekend))
+        .child(
+            div()
+                .text_color(if today { c.p.today } else { c.p.muted })
+                .child(d.strftime("%a").to_string()),
+        )
+        .child(number)
+}
+
+fn day_column(c: &Ctx, d: Date, blocks: &[TimedBlock]) -> Div {
+    let mut col = div()
+        .relative()
+        .flex_none()
+        .w(px(c.col_w))
+        .h_full()
+        .border_l_1()
+        .border_color(c.p.border)
+        .when(style::is_weekend(d), |e| e.bg(c.p.weekend));
+    for hour in 1..24 {
+        col = col.child(
+            div()
+                .absolute()
+                .top(px(hour as f32 * c.hour_px))
+                .left_0()
+                .right_0()
+                .h(px(1.0))
+                .bg(c.p.hour_line),
+        );
+    }
+    let items = &c.view.snapshot.occurrences.items;
+    col = col.children(blocks.iter().map(|b| block(c, b, &items[b.item])));
+    if d == c.view.today {
+        let now = c.view.now.to_zoned(c.view.zone.clone());
+        let minute = f32::from(now.hour()) * 60.0 + f32::from(now.minute());
+        let top = minute * c.hour_px / 60.0;
+        col = col
+            .child(
+                div()
+                    .absolute()
+                    .top(px(top - 1.0))
+                    .left_0()
+                    .right_0()
+                    .h(px(2.0))
+                    .bg(c.p.now),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(top - 4.0))
+                    .left(px(-4.0))
+                    .size(px(8.0))
+                    .rounded_full()
+                    .bg(c.p.now),
+            );
+    }
+    col
+}
+
+fn time_range(c: &Ctx, o: &Occurrence) -> String {
+    match &o.time {
+        EventTime::Timed { start, end, .. } => format!(
+            "{}–{}",
+            start.to_zoned(c.view.zone.clone()).strftime("%H:%M"),
+            end.to_zoned(c.view.zone.clone()).strftime("%H:%M")
+        ),
+        EventTime::AllDay { .. } => String::new(),
+    }
+}
+
+fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence) -> Div {
+    let px_per_min = c.hour_px / 60.0;
+    let height = ((b.end - b.start) as f32 * px_per_min).max(style::MIN_BLOCK_PX) - 2.0;
+    let accent = style::accent(&c.view.snapshot, c.p, o);
+    let two_lines = height >= 2.0 * style::LINE_PX + 2.0;
+    // A part of an event that goes on across midnight has square corners
+    // where it is cut.
+    let (top_r, bottom_r) = (
+        if b.from_previous_day { 0.0 } else { 4.0 },
+        if b.into_next_day { 0.0 } else { 4.0 },
+    );
+    div()
+        .absolute()
+        .top(px(b.start as f32 * px_per_min + 1.0))
+        .left(relative(b.placement.left))
+        .w(relative(b.placement.width()))
+        .h(px(height))
+        .pr(px(2.0))
+        .child(
+            div()
+                .size_full()
+                .px_1()
+                .overflow_hidden()
+                .rounded_tl(px(top_r))
+                .rounded_tr(px(top_r))
+                .rounded_bl(px(bottom_r))
+                .rounded_br(px(bottom_r))
+                .border_l_2()
+                .border_color(accent)
+                .bg(style::block_fill(accent))
+                .line_height(px(style::LINE_PX))
+                .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
+                .when(two_lines, |e| {
+                    e.child(div().font_weight(FontWeight::MEDIUM).child(style::title(o)))
+                        .child(div().text_color(c.p.muted).child(time_range(c, o)))
+                })
+                .when(!two_lines, |e| {
+                    e.flex()
+                        .gap_1()
+                        .child(div().font_weight(FontWeight::MEDIUM).child(style::title(o)))
+                        .child(div().text_color(c.p.muted).child(time_range(c, o)))
+                }),
+        )
+}
+
+fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence) -> Div {
+    let accent = style::accent(&c.view.snapshot, c.p, o);
+    let left = b.first as f32 * c.col_w + 2.0;
+    let width = (b.end - b.first) as f32 * c.col_w - 4.0;
+    div()
+        .absolute()
+        .top(px(2.0 + b.row as f32 * style::ROW_PX))
+        .left(px(left))
+        .w(px(width.max(4.0)))
+        .h(px(style::ROW_PX - 2.0))
+        .px_1()
+        .overflow_hidden()
+        .rounded(px(4.0))
+        .bg(style::block_fill(accent))
+        .border_l_2()
+        .border_color(accent)
+        .line_height(px(style::ROW_PX - 2.0))
+        .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
+        // A bar that began off screen keeps its title in view.
+        .child(
+            div()
+                .pl(px(
+                    (c.visible_left - left).clamp(0.0, (width - 48.0).max(0.0))
+                ))
+                .child(style::title(o)),
+        )
+}

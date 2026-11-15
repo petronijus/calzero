@@ -1,6 +1,8 @@
-//! Entry point. The GPUI window arrives with phase 1 of docs/PLAN.md; until
-//! then the binary only proves the crate builds and links.
+//! Entry point: the calendar window (`ui`). Everything testable without a
+//! window lives in the library (`src/lib.rs`).
+
+mod ui;
 
 fn main() {
-    println!("chronos {}", env!("CARGO_PKG_VERSION"));
+    ui::run();
 }
