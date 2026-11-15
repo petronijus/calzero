@@ -51,7 +51,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde_json::Value;
 
 use crate::calendar::{AccessRole, CalendarEntry};
-use crate::event::{Change, EventTime, OriginalStart, ParseError, Status};
+use crate::event::{Change, EventTime, OriginalStart, ParseError, Status, day_bounds};
 
 pub use schema::LATEST as SCHEMA_VERSION;
 
@@ -920,19 +920,6 @@ fn apply_one(
         }
     }
     Ok(())
-}
-
-/// The first civil day (inclusive) and the last (exclusive) that overlap
-/// `[from, to)` in `zone`: the bounds all-day events are matched against.
-fn day_bounds(from: Timestamp, to: Timestamp, zone: &TimeZone) -> (Date, Date) {
-    let first = from.to_zoned(zone.clone()).date();
-    let to_zoned = to.to_zoned(zone.clone());
-    let end = match to_zoned.start_of_day() {
-        // `to` is exactly the start of its day: that day is not covered.
-        Ok(start) if start.timestamp() == to => to_zoned.date(),
-        _ => to_zoned.date().tomorrow().unwrap_or(to_zoned.date()),
-    };
-    (first, end.max(first))
 }
 
 const EVENT_COLUMNS: &str = "e.cal, e.id, e.status, e.etag, e.ical_uid, e.summary, e.kind, \

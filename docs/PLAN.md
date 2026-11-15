@@ -133,9 +133,20 @@ The two things that can sink the project are checked before anything else.
   synced with `syncToken` (`singleEvents=false`) and expanded locally for
   the visible range; exceptions keyed on `iCalUID` + `originalStartTime`
   (see Decisions, 2026-11-15).
-- [ ] Expand recurring series locally (`RRULE`, `RDATE`, `EXDATE` in the
+- [x] Expand recurring series locally (`RRULE`, `RDATE`, `EXDATE` in the
   master's zone, across DST) for the visible range, applying the stored
-  exceptions and tombstones.
+  exceptions and tombstones. `src/recurrence/` (2026-11-15): an RFC 5545
+  expander on `jiff` and the system tzdb (the `rrule` crate was rejected:
+  it requires chrono-tz, a second, bundled tz database), tested against
+  the RFC's examples; `src/series.rs` turns a stored master into the
+  instances of a range with Google's instance ids, hiding instances that
+  exceptions replace. The work follows the range shown, not the series'
+  age, and is capped (an absurd rule yields `TooComplex`; the view then
+  shows the master's own occurrence).
+- [ ] Check recurrence against Google on a test calendar: a series whose
+  start does not match its rule (`WEEKLY;BYDAY=MO;COUNT=2` started on a
+  Tuesday) — chronos counts the start as the first of `COUNT`'s
+  occurrences (RFC 5545, 3.3.10); compare with `events.instances`.
 - [ ] Sync per account: `calendarList`, incremental `events.list` with
   `syncToken`; `status: cancelled` deletes locally (a cancelled instance
   of a series stays as a tombstone); on 410 resync fully, sweeping the

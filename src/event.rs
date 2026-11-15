@@ -43,7 +43,7 @@ pub enum EventTime {
 
 /// The start of the instance an exception replaces (`originalStartTime`),
 /// which together with the series' `iCalUID` identifies the instance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OriginalStart {
     Timed(Timestamp),
     AllDay(Date),
@@ -238,6 +238,20 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
+
+/// The first civil day (inclusive) and the last (exclusive) that overlap
+/// `[from, to)` in `zone`: the bounds all-day events are matched against
+/// (an all-day event is its civil dates wherever the viewer is).
+pub fn day_bounds(from: Timestamp, to: Timestamp, zone: &TimeZone) -> (Date, Date) {
+    let first = from.to_zoned(zone.clone()).date();
+    let to_zoned = to.to_zoned(zone.clone());
+    let end = match to_zoned.start_of_day() {
+        // `to` is exactly the start of its day: that day is not covered.
+        Ok(start) if start.timestamp() == to => to_zoned.date(),
+        _ => to_zoned.date().tomorrow().unwrap_or(to_zoned.date()),
+    };
+    (first, end.max(first))
+}
 
 /// The fields this module reads; everything else stays in `raw`.
 #[derive(Deserialize)]

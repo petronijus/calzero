@@ -7,5 +7,7 @@ pub mod calendar;
 pub mod event;
 mod http;
 pub mod layout;
+pub mod recurrence;
 pub mod secrets;
+pub mod series;
 pub mod store;
