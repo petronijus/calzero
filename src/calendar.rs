@@ -69,8 +69,8 @@ pub struct CalendarEntry {
 
 impl CalendarEntry {
     pub fn from_google(raw: Value) -> Result<Self, ParseError> {
-        let w: Wire =
-            serde_json::from_value(raw.clone()).map_err(|e| ParseError::Shape(e.to_string()))?;
+        let w: Wire = serde_json::from_value(raw.clone())
+            .map_err(|e| ParseError::Shape(crate::event::shape_error(&e)))?;
         let access_role = AccessRole::parse(&w.access_role)
             .ok_or_else(|| ParseError::AccessRole(w.access_role.clone()))?;
         Ok(Self {

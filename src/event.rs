@@ -120,7 +120,7 @@ impl Change {
             id: raw.get("id").and_then(Value::as_str).map(str::to_owned),
             recurring_event_id: None,
             original_start: None,
-            reason: Reason::Shape(e.to_string()),
+            reason: Reason::Shape(shape_error(&e)),
         })?;
         let original_start = wire
             .original_start_time
@@ -147,7 +147,7 @@ impl Change {
                 raw,
             }));
         }
-        let original_start = original_start.transpose().map_err(&fail)?;
+        let original_start = original_start.transpose().map_err(fail)?;
         let status = match wire.status.as_deref() {
             None | Some("confirmed") => Status::Confirmed,
             Some("tentative") => Status::Tentative,
@@ -161,7 +161,7 @@ impl Change {
             .end
             .as_ref()
             .ok_or_else(|| fail(Reason::Missing("end")))?;
-        let time = event_time(start, end, calendar_zone).map_err(&fail)?;
+        let time = event_time(start, end, calendar_zone).map_err(fail)?;
 
         Ok(Change::Upsert(Box::new(Event {
             id: wire.id,
@@ -238,6 +238,33 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
+
+/// serde's message for a resource of the wrong shape, with every quoted
+/// value cut out: `invalid type: string "Dentist", expected a map` keeps
+/// its meaning without the event's text, which must not reach logs. Field
+/// names stay (serde puts them in backticks).
+pub(crate) fn shape_error(e: &serde_json::Error) -> String {
+    let message = e.to_string();
+    let mut out = String::with_capacity(message.len());
+    let mut chars = message.chars();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c == '"' {
+            // Skip to the closing quote; serde escapes quotes inside.
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => {
+                        chars.next();
+                    }
+                    '"' => break,
+                    _ => {}
+                }
+            }
+            out.push_str("…\"");
+        }
+    }
+    out
+}
 
 /// The first civil day (inclusive) and the last (exclusive) that overlap
 /// `[from, to)` in `zone`: the bounds all-day events are matched against
@@ -356,6 +383,21 @@ fn event_time(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shape_errors_never_quote_values() {
+        let raw = json!({"id": "x", "summary": "Lunch",
+            "start": "Dentist \\\"Dr. Who\\\" at 10", "end": {"date": "2026-11-16"}});
+        let err = Change::from_google(raw, None).unwrap_err();
+        let Reason::Shape(message) = &err.reason else {
+            panic!("expected a shape error, got {err:?}");
+        };
+        assert!(
+            !message.contains("Dentist") && !message.contains("Who"),
+            "{message}"
+        );
+        assert!(message.contains("\"…\""), "{message}");
+    }
     use serde_json::json;
 
     fn parse(v: Value) -> Result<Change, ParseError> {
