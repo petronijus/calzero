@@ -67,3 +67,7 @@ sign-in-spike kind="acme":
 # Sync signed-in accounts into the local store (phase 1 spike); no e-mails = every stored account
 sync-spike *emails:
     tools/dev/with-oauth.sh cargo run --locked --example sync_spike -- {{emails}}
+
+# Run the poller against the signed-in accounts for a while (phase 1 spike)
+poll-spike seconds="120":
+    tools/dev/with-oauth.sh cargo run --locked --example poll_spike -- {{seconds}}
