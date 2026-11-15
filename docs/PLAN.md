@@ -76,6 +76,16 @@ possible. Requirements: the analysis in
   series locally for the visible range. The expanded `singleEvents` form
   was rejected because `syncToken` cannot be combined with
   `timeMin`/`timeMax`, so it would be unbounded.
+- 2026-11-15 — A cancelled series master removes the master only, never
+  its exceptions: each exception keeps the status Google gives it. A real
+  full listing held 8 deleted masters with 58 cancelled and 3 still
+  confirmed instances (invitations to single instances), in either order
+  around the master. Removing the exceptions with the master made the
+  result depend on that order and hid events Google still shows. Whether
+  an incremental pass after the organiser deletes a series also cancels
+  every exception is not verified, so it does not have to be: an
+  incremental pass that cancels a master asks Google (`events.get`, read
+  only) about each of its stored exceptions the pass did not mention.
 
 ## Phase 0 — feasibility (next)
 
@@ -147,14 +157,29 @@ The two things that can sink the project are checked before anything else.
   start does not match its rule (`WEEKLY;BYDAY=MO;COUNT=2` started on a
   Tuesday) — chronos counts the start as the first of `COUNT`'s
   occurrences (RFC 5545, 3.3.10); compare with `events.instances`.
-- [ ] Sync per account: `calendarList`, incremental `events.list` with
+- [x] Sync per account: `calendarList`, incremental `events.list` with
   `syncToken`; `status: cancelled` deletes locally (a cancelled instance
   of a series stays as a tombstone); on 410 resync fully, sweeping the
   events the full pass did not return only when it ends (the store's
-  `begin_full_sync`); offline start from the store.
+  `begin_full_sync`); offline start from the store. `src/google.rs` and
+  `src/sync/` (2026-11-15): the Calendar API's read side (a 401 renews
+  the token once; 429, `rateLimitExceeded` and 5xx back off with jitter
+  and `Retry-After`; a network error is left to the next poll), the
+  calendar list (an entry this version cannot read keeps its stored
+  calendar; a list without the account's primary calendar is refused,
+  never applied) and one pass per calendar (page-token cycles fail it, a
+  failed pass releases its lease); a failing calendar does not stop
+  the others, an offline or revoked account ends the run and leaves the
+  store as it was. `just sync-spike`, 2026-11-15, both accounts: full
+  sync of 14 calendars (about 6,000 events and tombstones) in 7–12 s,
+  a poll of an account in about 2 s.
 - [ ] Real-time updates (see Decisions): `syncToken` polling first, then
   the push relay (`events.watch` channels renewed before expiry,
-  websocket to the app, reconnect with backoff).
+  websocket to the app, reconnect with backoff). Measured 2026-11-15:
+  Google's public holiday calendars (`…#holiday@group.v.calendar.google.com`)
+  answer 410 to every `syncToken`, so each pass over them is a full one
+  (about 200 events); the poller should give calendars whose token
+  never survives a slow schedule (hourly), not the poll rate.
 - [ ] Views: day (`1`/`D`), 2–9 days (`2`–`9`), week (`0`/`W`), month (`M`);
   horizontal scroll that snaps to periods; now line.
 - [ ] Density: hour-height zoom (`Shift+Mod+.` / `,` / `0`, persisted,

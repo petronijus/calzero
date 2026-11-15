@@ -53,6 +53,7 @@ design, not a spec to copy).
 | `just test` | unit tests only |
 | `just run` | run the app (debug build, OAuth clients from 1Password) |
 | `just sign-in-spike [acme\|personal]` | sign a real Google account in (phase 0 spike) |
+| `just sync-spike [e-mail…]` | sync signed-in accounts into the local store (phase 1 spike) |
 | `just build` | optimised build (`target/release/chronos`) |
 | `just doctor` | check this machine against the pins below |
 
@@ -67,14 +68,16 @@ src/lib.rs     library: everything testable without a window
 src/auth.rs    Google sign-in: PKCE + loopback redirect, refresh, revoke
 src/calendar.rs calendar list entries (calendarList) parsed from Google
 src/event.rs   events parsed from Google: instants + zones, all-day dates
+src/google.rs  Calendar API read side: authorized GETs, retries with backoff
 src/http.rs    the shared HTTP client (ureq on the blocking pool, system CAs)
 src/layout.rs  side-by-side layout of overlapping events in a day column
 src/recurrence/ RFC 5545 RRULE/RDATE/EXDATE expansion on the wall clock
 src/secrets.rs OAuth refresh tokens in the Secret Service keyring
 src/series.rs  a series' instances for a view range, minus its exceptions
 src/store/     local SQLite store: schema migrations, sync passes, queries
+src/sync/      one account's sync: calendar list, a pass per calendar, 410 resync
 src/main.rs    entry point (the GPUI app arrives in phase 1)
-examples/      phase 0 spikes (week grid benchmark, keyring round trip, sign-in)
+examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync)
 tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
                with-oauth.sh (OAuth clients from 1Password into the build)
 docs/          PLAN.md (phases, status), development.md, research/
