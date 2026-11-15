@@ -59,8 +59,10 @@ pub use schema::LATEST as SCHEMA_VERSION;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long a sync pass stays alive without storing a page. Each page
-/// renews it; a request is cut off after 30 s (`http::REQUEST_TIMEOUT`),
-/// so a live pass never comes near it.
+/// renews it; a request is cut off after 90 s (`http::REQUEST_TIMEOUT`)
+/// and throttling waits at most 32 s between attempts
+/// (`google::RetryPolicy`), so a live pass rarely comes near it. One that
+/// does is overtaken by the next pass, which is safe.
 pub const PASS_LEASE: Duration = Duration::from_secs(120);
 
 /// A calendar in the store: one entry of one account's calendar list. The
@@ -152,10 +154,16 @@ impl SyncPass {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ApplyReport {
     pub upserted: usize,
-    /// Rows removed: cancelled events, and a cancelled series' exceptions.
+    /// Rows removed: cancelled single events and series masters that the
+    /// store had.
     pub deleted: usize,
     /// Cancelled instances of a series, kept as tombstones.
     pub tombstoned: usize,
+    /// Ids of cancellations that named no series: single events and
+    /// series masters. A cancelled master's exceptions that the same pass
+    /// does not mention are worth asking Google about
+    /// ([`Store::live_exceptions`]).
+    pub cancelled_roots: Vec<String>,
     /// Items this version could not parse. Those with an id are stored
     /// (hidden from views, raw JSON kept) so a later version can read
     /// them; the caller logs these.
@@ -617,6 +625,27 @@ impl Store {
         })
     }
 
+    /// The ids of the displayable exceptions (changed instances) stored
+    /// for any of the series `masters` of calendar `cal`.
+    pub fn live_exceptions(
+        &self,
+        cal: CalendarKey,
+        masters: &[String],
+    ) -> Result<Vec<String>, Error> {
+        if masters.is_empty() {
+            return Ok(Vec::new());
+        }
+        let masters = Value::from(masters.to_vec()).to_string();
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id FROM events
+             WHERE cal = ?1 AND status IN ('confirmed', 'tentative')
+               AND recurring_event_id IN (SELECT value FROM json_each(?2))
+             ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![cal.0, masters], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The full JSON Google sent for an event (the event panel's fields).
     pub fn raw_event(&self, cal: CalendarKey, id: &str) -> Result<Option<Value>, Error> {
         Ok(self
@@ -887,14 +916,20 @@ fn apply_one(
                     .replace(tx, pass)?;
                     report.tombstoned += 1;
                 }
-                // A single event or a whole series: gone, with every
-                // exception of the series.
+                // A single event or a series' master: gone. A cancelled
+                // master's exceptions are left as they are: each carries
+                // its own status, and Google cancels the instances of a
+                // deleted series one by one. Some stay confirmed (an
+                // invitation to one instance of a series the organiser
+                // since deleted), and Google keeps showing those. Deleting
+                // them here would also depend on whether they came before
+                // or after the master in the listing.
                 None => {
                     report.deleted += tx.execute(
-                        "DELETE FROM events
-                         WHERE cal = ?1 AND (id = ?2 OR recurring_event_id = ?2)",
+                        "DELETE FROM events WHERE cal = ?1 AND id = ?2",
                         params![pass.cal.0, c.id],
                     )?;
+                    report.cancelled_roots.push(c.id);
                 }
             }
         }

@@ -242,6 +242,7 @@ fn incremental_pass_updates_and_deletes() {
         ApplyReport {
             upserted: 1,
             deleted: 1,
+            cancelled_roots: vec!["b".into(), "never-seen".into()],
             ..ApplyReport::default()
         }
     );
@@ -451,7 +452,7 @@ fn cancelling_a_changed_instance_by_id_alone_keeps_what_the_store_knew() {
 }
 
 #[test]
-fn cancelling_a_series_removes_its_exceptions() {
+fn cancelling_a_series_removes_the_master_only() {
     let (mut s, cal) = store();
     sync(&mut s, cal, series_page(), "t1");
     let report = sync(
@@ -460,11 +461,63 @@ fn cancelling_a_series_removes_its_exceptions() {
         vec![json!({"id": "s", "status": "cancelled"})],
         "t2",
     );
-    assert_eq!(report.deleted, 3);
+    assert_eq!(report.deleted, 1);
     assert!(s.series_masters().unwrap().is_empty());
+    // Google still lists the moved instance as confirmed; it stays until
+    // Google cancels it too.
+    assert_eq!(ids(&week(&s)), ["s_20261116T090000Z"]);
+    let ex = s.series_exceptions(cal, "s").unwrap();
+    assert_eq!((ex.changed.len(), ex.cancelled.len()), (1, 1));
+}
+
+#[test]
+fn an_exception_cancelled_by_id_after_its_master_becomes_a_tombstone() {
+    let (mut s, cal) = store();
+    sync(&mut s, cal, series_page(), "t1");
+    let report = sync(
+        &mut s,
+        cal,
+        vec![json!({"id": "s", "status": "cancelled"})],
+        "t2",
+    );
+    assert_eq!(report.cancelled_roots, ["s"]);
     assert_eq!(
-        s.series_exceptions(cal, "s").unwrap(),
-        SeriesExceptions::default()
+        s.live_exceptions(cal, &report.cancelled_roots).unwrap(),
+        ["s_20261116T090000Z"]
+    );
+
+    let report = sync(
+        &mut s,
+        cal,
+        vec![json!({"id": "s_20261116T090000Z", "status": "cancelled"})],
+        "t3",
+    );
+    assert_eq!(report.tombstoned, 1);
+    assert!(week(&s).is_empty());
+    assert!(s.live_exceptions(cal, &["s".into()]).unwrap().is_empty());
+}
+
+/// Seen on a real calendar: a full listing holds a deleted series' master
+/// (only `id` and `status`) together with its instances, some of them
+/// still confirmed, in either order. The result must not depend on it.
+#[test]
+fn a_cancelled_master_and_its_instances_in_either_order() {
+    let mut page = series_page();
+    page[0] = json!({"id": "s", "status": "cancelled"});
+    let mut reversed = page.clone();
+    reversed.reverse();
+
+    let (mut a, cal_a) = store();
+    sync(&mut a, cal_a, page, "t1");
+    let (mut b, cal_b) = store();
+    sync(&mut b, cal_b, reversed, "t1");
+
+    assert_eq!(ids(&week(&a)), ["s_20261116T090000Z"]);
+    assert_eq!(ids(&week(&b)), ids(&week(&a)));
+    assert!(a.series_masters().unwrap().is_empty());
+    assert_eq!(
+        a.series_exceptions(cal_a, "s").unwrap().cancelled.len(),
+        b.series_exceptions(cal_b, "s").unwrap().cancelled.len()
     );
 }
 
