@@ -63,3 +63,7 @@ run *args:
 # Sign a real Google account in (phase 0 spike); kind: acme or personal
 sign-in-spike kind="acme":
     tools/dev/with-oauth.sh cargo run --locked --example sign_in_spike -- {{kind}}
+
+# Sync signed-in accounts into the local store (phase 1 spike); no e-mails = every stored account
+sync-spike *emails:
+    tools/dev/with-oauth.sh cargo run --locked --example sync_spike -- {{emails}}
