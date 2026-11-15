@@ -70,6 +70,12 @@ possible. Requirements: the analysis in
   every few seconds while focused and less often in the background.
   Rejected: the Notion Calendar MCP (unclear whether it e-mails guests)
   and driving the Google Calendar web app headless.
+- 2026-11-15 — Recurring events: the store keeps series masters, their
+  exceptions and cancelled instances (tombstones) as `events.list` sends
+  them with `singleEvents=false` and a `syncToken`; the app expands
+  series locally for the visible range. The expanded `singleEvents` form
+  was rejected because `syncToken` cannot be combined with
+  `timeMin`/`timeMax`, so it would be unbounded.
 
 ## Phase 0 — feasibility (next)
 
@@ -114,16 +120,27 @@ The two things that can sink the project are checked before anything else.
 
 ## Phase 1 — read-only calendar
 
-- [ ] Local store (SQLite) with a schema version and migrations.
-- [ ] Decide recurrence handling: sync series masters and expand RRULEs
-  locally, or sync expanded `singleEvents` (`syncToken` cannot be combined
-  with `timeMin`/`timeMax`, so the expanded form is unbounded).
-  Recommended (2026-11-13, not yet confirmed): masters plus their
-  exceptions with `syncToken`, expanded locally for the visible range;
-  exceptions keyed on `iCalUID` + `originalStartTime`.
+- [x] Local store (SQLite) with a schema version and migrations.
+  `src/store/` (2026-11-15): bundled SQLite in WAL mode, `user_version`
+  migrations (a newer schema is refused, never downgraded), accounts,
+  calendar lists, events with typed time columns plus the raw JSON,
+  per-calendar `syncToken`, exclusive sync passes per calendar (a lease,
+  older passes stale) and mark-and-sweep full passes; events that do
+  not parse are kept hidden and reported. `src/event.rs` and
+  `src/calendar.rs` parse Google's resources (`jiff` for instants, civil
+  dates and IANA zones).
+- [x] Decide recurrence handling: series masters plus their exceptions,
+  synced with `syncToken` (`singleEvents=false`) and expanded locally for
+  the visible range; exceptions keyed on `iCalUID` + `originalStartTime`
+  (see Decisions, 2026-11-15).
+- [ ] Expand recurring series locally (`RRULE`, `RDATE`, `EXDATE` in the
+  master's zone, across DST) for the visible range, applying the stored
+  exceptions and tombstones.
 - [ ] Sync per account: `calendarList`, incremental `events.list` with
-  `syncToken`; `status: cancelled` deletes locally; on 410 clear that
-  calendar's local data and resync fully; offline start from the store.
+  `syncToken`; `status: cancelled` deletes locally (a cancelled instance
+  of a series stays as a tombstone); on 410 resync fully, sweeping the
+  events the full pass did not return only when it ends (the store's
+  `begin_full_sync`); offline start from the store.
 - [ ] Real-time updates (see Decisions): `syncToken` polling first, then
   the push relay (`events.watch` channels renewed before expiry,
   websocket to the app, reconnect with backoff).

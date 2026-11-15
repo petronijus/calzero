@@ -1,0 +1,1014 @@
+//! The local store: a SQLite database holding every account's calendar
+//! list, events and sync state. Views render from it; sync writes into it.
+//! It is a cache of Google's data, so it decides nothing remote: nothing
+//! read from or missing in here ever causes a write to Google.
+//!
+//! **Threading.** A [`Store`] owns one connection and blocks on disk I/O,
+//! so it lives on a background executor, never the UI thread. The database
+//! runs in WAL mode: one writer (the sync) and any number of readers (each
+//! with its own `Store`) work at the same time.
+//!
+//! **Sync protocol**, per calendar (see `docs/PLAN.md`, phase 1):
+//!
+//! 1. [`Store::begin_sync`] starts a pass: incremental with the stored
+//!    `syncToken`, or full when there is none. While another pass over the
+//!    calendar is alive it answers [`Error::SyncBusy`] instead, so a poll
+//!    or a push notification arriving mid-pass is simply skipped. After
+//!    Google answers 410 Gone, [`Store::begin_full_sync`] forgets the
+//!    token and starts a full pass that takes over.
+//! 2. [`Store::apply`] stores each page of `events.list` items in one
+//!    transaction and renews the pass's lease. Pages are idempotent: a
+//!    pass that dies half-way is simply started again.
+//! 3. [`Store::finish_sync`] stores `nextSyncToken` from the last page.
+//!    After a full pass it also deletes every event the pass did not
+//!    receive (mark-and-sweep), so a full resync never shows an empty
+//!    calendar while it runs. A pass that fails (network error) ends with
+//!    [`Store::abandon_sync`], so the next attempt need not wait for the
+//!    lease to expire.
+//!
+//! At most one pass per calendar can write: starting a pass makes every
+//! older one stale ([`Error::StalePass`]), so a slow response from an
+//! overtaken pass can never put old data over newer data. A pass whose
+//! process died holds its lease for at most [`PASS_LEASE`].
+//!
+//! Recurring series are stored as Google sends them with
+//! `singleEvents=false`: the master (with its `RRULE`s), its exceptions,
+//! and its cancelled instances as tombstones. Expanding a series into
+//! instances is the reader's job.
+
+mod schema;
+
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use rusqlite::types::Type;
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use serde_json::Value;
+
+use crate::calendar::{AccessRole, CalendarEntry};
+use crate::event::{Change, EventTime, OriginalStart, ParseError, Status};
+
+pub use schema::LATEST as SCHEMA_VERSION;
+
+/// How long a connection waits for another one's write lock.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a sync pass stays alive without storing a page. Each page
+/// renews it; a request is cut off after 30 s (`http::REQUEST_TIMEOUT`),
+/// so a live pass never comes near it.
+pub const PASS_LEASE: Duration = Duration::from_secs(120);
+
+/// A calendar in the store: one entry of one account's calendar list. The
+/// same Google calendar seen by both accounts is two keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CalendarKey(i64);
+
+impl fmt::Display for CalendarKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "calendar #{}", self.0)
+    }
+}
+
+/// A calendar list entry with the account it belongs to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredCalendar {
+    pub key: CalendarKey,
+    pub account: String,
+    pub entry: CalendarEntry,
+}
+
+/// A displayable event: not cancelled, parsed. `raw` JSON is fetched
+/// separately ([`Store::raw_event`]) so views never parse it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredEvent {
+    pub cal: CalendarKey,
+    pub id: String,
+    pub status: Status,
+    pub etag: Option<String>,
+    pub ical_uid: Option<String>,
+    pub summary: Option<String>,
+    pub time: EventTime,
+    /// The calendar's zone, which applies where `time` has no zone.
+    pub calendar_zone: Option<String>,
+    /// `RRULE`/`RDATE`/`EXDATE` lines; not empty only for a series' master.
+    pub recurrence: Vec<String>,
+    pub recurring_event_id: Option<String>,
+    pub original_start: Option<OriginalStart>,
+}
+
+/// A cancelled instance of a recurring series.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tombstone {
+    pub cal: CalendarKey,
+    pub id: String,
+    pub recurring_event_id: String,
+    /// `None` when Google never told which instance it was.
+    pub original_start: Option<OriginalStart>,
+}
+
+/// The stored exceptions of one series.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeriesExceptions {
+    /// Instances that were changed (moved, retitled, …).
+    pub changed: Vec<StoredEvent>,
+    /// Instances that were deleted.
+    pub cancelled: Vec<Tombstone>,
+    /// Instances replaced by an exception this version cannot read. The
+    /// expansion hides them like cancelled ones: showing the instance at
+    /// its original time would show a meeting where it no longer is.
+    pub unreadable: Vec<Tombstone>,
+}
+
+/// One running sync pass over a calendar; see the module docs.
+#[derive(Debug)]
+pub struct SyncPass {
+    cal: CalendarKey,
+    id: i64,
+    generation: i64,
+    token: Option<String>,
+}
+
+impl SyncPass {
+    pub fn calendar(&self) -> CalendarKey {
+        self.cal
+    }
+
+    /// The `syncToken` to send; `None` for a full pass.
+    pub fn sync_token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.token.is_none()
+    }
+}
+
+/// What one [`Store::apply`] call did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ApplyReport {
+    pub upserted: usize,
+    /// Rows removed: cancelled events, and a cancelled series' exceptions.
+    pub deleted: usize,
+    /// Cancelled instances of a series, kept as tombstones.
+    pub tombstoned: usize,
+    /// Items this version could not parse. Those with an id are stored
+    /// (hidden from views, raw JSON kept) so a later version can read
+    /// them; the caller logs these.
+    pub rejected: Vec<ParseError>,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Sqlite(rusqlite::Error),
+    Io(std::io::Error),
+    /// The database was written by a newer chronos; it is never
+    /// downgraded.
+    NewerSchema {
+        found: u32,
+        supported: u32,
+    },
+    /// Neither `XDG_DATA_HOME` nor `HOME` is set.
+    NoDataDir,
+    UnknownAccount(String),
+    UnknownCalendar(CalendarKey),
+    /// The pass was overtaken by a newer one; its results are discarded.
+    StalePass(CalendarKey),
+    /// Another pass over the calendar is running; try again later.
+    SyncBusy(CalendarKey),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Sqlite(e) => write!(f, "store: {e}"),
+            Error::Io(e) => write!(f, "store: {e}"),
+            Error::NewerSchema { found, supported } => write!(
+                f,
+                "the store has schema version {found}, this chronos supports up to {supported}; \
+                 a newer chronos wrote it"
+            ),
+            Error::NoDataDir => f.write_str("neither XDG_DATA_HOME nor HOME is set"),
+            Error::UnknownAccount(a) => write!(f, "no account {a} in the store"),
+            Error::UnknownCalendar(c) => write!(f, "no {c} in the store"),
+            Error::StalePass(c) => write!(f, "sync pass over {c} was overtaken by a newer one"),
+            Error::SyncBusy(c) => write!(f, "another sync pass over {c} is running"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Sqlite(e) => Some(e),
+            Error::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        Error::Sqlite(e)
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::Io(e)
+    }
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    /// `$XDG_DATA_HOME/chronos/chronos.sqlite3`, falling back to
+    /// `~/.local/share`. It is data, not cache: later phases keep local
+    /// state in it that Google does not have (pending deletes, settings).
+    pub fn default_path() -> Result<PathBuf, Error> {
+        data_path(|name| std::env::var_os(name))
+    }
+
+    /// Opens (creating it when missing) and migrates the database at
+    /// `path`. It holds every event's details, so its directory is made
+    /// owner-only (0700, also when it already existed) and the database
+    /// file 0600.
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            make_private_dir(dir)?;
+        }
+        let conn = Connection::open(path)?;
+        set_mode(path, 0o600)?;
+        // WAL lets the views read while the sync writes; NORMAL is durable
+        // across application crashes, and a power cut loses at most the
+        // last transactions, which the next sync fetches again.
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        Self::init(conn)
+    }
+
+    /// A private in-memory database (tests, and a fallback when the data
+    /// directory cannot be written).
+    pub fn open_in_memory() -> Result<Self, Error> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> Result<Self, Error> {
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        migrate(&mut conn)?;
+        Ok(Self { conn })
+    }
+
+    pub fn schema_version(&self) -> Result<u32, Error> {
+        Ok(user_version(&self.conn)?)
+    }
+
+    // ── accounts ────────────────────────────────────────────────────────
+
+    /// Adds a signed-in account; adding it again changes nothing.
+    pub fn add_account(&mut self, email: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO accounts (email, added_utc) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+            params![email, Timestamp::now().as_second()],
+        )?;
+        Ok(())
+    }
+
+    /// The accounts, in the order they were added.
+    pub fn accounts(&self) -> Result<Vec<String>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT email FROM accounts ORDER BY added_utc, email")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Forgets an account with its calendars and events (local only).
+    /// Returns whether it existed.
+    pub fn remove_account(&mut self, email: &str) -> Result<bool, Error> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM accounts WHERE email = ?1", [email])?
+            > 0)
+    }
+
+    // ── calendars ───────────────────────────────────────────────────────
+
+    /// Replaces an account's calendar list with a complete fresh one
+    /// (every page of `calendarList.list`). Calendars already known keep
+    /// their key, sync state and events; calendars missing from `entries`
+    /// are forgotten with their events. Returns the keys in `entries`'
+    /// order.
+    ///
+    /// The list must be fetched with `showHidden=true`: Google leaves
+    /// hidden calendars out otherwise, and they would be forgotten here.
+    pub fn replace_calendar_list(
+        &mut self,
+        account: &str,
+        entries: &[CalendarEntry],
+    ) -> Result<Vec<CalendarKey>, Error> {
+        let tx = self.conn.transaction()?;
+        let known = tx
+            .query_row("SELECT 1 FROM accounts WHERE email = ?1", [account], |_| {
+                Ok(())
+            })
+            .optional()?;
+        if known.is_none() {
+            return Err(Error::UnknownAccount(account.to_owned()));
+        }
+        let mut keys = Vec::with_capacity(entries.len());
+        {
+            let mut upsert = tx.prepare(
+                "INSERT INTO calendars (account, id, summary, summary_override, time_zone,
+                     access_role, background_color, foreground_color, is_primary, hidden,
+                     selected, etag, raw, list_order)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 ON CONFLICT (account, id) DO UPDATE SET
+                     summary = excluded.summary,
+                     summary_override = excluded.summary_override,
+                     time_zone = excluded.time_zone,
+                     access_role = excluded.access_role,
+                     background_color = excluded.background_color,
+                     foreground_color = excluded.foreground_color,
+                     is_primary = excluded.is_primary,
+                     hidden = excluded.hidden,
+                     selected = excluded.selected,
+                     etag = excluded.etag,
+                     raw = excluded.raw,
+                     list_order = excluded.list_order
+                 RETURNING cal",
+            )?;
+            for (order, e) in entries.iter().enumerate() {
+                let cal = upsert.query_row(
+                    params![
+                        account,
+                        e.id,
+                        e.summary,
+                        e.summary_override,
+                        e.time_zone,
+                        e.access_role.as_str(),
+                        e.background_color,
+                        e.foreground_color,
+                        e.primary,
+                        e.hidden,
+                        e.selected,
+                        e.etag,
+                        e.raw.to_string(),
+                        order as i64,
+                    ],
+                    |r| r.get(0),
+                )?;
+                keys.push(CalendarKey(cal));
+            }
+        }
+        let keep = Value::from(keys.iter().map(|k| k.0).collect::<Vec<_>>()).to_string();
+        tx.execute(
+            "DELETE FROM calendars
+             WHERE account = ?1 AND cal NOT IN (SELECT value FROM json_each(?2))",
+            params![account, keep],
+        )?;
+        tx.commit()?;
+        Ok(keys)
+    }
+
+    /// Every calendar, grouped by account (in the order the accounts were
+    /// added), each account's in its calendar list order.
+    pub fn calendars(&self) -> Result<Vec<StoredCalendar>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.cal, c.account, c.id, c.summary, c.summary_override, c.time_zone,
+                    c.access_role, c.background_color, c.foreground_color, c.is_primary,
+                    c.hidden, c.selected, c.etag, c.raw
+             FROM calendars c JOIN accounts a ON a.email = c.account
+             ORDER BY a.added_utc, a.email, c.list_order, c.cal",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let role: String = r.get(6)?;
+            Ok(StoredCalendar {
+                key: CalendarKey(r.get(0)?),
+                account: r.get(1)?,
+                entry: CalendarEntry {
+                    id: r.get(2)?,
+                    summary: r.get(3)?,
+                    summary_override: r.get(4)?,
+                    time_zone: r.get(5)?,
+                    access_role: AccessRole::parse(&role)
+                        .ok_or_else(|| corrupt(6, format!("access role `{role}`")))?,
+                    background_color: r.get(7)?,
+                    foreground_color: r.get(8)?,
+                    primary: r.get(9)?,
+                    hidden: r.get(10)?,
+                    selected: r.get(11)?,
+                    etag: r.get(12)?,
+                    raw: json(r, 13)?,
+                },
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    // ── sync ────────────────────────────────────────────────────────────
+
+    /// The stored `syncToken`; `None` means the next pass is full.
+    pub fn sync_token(&self, cal: CalendarKey) -> Result<Option<String>, Error> {
+        self.conn
+            .query_row(
+                "SELECT sync_token FROM calendars WHERE cal = ?1",
+                [cal.0],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::UnknownCalendar(cal))
+    }
+
+    /// Starts a pass: incremental when a `syncToken` is stored, else full.
+    /// [`Error::SyncBusy`] while another pass over the calendar is alive.
+    pub fn begin_sync(&mut self, cal: CalendarKey) -> Result<SyncPass, Error> {
+        self.begin_sync_at(cal, Timestamp::now())
+    }
+
+    fn begin_sync_at(&mut self, cal: CalendarKey, now: Timestamp) -> Result<SyncPass, Error> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (lease, token): (Option<i64>, Option<String>) = tx
+            .query_row(
+                "SELECT pass_lease_utc, sync_token FROM calendars WHERE cal = ?1",
+                [cal.0],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or(Error::UnknownCalendar(cal))?;
+        if lease.is_some_and(|until| until > now.as_second()) {
+            return Err(Error::SyncBusy(cal));
+        }
+        let pass = start_pass(&tx, cal, token.is_none(), now)?;
+        tx.commit()?;
+        Ok(pass)
+    }
+
+    /// Starts a full pass and forgets the stored `syncToken` (Google
+    /// answered 410 Gone, or the user asked for a resync). It takes over
+    /// from any pass still running, which becomes stale. The calendar's
+    /// events stay visible until [`Store::finish_sync`] sweeps the ones
+    /// the pass did not receive.
+    pub fn begin_full_sync(&mut self, cal: CalendarKey) -> Result<SyncPass, Error> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let pass = start_pass(&tx, cal, true, Timestamp::now())?;
+        tx.commit()?;
+        Ok(pass)
+    }
+
+    /// Ends a pass that failed, releasing its lease so the next attempt
+    /// can start at once. What it applied stays (pages are idempotent);
+    /// the token stays as it was. A stale pass releases nothing.
+    pub fn abandon_sync(&mut self, pass: SyncPass) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE calendars SET pass_lease_utc = NULL WHERE cal = ?1 AND pass_id = ?2",
+            params![pass.cal.0, pass.id],
+        )?;
+        Ok(())
+    }
+
+    /// Stores one page of `events.list` items, all or nothing, and renews
+    /// the pass's lease.
+    pub fn apply(
+        &mut self,
+        pass: &SyncPass,
+        items: impl IntoIterator<Item = Value>,
+    ) -> Result<ApplyReport, Error> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let zone = check_pass(&tx, pass)?;
+        tx.execute(
+            "UPDATE calendars SET pass_lease_utc = ?2 WHERE cal = ?1",
+            params![pass.cal.0, lease_until(Timestamp::now())],
+        )?;
+        let mut report = ApplyReport::default();
+        for raw in items {
+            apply_one(&tx, pass, zone.as_deref(), raw, &mut report)?;
+        }
+        tx.commit()?;
+        Ok(report)
+    }
+
+    /// Ends a pass with the last page's `nextSyncToken`. After a full pass
+    /// it deletes the events the pass did not receive; returns how many.
+    pub fn finish_sync(&mut self, pass: SyncPass, next_sync_token: &str) -> Result<usize, Error> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        check_pass(&tx, &pass)?;
+        let swept = if pass.is_full() {
+            tx.execute(
+                "DELETE FROM events WHERE cal = ?1 AND sync_generation < ?2",
+                params![pass.cal.0, pass.generation],
+            )?
+        } else {
+            0
+        };
+        tx.execute(
+            "UPDATE calendars SET sync_token = ?2, pass_lease_utc = NULL WHERE cal = ?1",
+            params![pass.cal.0, next_sync_token],
+        )?;
+        tx.commit()?;
+        Ok(swept)
+    }
+
+    // ── reading events ──────────────────────────────────────────────────
+
+    /// Single events and series exceptions that overlap `[from, to)`,
+    /// all-day events first, then by start. All-day events are matched by
+    /// their civil dates in `view_zone`. Series masters are not included
+    /// (see [`Store::series_masters`]); neither are cancelled or invalid
+    /// rows. An event of zero length at `from` counts as overlapping.
+    pub fn events_between(
+        &self,
+        from: Timestamp,
+        to: Timestamp,
+        view_zone: &TimeZone,
+    ) -> Result<Vec<StoredEvent>, Error> {
+        let (first_day, end_day) = day_bounds(from, to, view_zone);
+        let sql = format!(
+            "SELECT {EVENT_COLUMNS} FROM events e JOIN calendars c ON c.cal = e.cal
+             WHERE e.recurrence IS NULL AND e.status IN ('confirmed', 'tentative')
+               AND ((e.kind = 'timed' AND e.start_utc < ?2
+                     AND (e.end_utc > ?1 OR e.start_utc >= ?1))
+                 OR (e.kind = 'all_day' AND e.start_date < ?4
+                     AND (e.end_date > ?3 OR e.start_date >= ?3)))
+             ORDER BY e.kind, e.start_date, e.start_utc, e.end_utc, e.cal, e.id"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(
+            params![
+                from.as_second(),
+                to.as_second(),
+                first_day.to_string(),
+                end_day.to_string(),
+            ],
+            read_event,
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The masters of every recurring series that is not cancelled.
+    pub fn series_masters(&self) -> Result<Vec<StoredEvent>, Error> {
+        let sql = format!(
+            "SELECT {EVENT_COLUMNS} FROM events e JOIN calendars c ON c.cal = e.cal
+             WHERE e.recurrence IS NOT NULL AND e.status IN ('confirmed', 'tentative')
+             ORDER BY e.cal, e.id"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map([], read_event)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The changed, cancelled and unreadable instances of one series.
+    pub fn series_exceptions(
+        &self,
+        cal: CalendarKey,
+        master_id: &str,
+    ) -> Result<SeriesExceptions, Error> {
+        let sql = format!(
+            "SELECT {EVENT_COLUMNS} FROM events e JOIN calendars c ON c.cal = e.cal
+             WHERE e.cal = ?1 AND e.recurring_event_id = ?2
+               AND e.status IN ('confirmed', 'tentative')
+             ORDER BY e.original_start_date, e.original_start_utc, e.id"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let changed = stmt
+            .query_map(params![cal.0, master_id], read_event)?
+            .collect::<Result<_, _>>()?;
+
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT status, id, original_start_utc, original_start_date FROM events
+             WHERE cal = ?1 AND recurring_event_id = ?2 AND status IN ('cancelled', 'invalid')
+             ORDER BY original_start_date, original_start_utc, id",
+        )?;
+        let mut rows = stmt.query(params![cal.0, master_id])?;
+        let (mut cancelled, mut unreadable) = (Vec::new(), Vec::new());
+        while let Some(r) = rows.next()? {
+            let status: String = r.get(0)?;
+            let hidden = Tombstone {
+                cal,
+                id: r.get(1)?,
+                recurring_event_id: master_id.to_owned(),
+                original_start: original_start(r, 2, 3)?,
+            };
+            if status == "cancelled" {
+                cancelled.push(hidden);
+            } else {
+                unreadable.push(hidden);
+            }
+        }
+        Ok(SeriesExceptions {
+            changed,
+            cancelled,
+            unreadable,
+        })
+    }
+
+    /// The full JSON Google sent for an event (the event panel's fields).
+    pub fn raw_event(&self, cal: CalendarKey, id: &str) -> Result<Option<Value>, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT raw FROM events WHERE cal = ?1 AND id = ?2",
+                params![cal.0, id],
+                |r| json(r, 0),
+            )
+            .optional()?)
+    }
+}
+
+// ── internals ───────────────────────────────────────────────────────────
+
+fn data_path(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, Error> {
+    let absolute = |name: &str| env(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let base = absolute("XDG_DATA_HOME")
+        .or_else(|| absolute("HOME").map(|h| h.join(".local").join("share")))
+        .ok_or(Error::NoDataDir)?;
+    Ok(base.join("chronos").join("chronos.sqlite3"))
+}
+
+/// Creates `dir` (and missing parents) and makes `dir` itself owner-only,
+/// also when it already existed with looser permissions. Owner-only on the
+/// directory also covers the `-wal` and `-shm` files SQLite creates later.
+fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    set_mode(dir, 0o700)
+}
+
+fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+fn lease_until(now: Timestamp) -> i64 {
+    now.as_second() + PASS_LEASE.as_secs() as i64
+}
+
+fn user_version(conn: &Connection) -> rusqlite::Result<u32> {
+    conn.pragma_query_value(None, "user_version", |r| r.get(0))
+}
+
+/// Runs the migrations the database lacks. Each step re-reads the version
+/// inside its write transaction, so two processes opening the same new
+/// database never run a migration twice.
+fn migrate(conn: &mut Connection) -> Result<(), Error> {
+    let found = user_version(conn)?;
+    if found > SCHEMA_VERSION {
+        return Err(Error::NewerSchema {
+            found,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    for (from, sql) in schema::MIGRATIONS.iter().enumerate().skip(found as usize) {
+        let to = from as u32 + 1;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if user_version(&tx)? < to {
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", to)?;
+        }
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+/// Starts a new pass, making every older one stale and taking the lease. A
+/// full pass also bumps the sweep generation and forgets the token, so a
+/// crash before it finishes leads to another full pass.
+fn start_pass(
+    tx: &Transaction<'_>,
+    cal: CalendarKey,
+    full: bool,
+    now: Timestamp,
+) -> Result<SyncPass, Error> {
+    let (id, generation, token) = tx
+        .query_row(
+            "UPDATE calendars SET
+                 pass_id = pass_id + 1,
+                 pass_lease_utc = ?2,
+                 sync_generation = sync_generation + ?3,
+                 sync_token = CASE WHEN ?3 THEN NULL ELSE sync_token END
+             WHERE cal = ?1
+             RETURNING pass_id, sync_generation, sync_token",
+            params![cal.0, lease_until(now), full],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or(Error::UnknownCalendar(cal))?;
+    Ok(SyncPass {
+        cal,
+        id,
+        generation,
+        token,
+    })
+}
+
+/// Fails unless `pass` is still the calendar's current one; returns the
+/// calendar's zone.
+fn check_pass(tx: &Transaction<'_>, pass: &SyncPass) -> Result<Option<String>, Error> {
+    let (id, zone): (i64, Option<String>) = tx
+        .query_row(
+            "SELECT pass_id, time_zone FROM calendars WHERE cal = ?1",
+            [pass.cal.0],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or(Error::UnknownCalendar(pass.cal))?;
+    if id != pass.id {
+        return Err(Error::StalePass(pass.cal));
+    }
+    Ok(zone)
+}
+
+/// Every column of an `events` row, in the order [`EventRow`] binds them.
+#[derive(Default)]
+struct EventRow<'a> {
+    id: &'a str,
+    status: &'a str,
+    etag: Option<&'a str>,
+    updated: Option<&'a str>,
+    ical_uid: Option<&'a str>,
+    summary: Option<&'a str>,
+    kind: &'a str,
+    start_utc: Option<i64>,
+    end_utc: Option<i64>,
+    start_zone: Option<&'a str>,
+    end_zone: Option<&'a str>,
+    start_date: Option<String>,
+    end_date: Option<String>,
+    recurrence: Option<String>,
+    recurring_event_id: Option<&'a str>,
+    original_start_utc: Option<i64>,
+    original_start_date: Option<String>,
+    parse_error: Option<String>,
+    raw: &'a str,
+}
+
+impl EventRow<'_> {
+    fn replace(&self, tx: &Transaction<'_>, pass: &SyncPass) -> rusqlite::Result<()> {
+        let mut stmt = tx.prepare_cached(
+            "INSERT OR REPLACE INTO events (cal, id, status, etag, updated, ical_uid, summary,
+                 kind, start_utc, end_utc, start_zone, end_zone, start_date, end_date,
+                 recurrence, recurring_event_id, original_start_utc, original_start_date,
+                 parse_error, raw, sync_generation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                 ?17, ?18, ?19, ?20, ?21)",
+        )?;
+        stmt.execute(params![
+            pass.cal.0,
+            self.id,
+            self.status,
+            self.etag,
+            self.updated,
+            self.ical_uid,
+            self.summary,
+            self.kind,
+            self.start_utc,
+            self.end_utc,
+            self.start_zone,
+            self.end_zone,
+            self.start_date,
+            self.end_date,
+            self.recurrence,
+            self.recurring_event_id,
+            self.original_start_utc,
+            self.original_start_date,
+            self.parse_error,
+            self.raw,
+            pass.generation,
+        ])?;
+        Ok(())
+    }
+}
+
+fn original_start_columns(o: Option<OriginalStart>) -> (Option<i64>, Option<String>) {
+    match o {
+        Some(OriginalStart::Timed(t)) => (Some(t.as_second()), None),
+        Some(OriginalStart::AllDay(d)) => (None, Some(d.to_string())),
+        None => (None, None),
+    }
+}
+
+fn apply_one(
+    tx: &Transaction<'_>,
+    pass: &SyncPass,
+    zone: Option<&str>,
+    raw: Value,
+    report: &mut ApplyReport,
+) -> Result<(), Error> {
+    let raw_text = raw.to_string();
+    let id_hint = raw.get("id").and_then(Value::as_str).map(str::to_owned);
+    match Change::from_google(raw, zone) {
+        Ok(Change::Upsert(e)) => {
+            let mut row = EventRow {
+                id: &e.id,
+                status: e.status.as_str(),
+                etag: e.etag.as_deref(),
+                updated: e.updated.as_deref(),
+                ical_uid: e.ical_uid.as_deref(),
+                summary: e.summary.as_deref(),
+                recurring_event_id: e.recurring_event_id.as_deref(),
+                raw: &raw_text,
+                ..EventRow::default()
+            };
+            match &e.time {
+                EventTime::Timed {
+                    start,
+                    end,
+                    start_zone,
+                    end_zone,
+                } => {
+                    row.kind = "timed";
+                    row.start_utc = Some(start.as_second());
+                    row.end_utc = Some(end.as_second());
+                    row.start_zone = start_zone.as_deref();
+                    row.end_zone = end_zone.as_deref();
+                }
+                EventTime::AllDay { start, end } => {
+                    row.kind = "all_day";
+                    row.start_date = Some(start.to_string());
+                    row.end_date = Some(end.to_string());
+                }
+            }
+            if e.is_series_master() {
+                row.recurrence = Some(Value::from(e.recurrence.clone()).to_string());
+            }
+            (row.original_start_utc, row.original_start_date) =
+                original_start_columns(e.original_start);
+            row.replace(tx, pass)?;
+            report.upserted += 1;
+        }
+        Ok(Change::Cancel(c)) => {
+            // What the store already knows about the event: an incremental
+            // sync may announce a cancellation with little more than the id.
+            let known: Option<(Option<String>, Option<i64>, Option<String>)> = tx
+                .query_row(
+                    "SELECT recurring_event_id, original_start_utc, original_start_date
+                     FROM events WHERE cal = ?1 AND id = ?2",
+                    params![pass.cal.0, c.id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let (known_series, known_utc, known_date) = known.unwrap_or_default();
+            match c.recurring_event_id.or(known_series) {
+                // A deleted instance of a series: keep it as a tombstone so
+                // the expansion leaves the instance out.
+                Some(series) => {
+                    let (mut utc, mut date) = original_start_columns(c.original_start);
+                    if c.original_start.is_none() {
+                        (utc, date) = (known_utc, known_date);
+                    }
+                    EventRow {
+                        id: &c.id,
+                        status: "cancelled",
+                        kind: "none",
+                        recurring_event_id: Some(&series),
+                        original_start_utc: utc,
+                        original_start_date: date,
+                        raw: &raw_text,
+                        ..EventRow::default()
+                    }
+                    .replace(tx, pass)?;
+                    report.tombstoned += 1;
+                }
+                // A single event or a whole series: gone, with every
+                // exception of the series.
+                None => {
+                    report.deleted += tx.execute(
+                        "DELETE FROM events
+                         WHERE cal = ?1 AND (id = ?2 OR recurring_event_id = ?2)",
+                        params![pass.cal.0, c.id],
+                    )?;
+                }
+            }
+        }
+        Err(error) => {
+            if let Some(id) = error.id.as_deref().or(id_hint.as_deref()) {
+                // The link to its series stays, so an unreadable exception
+                // still hides the instance it replaces.
+                let (utc, date) = original_start_columns(error.original_start);
+                EventRow {
+                    id,
+                    status: "invalid",
+                    kind: "invalid",
+                    recurring_event_id: error.recurring_event_id.as_deref(),
+                    original_start_utc: utc,
+                    original_start_date: date,
+                    parse_error: Some(error.to_string()),
+                    raw: &raw_text,
+                    ..EventRow::default()
+                }
+                .replace(tx, pass)?;
+            }
+            report.rejected.push(error);
+        }
+    }
+    Ok(())
+}
+
+/// The first civil day (inclusive) and the last (exclusive) that overlap
+/// `[from, to)` in `zone`: the bounds all-day events are matched against.
+fn day_bounds(from: Timestamp, to: Timestamp, zone: &TimeZone) -> (Date, Date) {
+    let first = from.to_zoned(zone.clone()).date();
+    let to_zoned = to.to_zoned(zone.clone());
+    let end = match to_zoned.start_of_day() {
+        // `to` is exactly the start of its day: that day is not covered.
+        Ok(start) if start.timestamp() == to => to_zoned.date(),
+        _ => to_zoned.date().tomorrow().unwrap_or(to_zoned.date()),
+    };
+    (first, end.max(first))
+}
+
+const EVENT_COLUMNS: &str = "e.cal, e.id, e.status, e.etag, e.ical_uid, e.summary, e.kind, \
+     e.start_utc, e.end_utc, e.start_zone, e.end_zone, e.start_date, e.end_date, \
+     e.recurrence, e.recurring_event_id, e.original_start_utc, e.original_start_date, \
+     c.time_zone";
+
+fn read_event(r: &Row<'_>) -> rusqlite::Result<StoredEvent> {
+    let status: String = r.get(2)?;
+    let status = match status.as_str() {
+        "confirmed" => Status::Confirmed,
+        "tentative" => Status::Tentative,
+        other => return Err(corrupt(2, format!("status `{other}` in a displayable row"))),
+    };
+    let kind: String = r.get(6)?;
+    let time = match kind.as_str() {
+        "timed" => EventTime::Timed {
+            start: timestamp(r, 7)?,
+            end: timestamp(r, 8)?,
+            start_zone: r.get(9)?,
+            end_zone: r.get(10)?,
+        },
+        "all_day" => EventTime::AllDay {
+            start: date(r, 11)?,
+            end: date(r, 12)?,
+        },
+        other => return Err(corrupt(6, format!("kind `{other}` in a displayable row"))),
+    };
+    let recurrence = match r.get::<_, Option<String>>(13)? {
+        Some(text) => serde_json::from_str(&text).map_err(|e| corrupt(13, e.to_string()))?,
+        None => Vec::new(),
+    };
+    Ok(StoredEvent {
+        cal: CalendarKey(r.get(0)?),
+        id: r.get(1)?,
+        status,
+        etag: r.get(3)?,
+        ical_uid: r.get(4)?,
+        summary: r.get(5)?,
+        time,
+        recurrence,
+        recurring_event_id: r.get(14)?,
+        original_start: original_start(r, 15, 16)?,
+        calendar_zone: r.get(17)?,
+    })
+}
+
+fn corrupt(col: usize, msg: String) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(col, Type::Text, msg.into())
+}
+
+fn timestamp(r: &Row<'_>, col: usize) -> rusqlite::Result<Timestamp> {
+    let secs: i64 = r.get(col)?;
+    Timestamp::from_second(secs).map_err(|e| corrupt(col, e.to_string()))
+}
+
+fn date(r: &Row<'_>, col: usize) -> rusqlite::Result<Date> {
+    let text: String = r.get(col)?;
+    text.parse()
+        .map_err(|_| corrupt(col, format!("date `{text}`")))
+}
+
+fn json(r: &Row<'_>, col: usize) -> rusqlite::Result<Value> {
+    let text: String = r.get(col)?;
+    serde_json::from_str(&text).map_err(|e| corrupt(col, e.to_string()))
+}
+
+fn original_start(r: &Row<'_>, utc: usize, day: usize) -> rusqlite::Result<Option<OriginalStart>> {
+    if r.get::<_, Option<i64>>(utc)?.is_some() {
+        return Ok(Some(OriginalStart::Timed(timestamp(r, utc)?)));
+    }
+    if r.get::<_, Option<String>>(day)?.is_some() {
+        return Ok(Some(OriginalStart::AllDay(date(r, day)?)));
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests;

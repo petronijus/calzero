@@ -1,0 +1,677 @@
+use super::*;
+use jiff::civil::date;
+use serde_json::json;
+
+const ACCOUNT: &str = "petronijus@example.org";
+
+fn prague() -> TimeZone {
+    TimeZone::get("Europe/Prague").unwrap()
+}
+
+fn ts(s: &str) -> Timestamp {
+    s.parse().unwrap()
+}
+
+fn entry(id: &str) -> CalendarEntry {
+    CalendarEntry::from_google(json!({
+        "id": id, "summary": id, "accessRole": "owner", "timeZone": "Europe/Prague",
+    }))
+    .unwrap()
+}
+
+/// A store with one account and one calendar.
+fn store() -> (Store, CalendarKey) {
+    let mut s = Store::open_in_memory().unwrap();
+    s.add_account(ACCOUNT).unwrap();
+    let keys = s.replace_calendar_list(ACCOUNT, &[entry(ACCOUNT)]).unwrap();
+    (s, keys[0])
+}
+
+fn timed(id: &str, start: &str, end: &str) -> Value {
+    json!({"id": id, "status": "confirmed", "summary": id,
+        "start": {"dateTime": start}, "end": {"dateTime": end}})
+}
+
+fn all_day(id: &str, start: &str, end: &str) -> Value {
+    json!({"id": id, "summary": id, "start": {"date": start}, "end": {"date": end}})
+}
+
+/// Runs one complete pass with a single page.
+fn sync(s: &mut Store, cal: CalendarKey, items: Vec<Value>, token: &str) -> ApplyReport {
+    let pass = s.begin_sync(cal).unwrap();
+    let report = s.apply(&pass, items).unwrap();
+    s.finish_sync(pass, token).unwrap();
+    report
+}
+
+fn ids(events: &[StoredEvent]) -> Vec<&str> {
+    events.iter().map(|e| e.id.as_str()).collect()
+}
+
+/// Everything in the week of 2026-11-16, Prague time.
+fn week(s: &Store) -> Vec<StoredEvent> {
+    s.events_between(
+        ts("2026-11-15T23:00:00Z"),
+        ts("2026-11-22T23:00:00Z"),
+        &prague(),
+    )
+    .unwrap()
+}
+
+// ── schema ──────────────────────────────────────────────────────────────
+
+#[test]
+fn new_database_is_at_the_latest_version() {
+    let s = Store::open_in_memory().unwrap();
+    assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+    assert_eq!(SCHEMA_VERSION as usize, schema::MIGRATIONS.len());
+}
+
+#[test]
+fn file_database_reopens_with_its_data_and_refuses_a_newer_schema() {
+    let dir = std::env::temp_dir().join(format!("chronos-store-{}", std::process::id()));
+    let path = dir.join("nested").join("chronos.sqlite3");
+    {
+        let mut s = Store::open(&path).unwrap();
+        s.add_account(ACCOUNT).unwrap();
+    }
+    {
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.accounts().unwrap(), [ACCOUNT]);
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        let mode: String = s
+            .conn
+            .pragma_query_value(None, "journal_mode", |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+    }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+    Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+        .unwrap();
+    match Store::open(&path) {
+        Err(Error::NewerSchema { found, supported }) => {
+            assert_eq!((found, supported), (SCHEMA_VERSION + 1, SCHEMA_VERSION));
+        }
+        Err(e) => panic!("unexpected error {e}"),
+        Ok(_) => panic!("opened a newer schema"),
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn data_path_follows_xdg_and_ignores_relative_paths() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| OsString::from(v))
+        }
+    };
+    assert_eq!(
+        data_path(env(&[("XDG_DATA_HOME", "/data"), ("HOME", "/home/p")])).unwrap(),
+        PathBuf::from("/data/chronos/chronos.sqlite3")
+    );
+    assert_eq!(
+        data_path(env(&[("XDG_DATA_HOME", "rel"), ("HOME", "/home/p")])).unwrap(),
+        PathBuf::from("/home/p/.local/share/chronos/chronos.sqlite3")
+    );
+    assert!(matches!(data_path(env(&[])), Err(Error::NoDataDir)));
+}
+
+// ── accounts and calendars ──────────────────────────────────────────────
+
+#[test]
+fn accounts_are_idempotent_and_removing_one_forgets_its_data() {
+    let (mut s, cal) = store();
+    s.add_account(ACCOUNT).unwrap();
+    s.add_account("pat@example.com").unwrap();
+    assert_eq!(s.accounts().unwrap().len(), 2);
+    sync(
+        &mut s,
+        cal,
+        vec![timed("a", "2026-11-16T09:00:00Z", "2026-11-16T10:00:00Z")],
+        "t1",
+    );
+
+    assert!(s.remove_account(ACCOUNT).unwrap());
+    assert!(!s.remove_account(ACCOUNT).unwrap());
+    assert!(s.calendars().unwrap().is_empty());
+    assert!(week(&s).is_empty());
+    assert!(matches!(s.sync_token(cal), Err(Error::UnknownCalendar(_))));
+}
+
+#[test]
+fn calendar_list_replacement_keeps_keys_and_drops_missing_calendars() {
+    let (mut s, cal) = store();
+    sync(
+        &mut s,
+        cal,
+        vec![timed("a", "2026-11-16T09:00:00Z", "2026-11-16T10:00:00Z")],
+        "t1",
+    );
+    let keys = s
+        .replace_calendar_list(ACCOUNT, &[entry("holidays"), entry(ACCOUNT)])
+        .unwrap();
+    assert_eq!(keys[1], cal, "a known calendar keeps its key");
+    assert_eq!(s.sync_token(cal).unwrap().as_deref(), Some("t1"));
+    let listed: Vec<_> = s
+        .calendars()
+        .unwrap()
+        .into_iter()
+        .map(|c| c.entry.id)
+        .collect();
+    assert_eq!(listed, ["holidays", ACCOUNT], "list order follows Google's");
+
+    s.replace_calendar_list(ACCOUNT, &[entry("holidays")])
+        .unwrap();
+    assert!(
+        week(&s).is_empty(),
+        "a dropped calendar takes its events along"
+    );
+
+    assert!(matches!(
+        s.replace_calendar_list("nobody@example.com", &[]),
+        Err(Error::UnknownAccount(_))
+    ));
+}
+
+#[test]
+fn calendar_entry_round_trips() {
+    let (s, cal) = store();
+    let stored = s.calendars().unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].key, cal);
+    assert_eq!(stored[0].account, ACCOUNT);
+    assert_eq!(stored[0].entry, entry(ACCOUNT));
+}
+
+// ── sync ────────────────────────────────────────────────────────────────
+
+#[test]
+fn first_pass_is_full_and_stores_the_token() {
+    let (mut s, cal) = store();
+    let pass = s.begin_sync(cal).unwrap();
+    assert!(pass.is_full());
+    assert_eq!(pass.sync_token(), None);
+    s.apply(
+        &pass,
+        vec![timed("a", "2026-11-16T09:00:00Z", "2026-11-16T10:00:00Z")],
+    )
+    .unwrap();
+    assert_eq!(s.finish_sync(pass, "t1").unwrap(), 0);
+
+    let pass = s.begin_sync(cal).unwrap();
+    assert_eq!(pass.sync_token(), Some("t1"));
+    assert!(!pass.is_full());
+}
+
+#[test]
+fn incremental_pass_updates_and_deletes() {
+    let (mut s, cal) = store();
+    sync(
+        &mut s,
+        cal,
+        vec![
+            timed("a", "2026-11-16T09:00:00Z", "2026-11-16T10:00:00Z"),
+            timed("b", "2026-11-17T09:00:00Z", "2026-11-17T10:00:00Z"),
+        ],
+        "t1",
+    );
+    let report = sync(
+        &mut s,
+        cal,
+        vec![
+            timed("a", "2026-11-18T09:00:00Z", "2026-11-18T10:00:00Z"),
+            json!({"id": "b", "status": "cancelled"}),
+            json!({"id": "never-seen", "status": "cancelled"}),
+        ],
+        "t2",
+    );
+    assert_eq!(
+        report,
+        ApplyReport {
+            upserted: 1,
+            deleted: 1,
+            ..ApplyReport::default()
+        }
+    );
+    let events = week(&s);
+    assert_eq!(ids(&events), ["a"]);
+    assert!(matches!(
+        events[0].time,
+        EventTime::Timed { start, .. } if start == ts("2026-11-18T09:00:00Z")
+    ));
+    assert_eq!(s.sync_token(cal).unwrap().as_deref(), Some("t2"));
+}
+
+#[test]
+fn full_resync_sweeps_only_at_the_end() {
+    let (mut s, cal) = store();
+    sync(
+        &mut s,
+        cal,
+        vec![
+            timed("a", "2026-11-16T09:00:00Z", "2026-11-16T10:00:00Z"),
+            timed("gone", "2026-11-17T09:00:00Z", "2026-11-17T10:00:00Z"),
+        ],
+        "t1",
+    );
+
+    // Google answered 410: start over without the token.
+    let pass = s.begin_full_sync(cal).unwrap();
+    assert!(pass.is_full());
+    assert_eq!(s.sync_token(cal).unwrap(), None);
+    s.apply(
+        &pass,
+        vec![timed("a", "2026-11-16T09:00:00Z", "2026-11-16T10:00:00Z")],
+    )
+    .unwrap();
+    assert_eq!(
+        ids(&week(&s)),
+        ["a", "gone"],
+        "nothing disappears while the pass runs"
+    );
+    assert_eq!(s.finish_sync(pass, "t2").unwrap(), 1);
+    assert_eq!(ids(&week(&s)), ["a"]);
+}
+
+#[test]
+fn interrupted_full_pass_restarts_full() {
+    let (mut s, cal) = store();
+    let pass = s.begin_sync(cal).unwrap();
+    s.apply(
+        &pass,
+        vec![timed(
+            "stale",
+            "2026-11-16T09:00:00Z",
+            "2026-11-16T10:00:00Z",
+        )],
+    )
+    .unwrap();
+    drop(pass); // the app died before the last page, holding the lease
+
+    let later = Timestamp::now() + PASS_LEASE + std::time::Duration::from_secs(1);
+    let pass = s.begin_sync_at(cal, later).unwrap();
+    assert!(
+        pass.is_full(),
+        "no token was stored, so the next pass is full"
+    );
+    s.apply(
+        &pass,
+        vec![timed("a", "2026-11-16T11:00:00Z", "2026-11-16T12:00:00Z")],
+    )
+    .unwrap();
+    s.finish_sync(pass, "t1").unwrap();
+    assert_eq!(ids(&week(&s)), ["a"]);
+}
+
+#[test]
+fn a_pass_overtaken_by_a_full_resync_is_refused() {
+    let (mut s, cal) = store();
+    sync(&mut s, cal, vec![], "t1");
+    let old = s.begin_sync(cal).unwrap();
+    let new = s.begin_full_sync(cal).unwrap();
+    let late = vec![timed("a", "2026-11-16T09:00:00Z", "2026-11-16T10:00:00Z")];
+    assert!(matches!(s.apply(&old, late), Err(Error::StalePass(_))));
+    assert!(matches!(
+        s.finish_sync(old, "t-old"),
+        Err(Error::StalePass(_))
+    ));
+    assert_eq!(s.finish_sync(new, "t2").unwrap(), 0);
+    assert_eq!(s.sync_token(cal).unwrap().as_deref(), Some("t2"));
+    assert!(week(&s).is_empty());
+}
+
+#[test]
+fn a_page_is_all_or_nothing() {
+    let (mut s, cal) = store();
+    let pass = s.begin_sync(cal).unwrap();
+    // Valid JSON cannot make an insert fail, so a temporary trigger makes
+    // the second item's insert fail.
+    s.conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_b BEFORE INSERT ON events WHEN NEW.id = 'b'
+             BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .unwrap();
+    let page = vec![
+        timed("a", "2026-11-16T09:00:00Z", "2026-11-16T10:00:00Z"),
+        timed("b", "2026-11-16T11:00:00Z", "2026-11-16T12:00:00Z"),
+    ];
+    assert!(matches!(s.apply(&pass, page), Err(Error::Sqlite(_))));
+    assert!(week(&s).is_empty(), "the first item was rolled back too");
+}
+
+#[test]
+fn unparseable_events_are_kept_hidden_and_reported() {
+    let (mut s, cal) = store();
+    let report = sync(
+        &mut s,
+        cal,
+        vec![
+            json!({"id": "bad", "start": {"date": "2026-11-16"}}),
+            json!({"summary": "no id at all"}),
+            timed("ok", "2026-11-16T09:00:00Z", "2026-11-16T10:00:00Z"),
+        ],
+        "t1",
+    );
+    assert_eq!(report.upserted, 1);
+    assert_eq!(report.rejected.len(), 2);
+    assert_eq!(report.rejected[0].id.as_deref(), Some("bad"));
+    assert_eq!(ids(&week(&s)), ["ok"]);
+    let kept = s.raw_event(cal, "bad").unwrap().unwrap();
+    assert_eq!(kept["start"]["date"], "2026-11-16");
+
+    // A later, valid version of the event replaces it.
+    sync(
+        &mut s,
+        cal,
+        vec![all_day("bad", "2026-11-16", "2026-11-17")],
+        "t2",
+    );
+    assert_eq!(ids(&week(&s)), ["bad", "ok"]);
+}
+
+// ── recurring series ────────────────────────────────────────────────────
+
+fn series_page() -> Vec<Value> {
+    vec![
+        json!({"id": "s", "iCalUID": "s@google.com", "summary": "Weekly",
+            "start": {"dateTime": "2026-11-02T10:00:00+01:00", "timeZone": "Europe/Prague"},
+            "end": {"dateTime": "2026-11-02T11:00:00+01:00", "timeZone": "Europe/Prague"},
+            "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=MO"]}),
+        json!({"id": "s_20261116T090000Z", "recurringEventId": "s", "summary": "Moved",
+            "originalStartTime": {"dateTime": "2026-11-16T10:00:00+01:00"},
+            "start": {"dateTime": "2026-11-16T14:00:00+01:00"},
+            "end": {"dateTime": "2026-11-16T15:00:00+01:00"}}),
+        json!({"id": "s_20261109T090000Z", "status": "cancelled", "recurringEventId": "s",
+            "originalStartTime": {"dateTime": "2026-11-09T10:00:00+01:00"}}),
+    ]
+}
+
+#[test]
+fn series_are_stored_as_master_exceptions_and_tombstones() {
+    let (mut s, cal) = store();
+    let report = sync(&mut s, cal, series_page(), "t1");
+    assert_eq!((report.upserted, report.tombstoned), (2, 1));
+
+    let masters = s.series_masters().unwrap();
+    assert_eq!(ids(&masters), ["s"]);
+    assert_eq!(masters[0].recurrence, ["RRULE:FREQ=WEEKLY;BYDAY=MO"]);
+
+    // The view query has the changed instance, never the master.
+    assert_eq!(ids(&week(&s)), ["s_20261116T090000Z"]);
+
+    let ex = s.series_exceptions(cal, "s").unwrap();
+    assert_eq!(ids(&ex.changed), ["s_20261116T090000Z"]);
+    assert_eq!(
+        ex.changed[0].original_start,
+        Some(OriginalStart::Timed(ts("2026-11-16T09:00:00Z")))
+    );
+    assert_eq!(
+        ex.cancelled,
+        [Tombstone {
+            cal,
+            id: "s_20261109T090000Z".into(),
+            recurring_event_id: "s".into(),
+            original_start: Some(OriginalStart::Timed(ts("2026-11-09T09:00:00Z"))),
+        }]
+    );
+}
+
+#[test]
+fn cancelling_a_changed_instance_by_id_alone_keeps_what_the_store_knew() {
+    let (mut s, cal) = store();
+    sync(&mut s, cal, series_page(), "t1");
+    let report = sync(
+        &mut s,
+        cal,
+        vec![json!({"id": "s_20261116T090000Z", "status": "cancelled"})],
+        "t2",
+    );
+    assert_eq!(report.tombstoned, 1);
+    assert!(week(&s).is_empty());
+    let ex = s.series_exceptions(cal, "s").unwrap();
+    assert!(ex.changed.is_empty());
+    assert_eq!(ex.cancelled.len(), 2);
+    assert_eq!(
+        ex.cancelled[1].original_start,
+        Some(OriginalStart::Timed(ts("2026-11-16T09:00:00Z")))
+    );
+}
+
+#[test]
+fn cancelling_a_series_removes_its_exceptions() {
+    let (mut s, cal) = store();
+    sync(&mut s, cal, series_page(), "t1");
+    let report = sync(
+        &mut s,
+        cal,
+        vec![json!({"id": "s", "status": "cancelled"})],
+        "t2",
+    );
+    assert_eq!(report.deleted, 3);
+    assert!(s.series_masters().unwrap().is_empty());
+    assert_eq!(
+        s.series_exceptions(cal, "s").unwrap(),
+        SeriesExceptions::default()
+    );
+}
+
+// ── reading ─────────────────────────────────────────────────────────────
+
+#[test]
+fn range_query_overlap_rules() {
+    let (mut s, cal) = store();
+    sync(
+        &mut s,
+        cal,
+        vec![
+            // Ends exactly where the week starts: outside.
+            timed("before", "2026-11-15T22:00:00Z", "2026-11-15T23:00:00Z"),
+            // Starts before, ends inside.
+            timed("straddles", "2026-11-15T22:30:00Z", "2026-11-15T23:30:00Z"),
+            // Zero length at the very start: inside.
+            timed("reminder", "2026-11-15T23:00:00Z", "2026-11-15T23:00:00Z"),
+            // Starts exactly where the week ends: outside.
+            timed("after", "2026-11-22T23:00:00Z", "2026-11-23T00:00:00Z"),
+            // Sunday 22 November: the last day of the week in Prague.
+            all_day("sunday", "2026-11-22", "2026-11-23"),
+            // Monday 23 November: outside.
+            all_day("next-monday", "2026-11-23", "2026-11-24"),
+            // Ends (exclusively) on Monday 16 November: outside.
+            all_day("last-week", "2026-11-14", "2026-11-16"),
+            all_day("trip", "2026-11-10", "2026-11-18"),
+        ],
+        "t1",
+    );
+    assert_eq!(
+        ids(&week(&s)),
+        ["trip", "sunday", "straddles", "reminder"],
+        "all-day events first, then by start"
+    );
+}
+
+#[test]
+fn zone_less_events_carry_the_calendar_zone() {
+    let (mut s, cal) = store();
+    sync(
+        &mut s,
+        cal,
+        vec![timed("a", "2026-11-16T09:00:00Z", "2026-11-16T10:00:00Z")],
+        "t1",
+    );
+    let e = &week(&s)[0];
+    assert_eq!(e.calendar_zone.as_deref(), Some("Europe/Prague"));
+    assert!(matches!(
+        &e.time,
+        EventTime::Timed {
+            start_zone: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn day_bounds_follow_the_view_zone() {
+    let z = prague();
+    // A whole Prague day.
+    assert_eq!(
+        day_bounds(ts("2026-11-15T23:00:00Z"), ts("2026-11-16T23:00:00Z"), &z),
+        (date(2026, 11, 16), date(2026, 11, 17))
+    );
+    // Part of a day still covers it.
+    assert_eq!(
+        day_bounds(ts("2026-11-16T08:00:00Z"), ts("2026-11-16T09:00:00Z"), &z),
+        (date(2026, 11, 16), date(2026, 11, 17))
+    );
+    // Over the end of summer time (25 October 2026, a 25-hour day).
+    assert_eq!(
+        day_bounds(ts("2026-10-24T22:00:00Z"), ts("2026-10-25T23:00:00Z"), &z),
+        (date(2026, 10, 25), date(2026, 10, 26))
+    );
+    // An empty range still yields a valid (empty) bound.
+    let (a, b) = day_bounds(ts("2026-11-15T23:00:00Z"), ts("2026-11-15T23:00:00Z"), &z);
+    assert!(a <= b);
+}
+
+// ── exclusive passes ────────────────────────────────────────────────────
+
+#[test]
+fn a_second_pass_waits_while_one_is_alive() {
+    let (mut s, cal) = store();
+    sync(&mut s, cal, vec![], "t1");
+    let a = s.begin_sync(cal).unwrap();
+    assert!(matches!(s.begin_sync(cal), Err(Error::SyncBusy(_))));
+    s.finish_sync(a, "t2").unwrap();
+    let b = s.begin_sync(cal).unwrap();
+    assert_eq!(b.sync_token(), Some("t2"));
+}
+
+#[test]
+fn a_long_full_pass_is_not_restarted_by_polls() {
+    let (mut s, cal) = store();
+    let full = s.begin_sync(cal).unwrap();
+    assert!(full.is_full());
+    // The token is gone while the full pass runs; a poll must not start
+    // another full pass over it.
+    assert!(matches!(s.begin_sync(cal), Err(Error::SyncBusy(_))));
+    s.apply(
+        &full,
+        vec![timed("a", "2026-11-16T09:00:00Z", "2026-11-16T10:00:00Z")],
+    )
+    .unwrap();
+    s.finish_sync(full, "t1").unwrap();
+    assert_eq!(ids(&week(&s)), ["a"]);
+}
+
+#[test]
+fn an_overtaken_pass_cannot_put_old_data_over_new() {
+    let (mut s, cal) = store();
+    sync(
+        &mut s,
+        cal,
+        vec![timed("x", "2026-11-16T09:00:00Z", "2026-11-16T10:00:00Z")],
+        "t1",
+    );
+    // Pass A hangs; its lease runs out and pass B takes over.
+    let a = s.begin_sync(cal).unwrap();
+    let later = Timestamp::now() + PASS_LEASE + std::time::Duration::from_secs(1);
+    let b = s.begin_sync_at(cal, later).unwrap();
+    s.apply(&b, vec![json!({"id": "x", "status": "cancelled"})])
+        .unwrap();
+    s.finish_sync(b, "t2").unwrap();
+
+    // A's late response still holds the old copy of x.
+    let late = vec![timed("x", "2026-11-16T09:00:00Z", "2026-11-16T10:00:00Z")];
+    assert!(matches!(s.apply(&a, late), Err(Error::StalePass(_))));
+    assert!(matches!(
+        s.finish_sync(a, "t1-late"),
+        Err(Error::StalePass(_))
+    ));
+    assert!(week(&s).is_empty());
+    assert_eq!(s.sync_token(cal).unwrap().as_deref(), Some("t2"));
+}
+
+#[test]
+fn abandoning_a_pass_frees_the_calendar_at_once() {
+    let (mut s, cal) = store();
+    sync(&mut s, cal, vec![], "t1");
+    let a = s.begin_sync(cal).unwrap();
+    s.abandon_sync(a).unwrap();
+    let b = s.begin_sync(cal).unwrap();
+    assert_eq!(b.sync_token(), Some("t1"), "the token is untouched");
+
+    // A stale pass releases nothing.
+    let c = s.begin_full_sync(cal).unwrap();
+    s.abandon_sync(b).unwrap();
+    assert!(matches!(s.begin_sync(cal), Err(Error::SyncBusy(_))));
+    s.finish_sync(c, "t2").unwrap();
+}
+
+#[test]
+fn a_forgotten_calendar_key_is_never_reused() {
+    let (mut s, first) = store();
+    let keys = s
+        .replace_calendar_list(ACCOUNT, &[entry(ACCOUNT), entry("second")])
+        .unwrap();
+    assert_eq!(keys[0], first);
+    // Forget the calendar with the highest key, then add another one.
+    s.replace_calendar_list(ACCOUNT, &[entry(ACCOUNT)]).unwrap();
+    let again = s
+        .replace_calendar_list(ACCOUNT, &[entry(ACCOUNT), entry("third")])
+        .unwrap();
+    assert!(again[1] > keys[1], "{} reused {}", again[1], keys[1]);
+}
+
+#[test]
+fn an_unreadable_exception_still_hides_its_instance() {
+    let (mut s, cal) = store();
+    sync(&mut s, cal, series_page(), "t1");
+    let report = sync(
+        &mut s,
+        cal,
+        vec![json!({"id": "s_20261116T090000Z", "status": "weird",
+            "recurringEventId": "s",
+            "originalStartTime": {"dateTime": "2026-11-16T10:00:00+01:00"},
+            "start": {"dateTime": "2026-11-16T14:00:00+01:00"},
+            "end": {"dateTime": "2026-11-16T15:00:00+01:00"}})],
+        "t2",
+    );
+    assert_eq!(report.rejected.len(), 1);
+    let ex = s.series_exceptions(cal, "s").unwrap();
+    assert!(ex.changed.is_empty());
+    assert_eq!(
+        ex.unreadable,
+        [Tombstone {
+            cal,
+            id: "s_20261116T090000Z".into(),
+            recurring_event_id: "s".into(),
+            original_start: Some(OriginalStart::Timed(ts("2026-11-16T09:00:00Z"))),
+        }]
+    );
+}
+
+#[test]
+fn an_existing_loose_data_directory_is_made_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("chronos-perm-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = dir.join("chronos.sqlite3");
+    drop(Store::open(&path).unwrap());
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&path), 0o600);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

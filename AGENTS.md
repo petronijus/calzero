@@ -65,9 +65,12 @@ needs a manual run against a test calendar.
 ```
 src/lib.rs     library: everything testable without a window
 src/auth.rs    Google sign-in: PKCE + loopback redirect, refresh, revoke
+src/calendar.rs calendar list entries (calendarList) parsed from Google
+src/event.rs   events parsed from Google: instants + zones, all-day dates
 src/http.rs    the shared HTTP client (ureq on the blocking pool, system CAs)
 src/layout.rs  side-by-side layout of overlapping events in a day column
 src/secrets.rs OAuth refresh tokens in the Secret Service keyring
+src/store/     local SQLite store: schema migrations, sync passes, queries
 src/main.rs    entry point (the GPUI app arrives in phase 1)
 examples/      phase 0 spikes (week grid benchmark, keyring round trip, sign-in)
 tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
