@@ -5,9 +5,11 @@
 pub mod auth;
 pub mod calendar;
 pub mod event;
+pub mod google;
 mod http;
 pub mod layout;
 pub mod recurrence;
 pub mod secrets;
 pub mod series;
 pub mod store;
+pub mod sync;

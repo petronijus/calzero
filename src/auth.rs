@@ -175,7 +175,7 @@ pub struct AccessToken {
 impl AccessToken {
     /// A token Google issued at `issued` (the moment the request was sent,
     /// so clock time spent in transit only shortens it) for `lifetime_secs`.
-    fn new(token: String, lifetime_secs: u64, issued: SystemTime) -> Self {
+    pub(crate) fn new(token: String, lifetime_secs: u64, issued: SystemTime) -> Self {
         Self {
             token,
             expires_at: issued + Duration::from_secs(lifetime_secs),

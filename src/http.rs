@@ -11,8 +11,16 @@ use std::time::Duration;
 
 use ureq::tls::{RootCerts, TlsConfig};
 
-/// No single request to Google may take longer than this.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// No single request to Google may take longer than this, body included:
+/// room for a large `events.list` page on a slow link, and still well
+/// inside a sync pass's lease (`store::PASS_LEASE`).
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// A connection that sends nothing for this long is dead: a stalled
+/// transfer fails here, long before [`REQUEST_TIMEOUT`].
+const STALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The shared agent (connection pool). Non-2xx statuses are returned as
 /// responses, not errors: Google's error bodies carry the reason.
@@ -27,16 +35,61 @@ pub(crate) fn agent() -> &'static ureq::Agent {
             )
             .http_status_as_error(false)
             .timeout_global(Some(REQUEST_TIMEOUT))
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_per_read(Some(STALL_TIMEOUT))
             .user_agent(concat!("chronos/", env!("CARGO_PKG_VERSION")))
             .build()
             .new_agent()
     })
 }
 
+/// The most of a response body read. An `events.list` page of 1000 events
+/// with long descriptions stays well under it; ureq's own default (10 MB)
+/// does not leave enough room.
+const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
+
 /// A response reduced to what callers need: the status and the body text.
 pub(crate) struct Reply {
     pub status: u16,
     pub body: String,
+    /// `Retry-After` in seconds, when the server sent one.
+    pub retry_after: Option<Duration>,
+}
+
+impl Reply {
+    fn read(mut response: ureq::http::Response<ureq::Body>) -> Result<Self, ureq::Error> {
+        let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(Duration::from_secs);
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_BODY_BYTES)
+            .read_to_string()?;
+        Ok(Self {
+            status,
+            body,
+            retry_after,
+        })
+    }
+}
+
+/// GETs `url` with an `Authorization: Bearer` header, off the calling
+/// thread. The token goes into the header only, never the URL, so it stays
+/// out of logs and error messages.
+pub(crate) async fn get_authorized(url: String, bearer: String) -> Result<Reply, ureq::Error> {
+    blocking::unblock(move || {
+        let response = agent()
+            .get(&url)
+            .header("Authorization", &format!("Bearer {bearer}"))
+            .call()?;
+        Reply::read(response)
+    })
+    .await
 }
 
 /// POSTs an `application/x-www-form-urlencoded` body off the calling thread.
@@ -47,12 +100,10 @@ pub(crate) async fn post_form(
     form: Vec<(&'static str, String)>,
 ) -> Result<Reply, ureq::Error> {
     blocking::unblock(move || {
-        let mut response = agent()
+        let response = agent()
             .post(url)
             .send_form(form.iter().map(|(k, v)| (*k, v.as_str())))?;
-        let status = response.status().as_u16();
-        let body = response.body_mut().read_to_string()?;
-        Ok(Reply { status, body })
+        Reply::read(response)
     })
     .await
 }
