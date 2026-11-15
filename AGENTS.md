@@ -54,6 +54,7 @@ design, not a spec to copy).
 | `just run` | run the app (debug build, OAuth clients from 1Password) |
 | `just sign-in-spike [acme\|personal]` | sign a real Google account in (phase 0 spike) |
 | `just sync-spike [e-mail…]` | sync signed-in accounts into the local store (phase 1 spike) |
+| `just poll-spike [seconds]` | run the poller against the signed-in accounts (phase 1 spike) |
 | `just build` | optimised build (`target/release/chronos`) |
 | `just doctor` | check this machine against the pins below |
 
@@ -76,8 +77,9 @@ src/secrets.rs OAuth refresh tokens in the Secret Service keyring
 src/series.rs  a series' instances for a view range, minus its exceptions
 src/store/     local SQLite store: schema migrations, sync passes, queries
 src/sync/      one account's sync: calendar list, a pass per calendar, 410 resync
+               poll schedule (focus, backoff, slow calendars) and the poller
 src/main.rs    entry point (the GPUI app arrives in phase 1)
-examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync)
+examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, poll)
 tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
                with-oauth.sh (OAuth clients from 1Password into the build)
 docs/          PLAN.md (phases, status), development.md, research/

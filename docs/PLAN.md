@@ -173,13 +173,26 @@ The two things that can sink the project are checked before anything else.
   store as it was. `just sync-spike`, 2026-11-15, both accounts: full
   sync of 14 calendars (about 6,000 events and tombstones) in 7–12 s,
   a poll of an account in about 2 s.
-- [ ] Real-time updates (see Decisions): `syncToken` polling first, then
-  the push relay (`events.watch` channels renewed before expiry,
-  websocket to the app, reconnect with backoff). Measured 2026-11-15:
-  Google's public holiday calendars (`…#holiday@group.v.calendar.google.com`)
-  answer 410 to every `syncToken`, so each pass over them is a full one
-  (about 200 events); the poller should give calendars whose token
-  never survives a slow schedule (hourly), not the poll rate.
+- [x] Polling with `syncToken` (see Decisions). `src/sync/schedule.rs`
+  and `src/sync/poller.rs` (2026-11-15): every 10 s per calendar while
+  focused, 60 s in the background, a catch-up poll on regaining focus;
+  the calendar list every 5 minutes and at once after a 404 or 403;
+  calendars whose token expires on two passes in a row (Google's holiday
+  calendars answer 410 to every token) move to an hourly schedule until
+  a pass keeps its token; a failing calendar backs off alone (30 s
+  doubling to 30 minutes, never under `Retry-After`); an unreachable
+  account backs off as a whole (5 s doubling to 5 minutes); a revoked
+  sign-in, a token endpoint refusing the client (any 4xx) or a calendar
+  list without the account's own calendar stops it until it signs in
+  again; a refresh or a push notification
+  makes its targets due at once. The poller owns its store connection
+  and talks to the app over channels. `just poll-spike`, 2026-11-15,
+  both accounts: a poll cycle of an account takes about 1.5 s, the
+  holiday calendars went hourly after their second pass.
+- [ ] Push relay (see Decisions): `events.watch` channels renewed before
+  expiry, the relay forwarding "calendar X changed" over a websocket
+  (reconnect with backoff) as `PollNow` for that calendar; the network
+  coming back (NetworkManager) as `PollNow` for every account.
 - [ ] Views: day (`1`/`D`), 2–9 days (`2`–`9`), week (`0`/`W`), month (`M`);
   horizontal scroll that snaps to periods; now line.
 - [ ] Density: hour-height zoom (`Shift+Mod+.` / `,` / `0`, persisted,
