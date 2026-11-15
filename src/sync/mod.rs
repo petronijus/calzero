@@ -13,6 +13,8 @@
 //!
 //! [`sync_account`] does both for every calendar of the account, one
 //! calendar after another (one store connection writes at a time anyway).
+//! While the app runs, the [`poller`] decides when to run which step, by
+//! the rules of [`schedule`].
 //!
 //! A failure that concerns the whole account (offline, revoked access)
 //! ends the run with an error; a failure of one calendar (404, no access)
@@ -32,10 +34,20 @@ use crate::event::ParseError;
 use crate::google::{ApiError, CalendarApi, Credentials, Transport};
 use crate::store::{self, CalendarKey, Store, SyncPass};
 
+pub mod poller;
+pub mod schedule;
+
 #[derive(Debug)]
 pub enum Error {
     Api(ApiError),
     Store(store::Error),
+    /// The calendar list lacks the account's own primary calendar: Google
+    /// Calendar is off for the user, or the refresh token belongs to
+    /// another account. Nothing of the account can be trusted until it
+    /// signs in again.
+    ForeignList {
+        account: String,
+    },
 }
 
 impl fmt::Display for Error {
@@ -43,6 +55,10 @@ impl fmt::Display for Error {
         match self {
             Error::Api(e) => write!(f, "sync: {e}"),
             Error::Store(e) => write!(f, "sync: {e}"),
+            Error::ForeignList { account } => write!(
+                f,
+                "sync: the calendar list lacks the primary calendar of {account}"
+            ),
         }
     }
 }
@@ -52,6 +68,7 @@ impl std::error::Error for Error {
         match self {
             Error::Api(e) => Some(e),
             Error::Store(e) => Some(e),
+            Error::ForeignList { .. } => None,
         }
     }
 }
@@ -107,6 +124,16 @@ pub struct PassStats {
     pub rejected: Vec<ParseError>,
 }
 
+impl PassStats {
+    /// Whether the pass wrote to the store, so the views should read it
+    /// again. A full pass rewrites every event it lists, changed or not;
+    /// an event this version cannot read replaces the stored one with a
+    /// hidden row, which counts too.
+    pub fn changed(&self) -> bool {
+        self.upserted + self.deleted + self.tombstoned + self.swept > 0 || !self.rejected.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PassOutcome {
     Synced(PassStats),
@@ -153,10 +180,9 @@ pub async fn sync_calendar_list<T: Transport, C: Credentials>(
                 .is_some_and(|id| id.eq_ignore_ascii_case(account))
     });
     if !has_own_primary {
-        return Err(ApiError::BadResponse(format!(
-            "the calendar list lacks the primary calendar of {account}"
-        ))
-        .into());
+        return Err(Error::ForeignList {
+            account: account.to_owned(),
+        });
     }
     let mut stored: HashMap<String, CalendarEntry> = store
         .calendars()?
@@ -378,5 +404,7 @@ pub async fn sync_account<T: Transport, C: Credentials>(
     })
 }
 
+#[cfg(test)]
+mod fake;
 #[cfg(test)]
 mod tests;

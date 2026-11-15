@@ -1,191 +1,11 @@
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use jiff::Timestamp;
-use jiff::tz::TimeZone;
-use serde_json::{Value, json};
+use serde_json::json;
 
+use super::fake::*;
 use super::*;
-use crate::auth::{self, AccessToken};
-use crate::google::{Response, RetryPolicy, test_token};
-
-const ACCOUNT: &str = "petronijus@example.org";
-const HOLIDAYS: &str = "cs.czech#holiday@group.v.calendar.google.com";
-
-/// One request the fake Google received.
-#[derive(Debug, Clone)]
-struct Request {
-    path: String,
-    query: HashMap<String, String>,
-    bearer: String,
-}
-
-impl Request {
-    fn param(&self, name: &str) -> Option<&str> {
-        self.query.get(name).map(String::as_str)
-    }
-}
-
-type Handler = Box<dyn FnMut(&Request) -> Result<Response, ureq::Error> + Send>;
-
-/// A scripted Google: a handler answers each request; every request is
-/// logged.
-struct FakeGoogle {
-    handler: Mutex<Handler>,
-    log: Mutex<Vec<Request>>,
-}
-
-impl FakeGoogle {
-    fn new(
-        handler: impl FnMut(&Request) -> Result<Response, ureq::Error> + Send + 'static,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            handler: Mutex::new(Box::new(handler)),
-            log: Mutex::new(Vec::new()),
-        })
-    }
-
-    fn requests(&self) -> Vec<Request> {
-        self.log.lock().unwrap().clone()
-    }
-
-    fn event_requests(&self) -> Vec<Request> {
-        self.requests()
-            .into_iter()
-            .filter(|r| r.path.ends_with("/events"))
-            .collect()
-    }
-}
-
-impl Transport for Arc<FakeGoogle> {
-    async fn get(&self, url: String, bearer: String) -> Result<Response, ureq::Error> {
-        let rest = url
-            .strip_prefix("https://www.googleapis.com/calendar/v3")
-            .expect("request outside the Calendar API");
-        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
-        let request = Request {
-            path: path.to_owned(),
-            query: form_urlencoded::parse(query.as_bytes())
-                .into_owned()
-                .collect(),
-            bearer,
-        };
-        self.log.lock().unwrap().push(request.clone());
-        (self.handler.lock().unwrap())(&request)
-    }
-}
-
-/// Tokens `t1`, `t2`, … — a new one for every refresh.
-#[derive(Default)]
-struct FakeCredentials {
-    refreshes: usize,
-    revoked: bool,
-}
-
-impl Credentials for FakeCredentials {
-    async fn access_token(&mut self, renew: bool) -> Result<AccessToken, auth::Error> {
-        if self.revoked {
-            return Err(auth::Error::Revoked);
-        }
-        if renew || self.refreshes == 0 {
-            self.refreshes += 1;
-        }
-        Ok(test_token(&format!("t{}", self.refreshes)))
-    }
-}
-
-type Api = CalendarApi<Arc<FakeGoogle>, FakeCredentials>;
-
-fn api(google: &Arc<FakeGoogle>) -> Api {
-    CalendarApi::new(Arc::clone(google), FakeCredentials::default())
-        .with_retry(RetryPolicy::IMMEDIATE)
-}
-
-fn ok(body: Value) -> Result<Response, ureq::Error> {
-    Ok(Response {
-        status: 200,
-        body: body.to_string(),
-        retry_after: None,
-    })
-}
-
-fn status(code: u16, reason: &str) -> Result<Response, ureq::Error> {
-    Ok(Response {
-        status: code,
-        body: json!({"error": {"code": code, "message": "scripted",
-            "errors": [{"reason": reason}]}})
-        .to_string(),
-        retry_after: None,
-    })
-}
-
-fn offline() -> Result<Response, ureq::Error> {
-    Err(ureq::Error::Io(std::io::Error::other(
-        "network unreachable",
-    )))
-}
-
-/// A calendar list entry; the account's own calendar is its primary one.
-fn list_entry(id: &str) -> Value {
-    json!({"id": id, "summary": id, "accessRole": "owner", "timeZone": "Europe/Prague",
-        "primary": id == ACCOUNT})
-}
-
-fn calendar_list(ids: &[&str]) -> Value {
-    json!({"items": ids.iter().map(|id| list_entry(id)).collect::<Vec<_>>()})
-}
-
-fn timed(id: &str, start: &str, end: &str) -> Value {
-    json!({"id": id, "status": "confirmed", "summary": id,
-        "start": {"dateTime": start}, "end": {"dateTime": end}})
-}
-
-fn cancelled(id: &str) -> Value {
-    json!({"id": id, "status": "cancelled"})
-}
-
-fn last_page(items: Vec<Value>, sync_token: &str) -> Value {
-    json!({"items": items, "nextSyncToken": sync_token})
-}
-
-fn store() -> Store {
-    let mut s = Store::open_in_memory().unwrap();
-    s.add_account(ACCOUNT).unwrap();
-    s
-}
-
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    async_io::block_on(f)
-}
-
-/// Ids of the events in the week of 2026-11-16, Prague time.
-fn week_ids(s: &Store) -> Vec<String> {
-    s.events_between(
-        "2026-11-15T23:00:00Z".parse::<Timestamp>().unwrap(),
-        "2026-11-22T23:00:00Z".parse().unwrap(),
-        &TimeZone::get("Europe/Prague").unwrap(),
-    )
-    .unwrap()
-    .into_iter()
-    .map(|e| e.id)
-    .collect()
-}
-
-fn synced(outcome: &Result<PassOutcome, ApiError>) -> &PassStats {
-    match outcome {
-        Ok(PassOutcome::Synced(stats)) => stats,
-        other => panic!("expected a finished pass, got {other:?}"),
-    }
-}
-
-fn the_key(s: &Store, id: &str) -> CalendarKey {
-    s.calendars()
-        .unwrap()
-        .into_iter()
-        .find(|c| c.entry.id == id)
-        .unwrap()
-        .key
-}
+use crate::auth;
+use crate::google::{Response, RetryPolicy};
 
 #[test]
 fn first_sync_lists_calendars_and_pages_through_events() {
@@ -581,7 +401,7 @@ fn a_list_without_the_own_primary_calendar_is_refused() {
     block_on(sync_account(&mut s, ACCOUNT, &mut api)).unwrap();
     // Then Google answers with an empty list: nothing is forgotten.
     let err = block_on(sync_account(&mut s, ACCOUNT, &mut api)).unwrap_err();
-    assert!(matches!(err, Error::Api(ApiError::BadResponse(_))));
+    assert!(matches!(err, Error::ForeignList { .. }));
     assert_eq!(s.calendars().unwrap().len(), 1);
 }
 
@@ -721,4 +541,16 @@ fn exceptions_the_pass_mentions_are_not_rechecked() {
     );
     assert_eq!((stats.rechecked, gets(&google)), (0, 0));
     assert!(week_ids(&s).is_empty());
+}
+
+#[test]
+fn an_unreadable_event_counts_as_a_change() {
+    let unreadable = crate::event::Change::from_google(json!({"id": "x", "start": 7}), None)
+        .expect_err("a start that is a number is unreadable");
+    let stats = PassStats {
+        rejected: vec![unreadable],
+        ..PassStats::default()
+    };
+    assert!(stats.changed(), "its hidden row replaced the stored event");
+    assert!(!PassStats::default().changed());
 }

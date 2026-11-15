@@ -1,0 +1,190 @@
+//! A scripted Google and an in-memory store for the sync tests.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::auth::{self, AccessToken};
+use crate::google::{Response, RetryPolicy, test_token};
+
+pub(super) const ACCOUNT: &str = "petronijus@example.org";
+pub(super) const HOLIDAYS: &str = "cs.czech#holiday@group.v.calendar.google.com";
+
+/// One request the fake Google received.
+#[derive(Debug, Clone)]
+pub(super) struct Request {
+    pub(super) path: String,
+    pub(super) query: HashMap<String, String>,
+    pub(super) bearer: String,
+}
+
+impl Request {
+    pub(super) fn param(&self, name: &str) -> Option<&str> {
+        self.query.get(name).map(String::as_str)
+    }
+}
+
+pub(super) type Handler = Box<dyn FnMut(&Request) -> Result<Response, ureq::Error> + Send>;
+
+/// A scripted Google: a handler answers each request; every request is
+/// logged.
+pub(super) struct FakeGoogle {
+    pub(super) handler: Mutex<Handler>,
+    pub(super) log: Mutex<Vec<Request>>,
+}
+
+impl FakeGoogle {
+    pub(super) fn new(
+        handler: impl FnMut(&Request) -> Result<Response, ureq::Error> + Send + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            handler: Mutex::new(Box::new(handler)),
+            log: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub(super) fn requests(&self) -> Vec<Request> {
+        self.log.lock().unwrap().clone()
+    }
+
+    pub(super) fn event_requests(&self) -> Vec<Request> {
+        self.requests()
+            .into_iter()
+            .filter(|r| r.path.ends_with("/events"))
+            .collect()
+    }
+}
+
+impl Transport for Arc<FakeGoogle> {
+    async fn get(&self, url: String, bearer: String) -> Result<Response, ureq::Error> {
+        let rest = url
+            .strip_prefix("https://www.googleapis.com/calendar/v3")
+            .expect("request outside the Calendar API");
+        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let request = Request {
+            path: path.to_owned(),
+            query: form_urlencoded::parse(query.as_bytes())
+                .into_owned()
+                .collect(),
+            bearer,
+        };
+        self.log.lock().unwrap().push(request.clone());
+        (self.handler.lock().unwrap())(&request)
+    }
+}
+
+/// Tokens `t1`, `t2`, … — a new one for every refresh.
+#[derive(Default)]
+pub(super) struct FakeCredentials {
+    pub(super) refreshes: usize,
+    pub(super) revoked: bool,
+}
+
+impl Credentials for FakeCredentials {
+    async fn access_token(&mut self, renew: bool) -> Result<AccessToken, auth::Error> {
+        if self.revoked {
+            return Err(auth::Error::Revoked);
+        }
+        if renew || self.refreshes == 0 {
+            self.refreshes += 1;
+        }
+        Ok(test_token(&format!("t{}", self.refreshes)))
+    }
+}
+
+pub(super) type Api = CalendarApi<Arc<FakeGoogle>, FakeCredentials>;
+
+pub(super) fn api(google: &Arc<FakeGoogle>) -> Api {
+    CalendarApi::new(Arc::clone(google), FakeCredentials::default())
+        .with_retry(RetryPolicy::IMMEDIATE)
+}
+
+pub(super) fn ok(body: Value) -> Result<Response, ureq::Error> {
+    Ok(Response {
+        status: 200,
+        body: body.to_string(),
+        retry_after: None,
+    })
+}
+
+pub(super) fn status(code: u16, reason: &str) -> Result<Response, ureq::Error> {
+    Ok(Response {
+        status: code,
+        body: json!({"error": {"code": code, "message": "scripted",
+            "errors": [{"reason": reason}]}})
+        .to_string(),
+        retry_after: None,
+    })
+}
+
+pub(super) fn offline() -> Result<Response, ureq::Error> {
+    Err(ureq::Error::Io(std::io::Error::other(
+        "network unreachable",
+    )))
+}
+
+/// A calendar list entry; the account's own calendar is its primary one.
+pub(super) fn list_entry(id: &str) -> Value {
+    json!({"id": id, "summary": id, "accessRole": "owner", "timeZone": "Europe/Prague",
+        "primary": id == ACCOUNT})
+}
+
+pub(super) fn calendar_list(ids: &[&str]) -> Value {
+    json!({"items": ids.iter().map(|id| list_entry(id)).collect::<Vec<_>>()})
+}
+
+pub(super) fn timed(id: &str, start: &str, end: &str) -> Value {
+    json!({"id": id, "status": "confirmed", "summary": id,
+        "start": {"dateTime": start}, "end": {"dateTime": end}})
+}
+
+pub(super) fn cancelled(id: &str) -> Value {
+    json!({"id": id, "status": "cancelled"})
+}
+
+pub(super) fn last_page(items: Vec<Value>, sync_token: &str) -> Value {
+    json!({"items": items, "nextSyncToken": sync_token})
+}
+
+pub(super) fn store() -> Store {
+    let mut s = Store::open_in_memory().unwrap();
+    s.add_account(ACCOUNT).unwrap();
+    s
+}
+
+pub(super) fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    async_io::block_on(f)
+}
+
+/// Ids of the events in the week of 2026-11-16, Prague time.
+pub(super) fn week_ids(s: &Store) -> Vec<String> {
+    s.events_between(
+        "2026-11-15T23:00:00Z".parse::<Timestamp>().unwrap(),
+        "2026-11-22T23:00:00Z".parse().unwrap(),
+        &TimeZone::get("Europe/Prague").unwrap(),
+    )
+    .unwrap()
+    .into_iter()
+    .map(|e| e.id)
+    .collect()
+}
+
+pub(super) fn synced(outcome: &Result<PassOutcome, ApiError>) -> &PassStats {
+    match outcome {
+        Ok(PassOutcome::Synced(stats)) => stats,
+        other => panic!("expected a finished pass, got {other:?}"),
+    }
+}
+
+pub(super) fn the_key(s: &Store, id: &str) -> CalendarKey {
+    s.calendars()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.entry.id == id)
+        .unwrap()
+        .key
+}

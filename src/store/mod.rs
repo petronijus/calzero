@@ -70,6 +70,14 @@ pub const PASS_LEASE: Duration = Duration::from_secs(120);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CalendarKey(i64);
 
+impl CalendarKey {
+    /// A key for tests that need no store.
+    #[cfg(test)]
+    pub(crate) fn for_test(n: i64) -> Self {
+        Self(n)
+    }
+}
+
 impl fmt::Display for CalendarKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "calendar #{}", self.0)
