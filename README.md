@@ -6,8 +6,10 @@ as fits, events created and edited from the keyboard in seconds, guests and
 their availability, for several Google accounts at once — at a fraction of
 the memory an Electron calendar needs.
 
-**Status:** scaffold (2026-11-13). Phase 0 — prove GPUI and Google sign-in
-on this desktop — is next; see [`docs/PLAN.md`](docs/PLAN.md).
+**Status:** phase 1, read-only calendar (2026-11-15): sync and polling
+of both accounts, and a window with day, 2–9 day, week and month views.
+Accounts are still signed in with `just sign-in-spike`; see
+[`docs/PLAN.md`](docs/PLAN.md).
 
 ## Quickstart
 

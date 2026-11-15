@@ -193,17 +193,46 @@ The two things that can sink the project are checked before anything else.
   expiry, the relay forwarding "calendar X changed" over a websocket
   (reconnect with backoff) as `PollNow` for that calendar; the network
   coming back (NetworkManager) as `PollNow` for every account.
-- [ ] Views: day (`1`/`D`), 2–9 days (`2`–`9`), week (`0`/`W`), month (`M`);
-  horizontal scroll that snaps to periods; now line.
-- [ ] Density: hour-height zoom (`Shift+Mod+.` / `,` / `0`, persisted,
+- [x] Views: day (`1`/`D`), 2–9 days (`2`–`9`), week (`0`/`W`), month (`M`);
+  horizontal scroll that snaps to periods; now line. `src/view/` and
+  `src/ui/` (2026-11-15): `just run` opens the window on this week
+  (Monday first until settings exist), reads the store on the background
+  executor and starts the poller with the accounts whose refresh tokens
+  are in the keyring; a pass that changed something reloads the view.
+  The time grid draws 12 hours per screen, timed blocks by wall-clock
+  minute (split at midnight; on the day summer time ends a block during
+  which the clock went back keeps its real length), all-day events and
+  timed events of 24 hours or more as bars in a lane above; the month
+  draws bars for whatever covers a whole day or several, a line per timed
+  event and "+N more" when a cell is full. Calendars show as Google's
+  grid does (`selected`, not hidden), in their colour; a series whose rule
+  cannot be expanded shows its master once and the toolbar says so. The
+  neighbouring periods are laid out beside (month: above and below) the
+  shown one; a touchpad pan follows the fingers and, 120 ms after the last
+  scroll event (Wayland sends no gesture end), snaps to the neighbour it
+  got 15 % into, else back; a wheel notch steps a period. `T`, `J`/`K`
+  and `Ctrl+R` (poll now) came with it. Checked live 2026-11-15 on both
+  accounts: week, month, 3 days. Left: the pan on a touchpad (Petr).
+- [x] Density: hour-height zoom (`Shift+Mod+.` / `,` / `0`, persisted,
   12 hours per screen by default); all-day lane with "+N" overflow,
   collapsible (`Shift+Mod+A`); multi-day spans; overlap layout; one block
   for the same event on several calendars (same iCalUID).
+  `src/view/density.rs`, `src/view/occurrence.rs` (2026-11-15): zoom steps
+  of 4–24 hours per screen, the top hour kept; the all-day lane shows
+  three rows with "+N" per day (click: every row), `Shift+Ctrl+A` cycles
+  capped → every row → collapsed (a count per day) → capped; hours and
+  collapse are stored in the store's new `settings` table (schema 2).
+  Copies of one occurrence (same `iCalUID` and instance start, on
+  different calendars) are one block in the colour of the preferred copy
+  (an account's own calendar, then calendars it can edit), keeping the
+  other copies for edits; two events of one calendar never merge. A bar
+  that began off screen keeps its title in view. Checked live 2026-11-15.
 - [ ] Calendar list per account: show/hide, colours, default calendar,
   order; declined events (`Shift+Mod+D`), weekends and hidden days
   (`Shift+Mod+E`).
-- [ ] Navigation: `T` today, `J`/`K` next/previous period, arrows, `.` go to
-  date with free-text dates; sidebar (`` ` ``) with mini month.
+- [ ] Navigation: `T` today, `J`/`K` next/previous period (done with the
+  views), arrows, `.` go to date with free-text dates; sidebar (`` ` ``)
+  with mini month.
 - [ ] Time zones: primary plus up to three more columns with labels; `Z`
   travel, `Esc` back.
 
@@ -224,6 +253,14 @@ The two things that can sink the project are checked before anything else.
   with or without e-mail", asked every time; `Mod` held commits instantly
   without e-mail to this instance (see Decisions).
 - [ ] Optimistic writes with `etag` conflicts and visible rollback.
+- [ ] The copy an edit goes to (a merged block holds every calendar's
+  copy, `Occurrence::copies`): changes go to the organiser's copy
+  (`organizer.self`, or `guestsCanModify`), never just the shown one; an
+  RSVP goes to the answering account's own copy; a generated instance has
+  no stored etag, so it is fetched (`events.instances` / `events.get`)
+  before the write; a block flagged `unexpanded_series` asks for the
+  scope instead of patching the master. Tested on a test calendar shared
+  by both accounts.
 
 ## Phase 3 — people
 

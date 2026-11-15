@@ -51,7 +51,7 @@ design, not a spec to copy).
 | `just ci` | full gate: `just check` plus an optimised build |
 | `just fmt` | format everything (`tools/dev/format.sh`) |
 | `just test` | unit tests only |
-| `just run` | run the app (debug build, OAuth clients from 1Password) |
+| `just run` | run the app (debug build, OAuth clients from 1Password); shows the accounts `just sync-spike` stored |
 | `just sign-in-spike [acme\|personal]` | sign a real Google account in (phase 0 spike) |
 | `just sync-spike [e-mail…]` | sync signed-in accounts into the local store (phase 1 spike) |
 | `just poll-spike [seconds]` | run the poller against the signed-in accounts (phase 1 spike) |
@@ -75,10 +75,16 @@ src/layout.rs  side-by-side layout of overlapping events in a day column
 src/recurrence/ RFC 5545 RRULE/RDATE/EXDATE expansion on the wall clock
 src/secrets.rs OAuth refresh tokens in the Secret Service keyring
 src/series.rs  a series' instances for a view range, minus its exceptions
-src/store/     local SQLite store: schema migrations, sync passes, queries
+src/store/     local SQLite store: schema migrations, sync passes, queries,
+               the app's settings
 src/sync/      one account's sync: calendar list, a pass per calendar, 410 resync
                poll schedule (focus, backoff, slow calendars) and the poller
-src/main.rs    entry point (the GPUI app arrives in phase 1)
+src/view/      views' logic without a window: periods, occurrences of a range
+               (copies across calendars merged), grid geometry (blocks, all-day
+               bars, month cells), density (zoom, all-day lane), gesture pan
+src/main.rs    entry point; starts the GPUI app in src/ui/
+src/ui/        the window: data loading off the UI thread, poller, keymap,
+               time grid and month views (state to elements only)
 examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, poll)
 tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
                with-oauth.sh (OAuth clients from 1Password into the build)
