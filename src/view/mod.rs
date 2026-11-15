@@ -1,0 +1,11 @@
+//! The calendar views' logic, without a window: which days a view shows
+//! ([`period`]), what happens on them ([`occurrence`]), where each event
+//! goes ([`grid`]) and how the view pages by gesture ([`pan`]). The GPUI
+//! views in `src/ui/` map this to elements and input to actions.
+
+pub mod color;
+pub mod density;
+pub mod grid;
+pub mod occurrence;
+pub mod pan;
+pub mod period;

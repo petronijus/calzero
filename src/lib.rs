@@ -13,3 +13,4 @@ pub mod secrets;
 pub mod series;
 pub mod store;
 pub mod sync;
+pub mod view;
