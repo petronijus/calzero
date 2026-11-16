@@ -13,3 +13,4 @@ pub mod occurrence;
 pub mod pan;
 pub mod period;
 pub mod prefs;
+pub mod zones;
