@@ -5,7 +5,10 @@
 
 pub mod color;
 pub mod density;
+pub mod goto;
 pub mod grid;
+pub mod list;
 pub mod occurrence;
 pub mod pan;
 pub mod period;
+pub mod prefs;

@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::event::{EventTime, OriginalStart, Status};
+use crate::event::{EventTime, OriginalStart, Response, Status};
 use crate::series::{self, instances_between};
 use crate::store::{self, CalendarKey, SeriesExceptions, Store, StoredCalendar, StoredEvent};
 
@@ -45,6 +45,9 @@ pub struct Occurrence {
     /// A series master shown alone because its rule could not be
     /// expanded: editing "this event" would change the whole series.
     pub unexpanded_series: bool,
+    /// The account declined it (on the shown copy; a merge prefers a copy
+    /// that is not declined).
+    pub declined: bool,
 }
 
 /// Another calendar's copy of an occurrence, with what an edit of that
@@ -61,6 +64,7 @@ pub struct Copy {
     pub original_start: Option<OriginalStart>,
     pub time: EventTime,
     pub unexpanded_series: bool,
+    pub declined: bool,
 }
 
 impl Occurrence {
@@ -76,6 +80,7 @@ impl Occurrence {
             ical_uid: e.ical_uid,
             copies: Vec::new(),
             unexpanded_series: false,
+            declined: e.self_response == Some(Response::Declined),
         }
     }
 
@@ -150,6 +155,7 @@ pub fn occurrences(
                 ical_uid: master.ical_uid.clone(),
                 copies: Vec::new(),
                 unexpanded_series: false,
+                declined: master.self_response == Some(Response::Declined),
             })),
             Err(error) => {
                 if overlaps(&master.time, from, to, zone)
@@ -176,27 +182,31 @@ pub fn occurrences(
     Ok(out)
 }
 
-/// The calendars a view shows, as Google's grid does (selected, not
-/// hidden), in the order their copies of a shared event are preferred:
+/// Whether chronos shows a calendar: as the user set it here, else as
+/// Google's grid does (selected, not hidden).
+pub fn is_shown(c: &StoredCalendar) -> bool {
+    c.prefs.shown.unwrap_or(c.entry.selected && !c.entry.hidden)
+}
+
+/// The calendars a view shows (see [`is_shown`]), in the order their copies of a shared event are preferred:
 /// an account's own calendar, then calendars it can edit, then the
 /// rest. The preferred copy is the one shown, in its calendar's colour.
 pub fn shown_calendars(calendars: &[StoredCalendar]) -> Vec<CalendarKey> {
-    let mut shown: Vec<&StoredCalendar> = calendars
-        .iter()
-        .filter(|c| c.entry.selected && !c.entry.hidden)
-        .collect();
+    let mut shown: Vec<&StoredCalendar> = calendars.iter().filter(|c| is_shown(c)).collect();
     shown.sort_by_key(|c| (!c.entry.primary, !c.entry.access_role.can_write(), c.key));
     shown.into_iter().map(|c| c.key).collect()
 }
 
 /// Merges the copies of each occurrence into the one from the calendar
 /// ranked first; an expanded instance is preferred over a series master
-/// shown alone. Two events of one calendar never merge, even with the
+/// shown alone, and a copy the account did not decline over one it did
+/// (one account declined, the other is going). Two events of one calendar never merge, even with the
 /// same identity: that calendar really holds both.
 fn merge_copies(mut items: Vec<Occurrence>, rank: &HashMap<CalendarKey, usize>) -> Vec<Occurrence> {
     items.sort_by_key(|o| {
         (
             o.unexpanded_series,
+            o.declined,
             rank.get(&o.cal).copied().unwrap_or(usize::MAX),
             o.cal,
         )
@@ -218,6 +228,7 @@ fn merge_copies(mut items: Vec<Occurrence>, rank: &HashMap<CalendarKey, usize>) 
                     original_start: o.original_start,
                     time: o.time,
                     unexpanded_series: o.unexpanded_series,
+                    declined: o.declined,
                 });
                 continue;
             }
@@ -558,5 +569,35 @@ mod tests {
         assert_eq!(first.id, "standup_20261116T080000Z");
         assert!(!first.unexpanded_series);
         assert!(first.copies[0].unexpanded_series);
+    }
+
+    #[test]
+    fn a_copy_the_account_did_not_decline_is_preferred() {
+        let mut mine = with_uid(lunch(), "u9");
+        mine["attendees"] = json!([{"email": ACCOUNT, "self": true, "responseStatus": "declined"}]);
+        let mut other = with_uid(lunch(), "u9");
+        other["id"] = json!("lunch-work");
+        other["attendees"] = json!([{"email": "w@x", "self": true, "responseStatus": "accepted"}]);
+        let (mut s, keys) = store(&[ACCOUNT, "work"], vec![mine]);
+        sync(&mut s, keys[1], vec![other]);
+        let o = week(&s, &keys);
+        assert_eq!(ids(&o), ["lunch-work"]);
+        assert!(!o.items[0].declined);
+        assert!(o.items[0].copies[0].declined);
+        // Declined on the only copy: it stays, marked.
+        let o = week(&s, &keys[..1]);
+        assert!(o.items[0].declined);
+    }
+
+    #[test]
+    fn the_users_choice_overrides_googles_grid() {
+        // The test calendars are not selected in Google's grid.
+        let (mut s, keys) = store(&[ACCOUNT, "work"], vec![]);
+        assert!(shown_calendars(&s.calendars().unwrap()).is_empty());
+        s.set_calendar_shown(keys[0], Some(true)).unwrap();
+        s.set_calendar_shown(keys[1], Some(true)).unwrap();
+        assert_eq!(shown_calendars(&s.calendars().unwrap()).len(), 2);
+        s.set_calendar_shown(keys[0], Some(false)).unwrap();
+        assert_eq!(shown_calendars(&s.calendars().unwrap()), [keys[1]]);
     }
 }

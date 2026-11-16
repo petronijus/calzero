@@ -119,6 +119,23 @@ impl Density {
         };
     }
 
+    /// `stored`, with each setting the user changed since `before`
+    /// (in `now`) taken from `now`.
+    pub fn overlay(stored: Self, before: Self, now: Self) -> Self {
+        Self {
+            hours: if now.hours != before.hours {
+                now.hours
+            } else {
+                stored.hours
+            },
+            lane: if now.lane != before.lane {
+                now.lane
+            } else {
+                stored.lane
+            },
+        }
+    }
+
     /// How many rows of bars the lane draws when its bars take `rows`.
     pub fn lane_rows(&self, rows: usize) -> usize {
         match self.lane {

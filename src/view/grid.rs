@@ -157,10 +157,12 @@ pub fn day_columns(
         .collect()
 }
 
-/// The bars of the occurrences `include` accepts across the consecutive
-/// `days`, each in the topmost row free for its whole width (earlier
-/// first, longer first on the same start). Returns the bars and the rows
-/// they take.
+/// The bars of the occurrences `include` accepts across the columns
+/// `days` (in order; hidden days may leave gaps), each in the topmost row
+/// free for its whole width (earlier first, longer first on the same
+/// start). A bar covers the columns of the days it covers; one that falls
+/// on hidden days only is left out. Returns the bars and the rows they
+/// take.
 pub fn bars(
     items: &[Occurrence],
     days: &[Date],
@@ -170,21 +172,21 @@ pub fn bars(
     let (Some(&first_day), Some(&last_day)) = (days.first(), days.last()) else {
         return (Vec::new(), 0);
     };
-    let n = days.len() as i64;
     let mut out: Vec<Bar> = items
         .iter()
         .enumerate()
         .filter(|(_, o)| include(o))
         .filter_map(|(i, o)| {
             let (first, end) = covered_days(&o.time, zone);
-            if end <= first_day || first > last_day {
+            let first_col = days.partition_point(|d| *d < first);
+            let end_col = days.partition_point(|d| *d < end);
+            if first_col >= end_col {
                 return None;
             }
-            let col = |d: Date| (d - first_day).get_days() as i64;
             Some(Bar {
                 item: i,
-                first: col(first).clamp(0, n) as usize,
-                end: col(end).clamp(1, n) as usize,
+                first: first_col,
+                end: end_col,
                 row: 0,
                 from_before: first < first_day,
                 past_end: end > last_day.tomorrow().unwrap_or(last_day),
@@ -377,6 +379,7 @@ mod tests {
             ical_uid: None,
             copies: Vec::new(),
             unexpanded_series: false,
+            declined: false,
         }
     }
 
@@ -565,6 +568,22 @@ mod tests {
         let (bars, _) = bars(&items, &week_of_16th(), &prague(), |_| true);
         assert_eq!((bars[0].first, bars[0].end), (6, 7));
         assert!(!bars[0].past_end && !bars[0].from_before);
+    }
+
+    #[test]
+    fn bars_skip_hidden_days() {
+        // Monday to Friday; the weekend is hidden.
+        let days: Vec<Date> = (16..21).map(|d| date(2026, 11, d)).collect();
+        let items = [
+            all_day("fri-sun", date(2026, 11, 20), date(2026, 11, 23)),
+            all_day("sat", date(2026, 11, 21), date(2026, 11, 22)),
+            all_day("thu-mon", date(2026, 11, 19), date(2026, 11, 24)),
+        ];
+        let (bars, _) = bars(&items, &days, &prague(), |_| true);
+        let at: Vec<(usize, usize, usize)> =
+            bars.iter().map(|b| (b.item, b.first, b.end)).collect();
+        assert_eq!(at, [(2, 3, 5), (0, 4, 5)]);
+        assert!(bars[1].past_end);
     }
 
     #[test]

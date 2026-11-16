@@ -13,6 +13,8 @@ use jiff::Timestamp;
 use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
 
+use super::prefs::HiddenDays;
+
 /// The most days the day view can show side by side.
 pub const MAX_DAYS: u8 = 9;
 
@@ -48,6 +50,8 @@ pub struct Period {
     /// day, or the 1st of the month.
     start: Date,
     week_start: Weekday,
+    /// Days of the week left out. A few days count shown days only.
+    hidden: HiddenDays,
 }
 
 impl Period {
@@ -67,7 +71,26 @@ impl Period {
             kind,
             start,
             week_start,
+            hidden: HiddenDays::default(),
         }
+    }
+
+    /// The same period with `hidden` days left out. A few days then start
+    /// on the first shown day from their start.
+    pub fn with_hidden(self, hidden: HiddenDays) -> Self {
+        let start = match self.kind {
+            ViewKind::Days(_) => walk(self.start, 0, hidden),
+            _ => self.start,
+        };
+        Self {
+            start,
+            hidden,
+            ..self
+        }
+    }
+
+    pub fn hidden(&self) -> HiddenDays {
+        self.hidden
     }
 
     pub fn kind(&self) -> ViewKind {
@@ -95,7 +118,7 @@ impl Period {
     /// The day after the last day on screen.
     pub fn end_day(&self) -> Date {
         match self.kind {
-            ViewKind::Days(n) => add_days(self.start, i64::from(n)),
+            ViewKind::Days(n) => add_days(walk(self.start, i64::from(n) - 1, self.hidden), 1),
             ViewKind::Week => add_days(self.start, 7),
             ViewKind::Month => add_days(
                 start_of_week(self.start.last_of_month(), self.week_start),
@@ -104,8 +127,17 @@ impl Period {
         }
     }
 
-    /// Every day on screen, in order.
+    /// Every day on screen, in order: hidden days left out.
     pub fn days(&self) -> Vec<Date> {
+        let hidden = self.hidden;
+        self.all_days()
+            .into_iter()
+            .filter(|d| hidden.shows(*d))
+            .collect()
+    }
+
+    /// Every day from the first on screen to the last, hidden ones too.
+    fn all_days(&self) -> Vec<Date> {
         let (first, end) = (self.first_day(), self.end_day());
         let mut out = Vec::new();
         let mut d = first;
@@ -119,12 +151,18 @@ impl Period {
         out
     }
 
-    /// The month's rows of seven days; for a time grid, its days as one row.
+    /// The month's rows of a week each (shown days only); for a time
+    /// grid, its days as one row.
     pub fn weeks(&self) -> Vec<Vec<Date>> {
-        let days = self.days();
         match self.kind {
-            ViewKind::Month => days.chunks(7).map(<[Date]>::to_vec).collect(),
-            _ => vec![days],
+            ViewKind::Month => {
+                let hidden = self.hidden;
+                self.all_days()
+                    .chunks(7)
+                    .map(|w| w.iter().copied().filter(|d| hidden.shows(*d)).collect())
+                    .collect()
+            }
+            _ => vec![self.days()],
         }
     }
 
@@ -142,7 +180,7 @@ impl Period {
     /// The period `n` steps later (earlier when negative).
     pub fn shift(&self, n: i32) -> Self {
         let start = match self.kind {
-            ViewKind::Days(k) => add_days(self.start, i64::from(n) * i64::from(k)),
+            ViewKind::Days(k) => walk(self.start, i64::from(n) * i64::from(k), self.hidden),
             // Realigned: a week saturating at the end of time still
             // starts on the first day of a week.
             ViewKind::Week => {
@@ -162,6 +200,19 @@ impl Period {
         Self { start, ..*self }
     }
 
+    /// One step of an arrow key: a day for a few days (a shown one), a
+    /// period for a week or a month.
+    pub fn nudge(&self, forward: bool) -> Self {
+        let by = if forward { 1 } else { -1 };
+        match self.kind {
+            ViewKind::Days(_) => Self {
+                start: walk(self.start, by, self.hidden),
+                ..*self
+            },
+            _ => self.shift(by as i32),
+        }
+    }
+
     pub fn next(&self) -> Self {
         self.shift(1)
     }
@@ -178,13 +229,19 @@ impl Period {
         } else {
             self.start
         };
-        Self::containing(kind, anchor, self.week_start)
+        Self::containing(kind, anchor, self.week_start).with_hidden(self.hidden)
     }
 
     /// The period of the same kind that contains today. A few days start
     /// on today, so today is the first column.
     pub fn today(&self, today: Date) -> Self {
-        Self::containing(self.kind, today, self.week_start)
+        self.go_to(today)
+    }
+
+    /// The period of the same kind that contains `date` (a few days start
+    /// on it, or on the next shown day when it is hidden).
+    pub fn go_to(&self, date: Date) -> Self {
+        Self::containing(self.kind, date, self.week_start).with_hidden(self.hidden)
     }
 
     /// The instants from the start of the first day on screen to the start
@@ -213,6 +270,40 @@ impl Period {
             format!("{} – {}", first.strftime("%B %Y"), last.strftime("%B %Y"))
         }
     }
+}
+
+/// The shown day `n` shown days after `from` (before, when negative);
+/// `from` itself counts as the 0th when it is shown, else the next shown
+/// day does. Whole weeks are skipped arithmetically, so any `n` is cheap.
+fn walk(from: Date, n: i64, hidden: HiddenDays) -> Date {
+    let per_week = (0..7).filter(|i| hidden.shows(add_days(from, *i))).count() as i64;
+    if per_week == 0 {
+        return from;
+    }
+    let step = |d: Date, by: i64| add_days(d, by);
+    let mut d = from;
+    // Onto a shown day: the next one.
+    for _ in 0..7 {
+        if hidden.shows(d) {
+            break;
+        }
+        d = step(d, 1);
+    }
+    let weeks = n / per_week;
+    let mut rest = n % per_week;
+    d = add_days(d, weeks.saturating_mul(7));
+    let dir = rest.signum();
+    while rest != 0 {
+        let next = step(d, dir);
+        if next == d {
+            break; // the end of the calendar
+        }
+        d = next;
+        if hidden.shows(d) {
+            rest -= dir;
+        }
+    }
+    d
 }
 
 /// The first day of the week that contains `date`.
@@ -366,6 +457,63 @@ mod tests {
         assert_eq!(month.title(), "November 2026");
     }
 
+    fn weekends_hidden() -> HiddenDays {
+        let mut h = HiddenDays::default();
+        h.toggle_weekends();
+        h
+    }
+
+    #[test]
+    fn a_few_days_count_shown_days_only() {
+        // Friday 2026-11-20, weekend hidden: Fri, Mon, Tue.
+        let p = Period::containing(ViewKind::Days(3), date(2026, 11, 20), MON)
+            .with_hidden(weekends_hidden());
+        assert_eq!(
+            p.days(),
+            [date(2026, 11, 20), date(2026, 11, 23), date(2026, 11, 24)]
+        );
+        assert_eq!(p.end_day(), date(2026, 11, 25));
+        assert_eq!(p.next().start(), date(2026, 11, 25));
+        assert_eq!(p.prev().start(), date(2026, 11, 17));
+        assert_eq!(
+            p.shift(-5).start(),
+            date(2026, 10, 30),
+            "15 shown days back"
+        );
+        // Starting on a hidden day starts on the next shown one.
+        let sat = p.go_to(date(2026, 11, 21));
+        assert_eq!(sat.start(), date(2026, 11, 23));
+    }
+
+    #[test]
+    fn arrows_move_a_few_days_by_a_day_and_the_rest_by_a_period() {
+        let p = Period::containing(ViewKind::Days(3), date(2026, 11, 20), MON)
+            .with_hidden(weekends_hidden());
+        assert_eq!(
+            p.nudge(true).start(),
+            date(2026, 11, 23),
+            "over the weekend"
+        );
+        assert_eq!(p.nudge(false).start(), date(2026, 11, 19));
+        let w = Period::containing(ViewKind::Week, date(2026, 11, 20), MON);
+        assert_eq!(w.nudge(true), w.next());
+        let m = Period::containing(ViewKind::Month, date(2026, 11, 20), MON);
+        assert_eq!(m.nudge(false), m.prev());
+    }
+
+    #[test]
+    fn weeks_and_months_leave_hidden_days_out() {
+        let h = weekends_hidden();
+        let w = Period::containing(ViewKind::Week, date(2026, 11, 18), MON).with_hidden(h);
+        assert_eq!(w.days().len(), 5);
+        assert_eq!(w.next().start(), date(2026, 11, 23));
+        let m = Period::containing(ViewKind::Month, date(2026, 11, 18), MON).with_hidden(h);
+        assert!(m.weeks().iter().all(|wk| wk.len() == 5));
+        assert_eq!(m.weeks().len(), 6);
+        // Switching keeps the hidden days.
+        assert_eq!(m.switch(ViewKind::Week, date(2026, 11, 18)).hidden(), h);
+    }
+
     #[test]
     fn the_ends_of_the_calendar_do_not_panic() {
         let p = Period::containing(ViewKind::Week, Date::MAX, MON);
@@ -379,6 +527,9 @@ mod tests {
         assert_eq!(w.shift(i32::MAX).start(), start_of_week(Date::MAX, MON));
         let d = Period::containing(ViewKind::Days(9), date(2026, 1, 1), MON);
         let _ = d.shift(i32::MIN).days();
+        let h = d.with_hidden(weekends_hidden());
+        let _ = h.shift(i32::MIN).days();
+        let _ = h.shift(i32::MAX).days();
         let _ = p.title();
     }
 }
