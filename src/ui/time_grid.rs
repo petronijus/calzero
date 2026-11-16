@@ -84,6 +84,7 @@ pub fn render(
     let collapsed = view.prefs.density.lane == Lane::Collapsed;
     let lane_h = lane_lines.max(1) as f32 * style::ROW_PX + 4.0;
 
+    let gutter_px = view.gutter_px();
     let c = Ctx {
         view,
         p: &p,
@@ -98,7 +99,7 @@ pub fn render(
         .h(px(style::DAY_HEADER_PX))
         .border_b_1()
         .border_color(p.border)
-        .child(div().w(px(style::GUTTER_PX)).flex_none())
+        .child(super::zones::headers(c.view, cx))
         .child(strip(
             strip_left,
             strip_w,
@@ -117,7 +118,7 @@ pub fn render(
         .child(
             div()
                 .id("all-day-label")
-                .w(px(style::GUTTER_PX))
+                .w(px(gutter_px))
                 .flex_none()
                 .pt(px(4.0))
                 .pr(px(6.0))
@@ -189,20 +190,7 @@ pub fn render(
         ));
 
     let grid_h = 24.0 * hour_px;
-    let gutter = div()
-        .relative()
-        .flex_none()
-        .w(px(style::GUTTER_PX))
-        .h(px(grid_h))
-        .children((1..24).map(|hour| {
-            div()
-                .absolute()
-                .top(px(hour as f32 * hour_px - 7.0))
-                .right(px(6.0))
-                .text_size(px(11.0))
-                .text_color(p.muted)
-                .child(format!("{hour:02}:00"))
-        }));
+    let gutter = super::zones::gutter(c.view, super::zones::reference_day(c.view), hour_px, grid_h);
     let body = div()
         .id("time-grid")
         .flex_1()

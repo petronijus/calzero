@@ -9,6 +9,7 @@ mod month;
 mod sidebar;
 mod style;
 mod time_grid;
+mod zones;
 
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,10 @@ pub const GRID_CONTEXT: &str = "CalendarGrid";
 pub const LIST_CONTEXT: &str = "CalendarList";
 /// The key context of the "go to date" field.
 pub const GO_TO_CONTEXT: &str = "GoToDate";
+/// The key context of the time zones dialog.
+pub const ZONES_CONTEXT: &str = "TimeZones";
+/// The key context of the zone search (and the zone label field).
+pub const ZONE_PICKER_CONTEXT: &str = "ZonePicker";
 /// The key context of the accounts dialog.
 pub const ACCOUNTS_CONTEXT: &str = "Accounts";
 
@@ -76,6 +81,18 @@ actions!(
         AccountsRevoke,
         AccountsEscape,
         CopySignInLink,
+        TravelToZone,
+        TravelBack,
+        OpenTimeZones,
+        ZonesUp,
+        ZonesDown,
+        ZonesEnter,
+        ZonesRename,
+        ZonesRemove,
+        ZonesMoveLeft,
+        ZonesMoveRight,
+        CloseTimeZones,
+        ClosePicker,
         Quit,
     ]
 );
@@ -87,6 +104,7 @@ fn key_bindings() -> Vec<KeyBinding> {
     let list = Some(LIST_CONTEXT);
     let grid_or_list = Some("CalendarGrid || CalendarList");
     let accounts = Some(ACCOUNTS_CONTEXT);
+    let zones = Some(ZONES_CONTEXT);
     vec![
         KeyBinding::new("1", ShowDay, grid),
         KeyBinding::new("d", ShowDay, grid),
@@ -156,6 +174,22 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("r", AccountsRevoke, accounts),
         KeyBinding::new("escape", AccountsEscape, accounts),
         KeyBinding::new("ctrl-c", CopySignInLink, accounts),
+        // Time zones.
+        KeyBinding::new("z", TravelToZone, grid_or_list),
+        KeyBinding::new("escape", TravelBack, grid),
+        KeyBinding::new("shift-z", OpenTimeZones, grid_or_list),
+        KeyBinding::new("up", ZonesUp, zones),
+        KeyBinding::new("k", ZonesUp, zones),
+        KeyBinding::new("down", ZonesDown, zones),
+        KeyBinding::new("j", ZonesDown, zones),
+        KeyBinding::new("enter", ZonesEnter, zones),
+        KeyBinding::new("r", ZonesRename, zones),
+        KeyBinding::new("delete", ZonesRemove, zones),
+        KeyBinding::new("backspace", ZonesRemove, zones),
+        KeyBinding::new("alt-up", ZonesMoveLeft, zones),
+        KeyBinding::new("alt-down", ZonesMoveRight, zones),
+        KeyBinding::new("escape", CloseTimeZones, zones),
+        KeyBinding::new("escape", ClosePicker, Some(ZONE_PICKER_CONTEXT)),
         KeyBinding::new("ctrl-q", Quit, None),
     ]
 }

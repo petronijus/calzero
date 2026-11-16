@@ -18,6 +18,7 @@ use chronos::view::list::{move_within_account, step_selection};
 use chronos::view::pan::Pan;
 use chronos::view::period::{Period, ViewKind};
 use chronos::view::prefs::Prefs;
+use chronos::view::zones::Zones;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -29,6 +30,7 @@ use super::data::{
     self, AccountOps, CalendarChange, Command, GoogleAccounts, Library, Poller, Snapshot,
 };
 use super::style::{self, palette};
+use super::zones::{Picker, PickerMode};
 use super::*;
 
 /// How often the clock (now line, today) is re-read.
@@ -42,7 +44,23 @@ pub struct CalendarView {
     focus: FocusHandle,
     /// The sidebar's calendar list, when it has the keyboard.
     pub(super) list_focus: FocusHandle,
+    /// The zone the views are drawn in: the primary one of `zones`.
     pub(super) zone: TimeZone,
+    /// The system's zone, which [`chronos::view::zones::LOCAL`] stands for.
+    pub(super) system_zone: TimeZone,
+    pub(super) zones: Zones,
+    /// The user changed the zones before the store opened.
+    pub(super) zones_touched: bool,
+    /// The time zones dialog's selected row, while it is open.
+    pub(super) zones_dialog: Option<usize>,
+    pub(super) zones_focus: FocusHandle,
+    pub(super) zones_return: Option<FocusHandle>,
+    pub(super) zones_message: Option<String>,
+    /// The zone search or label field, while it is open.
+    pub(super) picker: Option<Picker>,
+    /// Every zone name, read off the UI thread when first searched.
+    pub(super) zone_names: Option<Rc<Vec<String>>>,
+    pub(super) loading_zone_names: bool,
     /// A fixed clock (the UI tests); `None` reads the system's.
     fixed_now: Option<Timestamp>,
     pub(super) now: Timestamp,
@@ -185,7 +203,17 @@ impl CalendarView {
         let mut this = Self {
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle(),
+            system_zone: zone.clone(),
             zone,
+            zones: Zones::default(),
+            zones_touched: false,
+            zones_dialog: None,
+            zones_focus: cx.focus_handle(),
+            zones_return: None,
+            zones_message: None,
+            picker: None,
+            zone_names: None,
+            loading_zone_names: false,
             fixed_now,
             now,
             today,
@@ -270,6 +298,7 @@ impl CalendarView {
                 if v.prefs_touched {
                     v.prefs_changed(cx);
                 }
+                v.zones = Zones::overlay(opened.zones, &Zones::default(), v.zones.clone());
                 v.commands = Some(commands);
                 v.status.opened = true;
                 for a in &accounts {
@@ -277,7 +306,8 @@ impl CalendarView {
                 }
                 v.status.account_order = accounts;
                 v._tasks.push(polling);
-                v.reload(cx);
+                let store = std::mem::take(&mut v.zones_touched);
+                v.zones_changed(store, cx);
             });
             if ok.is_err() {
                 return;
@@ -376,7 +406,7 @@ impl CalendarView {
         }));
     }
 
-    fn tick_clock(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn tick_clock(&mut self, cx: &mut Context<Self>) {
         self.now = self.fixed_now.unwrap_or_else(Timestamp::now);
         self.today = self.now.to_zoned(self.zone.clone()).date();
         cx.notify();
@@ -405,6 +435,18 @@ impl CalendarView {
         self.tick_clock(cx);
         let p = self.period.switch(kind, self.today);
         self.set_period(p, cx);
+    }
+
+    /// Where the keyboard is: the time zones dialog, the sidebar's list,
+    /// or else the grid.
+    pub(super) fn current_focus(&self, window: &Window) -> FocusHandle {
+        if self.zones_focus.is_focused(window) {
+            self.zones_focus.clone()
+        } else if self.list_focus.is_focused(window) {
+            self.list_focus.clone()
+        } else {
+            self.focus.clone()
+        }
     }
 
     /// The grid's focus handle.
@@ -524,6 +566,16 @@ impl CalendarView {
             return;
         };
         library.want_prefs(self.prefs);
+        self.save_settings(cx);
+    }
+
+    /// Stores what was last marked in the library (preferences, time
+    /// zones) off the UI thread; a failure stays in the toolbar until a
+    /// save works.
+    pub(super) fn save_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
         let saving = cx
             .background_executor()
             .spawn(async move { library.save_wanted() });
@@ -706,7 +758,7 @@ impl CalendarView {
     /// in the time grid, the month's height.
     pub(super) fn period_px(&self, window: &Window) -> f32 {
         if self.period.kind().is_time_grid() {
-            (self.content_width(window) - style::GUTTER_PX).max(1.0)
+            (self.content_width(window) - self.gutter_px()).max(1.0)
         } else {
             let height = f32::from(window.viewport_size().height);
             (height - style::TOOLBAR_PX - style::ROW_PX).max(1.0)
@@ -759,12 +811,15 @@ impl CalendarView {
             ViewKind::Week => "Week".to_owned(),
             ViewKind::Month => "Month".to_owned(),
         };
-        let mut flags = Vec::new();
+        let mut flags: Vec<String> = Vec::new();
+        if let Some(zone) = self.zones.travelling() {
+            flags.push(format!("in {} (Esc: home)", zone.replace('_', " ")));
+        }
         if !self.prefs.show_declined {
-            flags.push("declined hidden");
+            flags.push("declined hidden".into());
         }
         if !self.prefs.hidden_days.to_setting().is_empty() {
-            flags.push("days hidden");
+            flags.push("days hidden".into());
         }
         div()
             .flex()
@@ -908,6 +963,8 @@ impl Render for CalendarView {
         };
         let go_to = self.go_to_box(cx).map(IntoElement::into_any_element);
         let accounts = super::accounts::render(self, window, cx);
+        let zones = super::zones::dialog(self, cx);
+        let picker = super::zones::picker(self, cx);
         div()
             .relative()
             .on_action(cx.listener(|v, _: &ShowDay, _, cx| v.show(ViewKind::Days(1), cx)))
@@ -947,6 +1004,20 @@ impl Render for CalendarView {
             .on_action(cx.listener(|v, _: &AccountsRevoke, w, cx| v.accounts_revoke(w, cx)))
             .on_action(cx.listener(|v, _: &AccountsEscape, w, cx| v.accounts_escape(w, cx)))
             .on_action(cx.listener(|v, _: &CopySignInLink, _, cx| v.copy_sign_in_link(cx)))
+            .on_action(
+                cx.listener(|v, _: &TravelToZone, w, cx| v.open_picker(PickerMode::Travel, w, cx)),
+            )
+            .on_action(cx.listener(|v, _: &TravelBack, _, cx| v.travel_back(cx)))
+            .on_action(cx.listener(|v, _: &OpenTimeZones, w, cx| v.open_zones(w, cx)))
+            .on_action(cx.listener(|v, _: &ZonesUp, _, cx| v.zones_step(false, cx)))
+            .on_action(cx.listener(|v, _: &ZonesDown, _, cx| v.zones_step(true, cx)))
+            .on_action(cx.listener(|v, _: &ZonesEnter, w, cx| v.zones_enter(w, cx)))
+            .on_action(cx.listener(|v, _: &ZonesRename, w, cx| v.zones_rename(w, cx)))
+            .on_action(cx.listener(|v, _: &ZonesRemove, _, cx| v.zones_remove(cx)))
+            .on_action(cx.listener(|v, _: &ZonesMoveLeft, _, cx| v.zones_shift(false, cx)))
+            .on_action(cx.listener(|v, _: &ZonesMoveRight, _, cx| v.zones_shift(true, cx)))
+            .on_action(cx.listener(|v, _: &CloseTimeZones, w, cx| v.close_zones(w, cx)))
+            .on_action(cx.listener(|v, _: &ClosePicker, w, cx| v.close_picker(true, w, cx)))
             .on_action(cx.listener(|v, _: &CloseGoToDate, w, cx| v.close_go_to(true, w, cx)))
             .on_action(cx.listener(|v, _: &MoveLeft, _, cx| v.move_horizontally(false, cx)))
             .on_action(cx.listener(|v, _: &MoveRight, _, cx| v.move_horizontally(true, cx)))
@@ -1011,5 +1082,7 @@ impl Render for CalendarView {
             )
             .children(go_to)
             .children(accounts)
+            .children(zones)
+            .children(picker)
     }
 }

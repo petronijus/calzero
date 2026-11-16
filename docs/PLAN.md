@@ -278,8 +278,20 @@ The two things that can sink the project are checked before anything else.
   drive the dialog with a fake in place of Google and the keyring.
   Live run: use a throwaway Google account for `R`, since a revoke
   would also sign the real accounts out on the MacBook.
-- [ ] Time zones: primary plus up to three more columns with labels; `Z`
-  travel, `Esc` back.
+- [x] Time zones: primary plus up to three more columns with labels; `Z`
+  travel, `Esc` back. `src/view/zones.rs` and `src/ui/zones.rs`
+  (2026-11-16): the hour columns left of the grid, the primary one
+  closest to it; each secondary column shows its time at the primary
+  zone's hour lines (`14`, `13:30` for a zone off by half an hour, read
+  on the day on screen, so summer time is right), its header the label
+  or the abbreviation (`EST`, `UTC+04:00`). The default list is the
+  system's zone (`local`, so a laptop that changes zones takes the
+  calendar along). `Z` searches zones by city (`tokyo`, `new york`;
+  `↑`/`↓` pick, `Enter` travels), `Esc` on the grid travels back; travel
+  is never stored. `Shift+Z` (or a click on the headers) opens the time
+  zones dialog: `Enter` makes a zone primary or adds one, `R` labels,
+  `Delete` removes, `Alt+↑`/`Alt+↓` move; the list is stored in the
+  settings. Asking on an OS zone change is a phase 5 item.
 
 ## Phase 2 — fast creation and editing
 
@@ -336,6 +348,8 @@ The two things that can sink the project are checked before anything else.
   shortcuts for show/hide and join.
 - [ ] Invite inbox (pending invites).
 - [ ] Single instance, autostart, an Arch package built from this repo.
+- [ ] Ask to change the primary time zone when the system's zone changes
+  while chronos runs (a `local` primary follows it only at start).
 
 ## Later / maybe
 

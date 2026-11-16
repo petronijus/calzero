@@ -84,11 +84,11 @@ src/view/      views' logic without a window: periods (hidden days), occurrences
                of a range (copies across calendars merged, declined), grid
                geometry (blocks, all-day bars, month cells), density, view
                preferences, go-to-date parsing, the calendar list, gesture pan,
-               the accounts dialog
+               the accounts dialog, time zone columns and travel
 src/main.rs    entry point; starts the GPUI app in src/ui/
 src/ui/        the window: data loading off the UI thread, poller, keymap,
-               time grid, month, sidebar and accounts dialog (state to
-               elements only);
+               time grid, month, sidebar, accounts and time zones dialogs
+               (state to elements only);
                headless UI tests in src/ui/tests.rs
 examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, poll)
 tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,

@@ -614,3 +614,84 @@ fn data_the_poller_could_not_delete_is_said_and_offered_again(cx: &mut TestAppCo
         "{text}"
     );
 }
+
+fn zone_name(h: &mut Harness) -> Option<String> {
+    h.read(|v| v.zone.iana_name().map(str::to_owned))
+}
+
+#[gpui::test]
+fn travel_takes_the_views_to_another_zone_and_esc_brings_them_home(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("z");
+    h.cx.simulate_input("tokyo");
+    h.cx.run_until_parked();
+    assert_eq!(
+        h.read(|v| v.picker.as_ref().and_then(|p| p.matches.first().cloned())),
+        Some("Asia/Tokyo".to_owned())
+    );
+    h.keys("enter");
+    assert_eq!(zone_name(&mut h).as_deref(), Some("Asia/Tokyo"));
+    assert!(h.read(|v| v.picker.is_none()));
+    // Travel is not stored.
+    assert_eq!(h.setting("view.time_zones"), None);
+    h.keys("escape");
+    assert_eq!(zone_name(&mut h).as_deref(), Some("Europe/Prague"));
+}
+
+#[gpui::test]
+fn zones_are_added_made_primary_renamed_and_stored(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    // Rows: the system zone, "Add time zone…".
+    h.keys("shift-z down enter");
+    h.cx.simulate_input("new york");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    let names = |h: &mut Harness| -> Vec<String> {
+        h.read(|v| v.zones.entries().iter().map(|e| e.name.clone()).collect())
+    };
+    assert_eq!(names(&mut h), ["America/New_York", "local"]);
+    assert_eq!(
+        zone_name(&mut h).as_deref(),
+        Some("Europe/Prague"),
+        "a new zone is secondary"
+    );
+    assert_eq!(h.read(|v| v.gutter_px()), 2.0 * super::style::GUTTER_PX);
+
+    // New York is selected; make it primary.
+    h.keys("enter");
+    assert_eq!(names(&mut h), ["local", "America/New_York"]);
+    assert_eq!(zone_name(&mut h).as_deref(), Some("America/New_York"));
+
+    h.keys("r");
+    h.cx.simulate_input("NYC");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    let stored = h.setting("view.time_zones").unwrap_or_default();
+    assert!(
+        stored.contains("America/New_York") && stored.contains("NYC"),
+        "{stored}"
+    );
+
+    // The last zone cannot go.
+    h.keys("delete");
+    h.keys("delete");
+    assert_eq!(names(&mut h).len(), 1);
+    assert!(h.read(|v| v.zones_message.is_some()));
+    h.keys("escape");
+    assert!(h.read(|v| v.zones_dialog.is_none()));
+}
+
+#[gpui::test]
+fn the_zone_search_is_picked_with_the_arrows(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("z");
+    h.cx.simulate_input("america/");
+    h.cx.run_until_parked();
+    let second = h.read(|v| v.picker.as_ref().and_then(|p| p.matches.get(1).cloned()));
+    h.keys("down");
+    assert_eq!(h.read(|v| v.picker.as_ref().map(|p| p.chosen)), Some(1));
+    h.keys("enter");
+    assert_eq!(zone_name(&mut h), second);
+    h.keys("z escape");
+    assert!(h.read(|v| v.picker.is_none()));
+}

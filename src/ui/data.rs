@@ -22,6 +22,7 @@ use chronos::view::color::Rgb;
 use chronos::view::occurrence::{Occurrences, is_shown, occurrences, shown_calendars};
 use chronos::view::period::start_of_day;
 use chronos::view::prefs::Prefs;
+use chronos::view::zones::{KEY_ZONES, Zones};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
@@ -108,6 +109,8 @@ pub struct Library {
     /// The preferences to store next. A save takes it under the store's
     /// lock, so saves land in order and the last change wins.
     wanted: Arc<Mutex<Option<Prefs>>>,
+    /// The time zone list to store next, like `wanted`.
+    wanted_zones: Arc<Mutex<Option<Zones>>>,
     /// Calendar changes to store, oldest first. Each save drains it under
     /// the store's lock, so quick changes land in the order they were made.
     changes: Arc<Mutex<VecDeque<CalendarChange>>>,
@@ -118,6 +121,8 @@ pub struct Opened {
     pub library: Library,
     /// The stored view preferences.
     pub prefs: Prefs,
+    /// The stored time zone columns.
+    pub zones: Zones,
     pub poller_store: Store,
     pub accounts: Vec<String>,
 }
@@ -131,11 +136,14 @@ pub fn open() -> Result<Opened, store::Error> {
     let accounts = views.accounts()?;
     // A setting that cannot be read is the default, like one never stored.
     let prefs = Prefs::load(|key| views.setting(key).ok().flatten());
+    let zones = Zones::load(views.setting(KEY_ZONES).ok().flatten().as_deref());
     Ok(Opened {
         prefs,
+        zones,
         library: Library {
             store: Arc::new(Mutex::new(views)),
             wanted: Arc::new(Mutex::new(None)),
+            wanted_zones: Arc::default(),
             changes: Arc::default(),
         },
         poller_store,
@@ -150,6 +158,7 @@ impl Library {
         Self {
             store: Arc::new(Mutex::new(store)),
             wanted: Arc::new(Mutex::new(None)),
+            wanted_zones: Arc::default(),
             changes: Arc::default(),
         }
     }
@@ -256,15 +265,31 @@ impl Library {
         }
     }
 
-    /// Stores the preferences last marked, if any, all at once. Blocking:
-    /// call on the background executor.
+    /// Marks the time zone list to be stored by the next
+    /// [`Library::save_wanted`]. Cheap: never waits on the store.
+    pub fn want_zones(&self, zones: Zones) {
+        if let Ok(mut wanted) = self.wanted_zones.lock() {
+            *wanted = Some(zones);
+        }
+    }
+
+    /// Stores the preferences and time zones last marked, if any, all at
+    /// once. Blocking: call on the background executor.
     pub fn save_wanted(&self) -> Result<(), LoadError> {
         let mut store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
-        let wanted = self.wanted.lock().map_err(|_| LoadError::Poisoned)?.take();
-        let Some(prefs) = wanted else {
+        let prefs = self.wanted.lock().map_err(|_| LoadError::Poisoned)?.take();
+        let zones = self
+            .wanted_zones
+            .lock()
+            .map_err(|_| LoadError::Poisoned)?
+            .take();
+        let mut settings: Vec<(&str, String)> = prefs.map(|p| p.to_settings()).unwrap_or_default();
+        if let Some(zones) = zones {
+            settings.push((KEY_ZONES, zones.to_setting()));
+        }
+        if settings.is_empty() {
             return Ok(());
-        };
-        let settings = prefs.to_settings();
+        }
         let pairs: Vec<(&str, &str)> = settings.iter().map(|(k, v)| (*k, v.as_str())).collect();
         store.set_settings(&pairs)?;
         Ok(())

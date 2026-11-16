@@ -23,6 +23,8 @@ pub struct Palette {
     pub background: Hsla,
     pub foreground: Hsla,
     pub muted: Hsla,
+    /// Text a step quieter than `muted` (secondary time zones).
+    pub faint: Hsla,
     pub border: Hsla,
     pub hour_line: Hsla,
     pub weekend: Hsla,
@@ -41,6 +43,7 @@ pub fn palette() -> Palette {
         background: hsla(0.0, 0.0, 0.08, 1.0),
         foreground: hsla(0.0, 0.0, 0.92, 1.0),
         muted: hsla(0.0, 0.0, 0.58, 1.0),
+        faint: hsla(0.0, 0.0, 0.42, 1.0),
         border: hsla(0.0, 0.0, 0.5, 0.25),
         hour_line: hsla(0.0, 0.0, 0.5, 0.12),
         weekend: hsla(0.0, 0.0, 1.0, 0.025),
