@@ -9,6 +9,7 @@ mod month;
 mod sidebar;
 mod style;
 mod time_grid;
+mod widgets;
 mod zones;
 
 #[cfg(test)]
@@ -79,6 +80,7 @@ actions!(
         AccountsEnter,
         AccountsSignOut,
         AccountsRevoke,
+        AccountsSignInAgain,
         AccountsEscape,
         CopySignInLink,
         TravelToZone,
@@ -172,6 +174,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("delete", AccountsSignOut, accounts),
         KeyBinding::new("backspace", AccountsSignOut, accounts),
         KeyBinding::new("r", AccountsRevoke, accounts),
+        KeyBinding::new("s", AccountsSignInAgain, accounts),
         KeyBinding::new("escape", AccountsEscape, accounts),
         KeyBinding::new("ctrl-c", CopySignInLink, accounts),
         // Time zones.

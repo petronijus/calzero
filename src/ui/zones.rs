@@ -18,6 +18,7 @@ use jiff::tz::TimeZone;
 
 use super::calendar::CalendarView;
 use super::style::{self, palette};
+use super::widgets;
 use super::{ZONE_PICKER_CONTEXT, ZONES_CONTEXT};
 
 /// Matches the search shows.
@@ -136,6 +137,23 @@ impl CalendarView {
             };
             cx.notify();
         }
+    }
+
+    /// A click on a row selects it; "Add time zone…" opens the search.
+    pub(super) fn zones_click(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.zones_dialog.is_none() || index >= self.zone_rows() {
+            return;
+        }
+        self.zones_dialog = Some(index);
+        if index == self.zones.entries().len() {
+            self.zones_enter(window, cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn zones_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -288,7 +306,17 @@ impl CalendarView {
         }
     }
 
-    fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// A click on a match takes it.
+    pub(super) fn pick_match(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = &mut self.picker
+            && index < p.matches.len()
+        {
+            p.chosen = index;
+            self.pick(window, cx);
+        }
+    }
+
+    pub(super) fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &self.picker else {
             return;
         };
@@ -425,7 +453,7 @@ pub fn dialog(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
         let tz = resolve(&e.name, &view.system_zone).unwrap_or_else(|| view.system_zone.clone());
         let name = if e.name == zones::LOCAL {
             match view.system_zone.iana_name() {
-                Some(n) => format!("System ({n})"),
+                Some(n) => format!("System ({})", n.replace('_', " ")),
                 None => "System".to_owned(),
             }
         } else {
@@ -436,24 +464,61 @@ pub fn dialog(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
             header(e, &tz, view.now),
             if i == last { " · primary" } else { "" }
         );
-        list = list.child(row(i, name, detail, i == selected, &p, cx));
+        let here = i == selected;
+        let actions = here.then(|| {
+            div()
+                .flex()
+                .gap_1()
+                .when(i != last, |e| {
+                    e.child(widgets::button(
+                        ("zone-primary", i),
+                        "Make primary",
+                        "Enter",
+                        &p,
+                        cx,
+                        |v, w, cx| v.zones_enter(w, cx),
+                    ))
+                })
+                .child(widgets::button(
+                    ("zone-rename", i),
+                    "Rename",
+                    "R",
+                    &p,
+                    cx,
+                    |v, w, cx| v.zones_rename(w, cx),
+                ))
+                .when(entries.len() > 1, |e| {
+                    e.child(widgets::button(
+                        ("zone-remove", i),
+                        "Remove",
+                        "Del",
+                        &p,
+                        cx,
+                        |v, _, cx| v.zones_remove(cx),
+                    ))
+                })
+        });
+        list = list.child(
+            row(i, name, here, &p, cx)
+                .child(div().text_size(px(11.0)).text_color(p.muted).child(detail))
+                .children(actions),
+        );
     }
     list = list.child(
         row(
             entries.len(),
             "Add time zone…".to_owned(),
-            String::new(),
             selected == entries.len(),
             &p,
             cx,
         )
         .mt_2(),
     );
-    let hint = "Enter: make primary · R: rename · Delete: remove · Alt+↑/↓: move · Esc: close";
+    let hint = "Alt+↑/↓ moves the selected zone · the rightmost column is primary";
     Some(
-        modal(&view.zones_focus, ZONES_CONTEXT, cx)
+        widgets::modal(&view.zones_focus, ZONES_CONTEXT, cx)
             .child(
-                panel(&p)
+                widgets::panel(&p)
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Time zones"))
                     .child(list)
                     .children(
@@ -461,7 +526,26 @@ pub fn dialog(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                             .clone()
                             .map(|m| div().text_size(px(12.0)).text_color(p.warning).child(m)),
                     )
-                    .child(div().text_size(px(11.0)).text_color(p.muted).child(hint)),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(11.0))
+                                    .text_color(p.muted)
+                                    .child(hint),
+                            )
+                            .child(widgets::button(
+                                "zones-close",
+                                "Close",
+                                "Esc",
+                                &p,
+                                cx,
+                                |v, w, cx| v.close_zones(w, cx),
+                            )),
+                    ),
             )
             .into_any_element(),
     )
@@ -471,17 +555,27 @@ pub fn dialog(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
 pub fn picker(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<AnyElement> {
     let picker = view.picker.as_ref()?;
     let p = palette();
-    let matches = picker.matches.iter().enumerate().map(|(i, name)| {
-        div()
-            .px_2()
-            .h(px(24.0))
-            .flex()
-            .items_center()
-            .rounded(px(4.0))
-            .when(i == picker.chosen, |e| e.bg(p.selection))
-            .child(name.replace('_', " "))
-    });
+    let mut matches = div().flex().flex_col();
+    for (i, name) in picker.matches.iter().enumerate() {
+        matches = matches.child(
+            div()
+                .id(("zone-match", i))
+                .debug_selector(|| format!("zone-match-{i}"))
+                .px_2()
+                .h(px(24.0))
+                .flex()
+                .items_center()
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .when(i == picker.chosen, |e| e.bg(p.selection))
+                .hover(|e| e.bg(p.hover))
+                .on_click(cx.listener(move |v, _, w, cx| v.pick_match(i, w, cx)))
+                .child(name.replace('_', " ")),
+        );
+    }
     let error = picker.error.clone();
+    let rename = matches!(picker.mode, PickerMode::Rename(_));
+    let input = picker.input.clone();
     Some(
         div()
             .key_context(ZONE_PICKER_CONTEXT)
@@ -501,53 +595,70 @@ pub fn picker(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
             .flex()
             .justify_center()
             .items_start()
+            .bg(hsla(0.0, 0.0, 0.0, 0.35))
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|v, _, window, cx| {
-                    if let Some(p) = &v.picker {
-                        let input = p.input.clone();
-                        input.update(cx, |s, cx| s.focus(window, cx));
-                    }
+                cx.listener(move |_, _, window, cx| {
+                    input.update(cx, |s, cx| s.focus(window, cx));
                 }),
             )
             .child(
-                panel(&p)
+                widgets::panel(&p)
                     .child(Input::new(&picker.input))
-                    .child(div().flex().flex_col().children(matches))
+                    .child(matches)
                     .children(
                         error.map(|e| div().text_size(px(11.0)).text_color(p.warning).child(e)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_1()
+                            .child(widgets::button(
+                                "picker-ok",
+                                if rename { "Save" } else { "Choose" },
+                                "Enter",
+                                &p,
+                                cx,
+                                |v, w, cx| v.pick(w, cx),
+                            ))
+                            .child(widgets::button(
+                                "picker-cancel",
+                                "Cancel",
+                                "Esc",
+                                &p,
+                                cx,
+                                |v, w, cx| v.close_picker(true, w, cx),
+                            )),
                     ),
             )
             .into_any_element(),
     )
 }
 
+/// A dialog row; a click selects it, and "Add time zone…" opens the search
+/// at once.
 fn row(
     i: usize,
     name: String,
-    detail: String,
     selected: bool,
     p: &style::Palette,
     cx: &mut Context<CalendarView>,
 ) -> Stateful<Div> {
     div()
         .id(("zone", i))
+        .debug_selector(|| format!("zone-row-{i}"))
         .flex()
         .items_center()
         .gap_2()
         .px_2()
-        .h(px(28.0))
+        .h(px(30.0))
         .rounded(px(4.0))
         .cursor_pointer()
         .when(selected, |e| e.bg(p.selection))
         .hover(|e| e.bg(p.hover))
-        .on_click(cx.listener(move |v, _, _, cx| {
-            if v.zones_dialog.is_some() {
-                v.zones_dialog = Some(i);
-                cx.notify();
-            }
-        }))
+        .on_click(cx.listener(move |v, _, w, cx| v.zones_click(i, w, cx)))
         .child(
             div()
                 .flex_1()
@@ -555,41 +666,6 @@ fn row(
                 .whitespace_nowrap()
                 .child(name),
         )
-        .child(div().text_size(px(11.0)).text_color(p.muted).child(detail))
-}
-
-/// A dialog's backdrop: the views underneath take no clicks, and a click
-/// anywhere keeps the keyboard in the dialog.
-fn modal(focus: &FocusHandle, context: &'static str, cx: &mut Context<CalendarView>) -> Div {
-    let refocus = focus.clone();
-    div()
-        .key_context(context)
-        .track_focus(focus)
-        .absolute()
-        .inset_0()
-        .pt(px(style::TOOLBAR_PX + 8.0))
-        .flex()
-        .justify_center()
-        .items_start()
-        .occlude()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |_, _, window, cx| window.focus(&refocus, cx)),
-        )
-}
-
-fn panel(p: &style::Palette) -> Div {
-    div()
-        .w(px(480.0))
-        .p_3()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(p.border)
-        .bg(p.background)
-        .shadow_lg()
-        .flex()
-        .flex_col()
-        .gap_2()
 }
 
 /// The day whose clock the secondary columns show: today when it is on

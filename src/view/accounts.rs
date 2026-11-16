@@ -3,8 +3,9 @@
 //! reports back with [`AccountsDialog::sign_in_ended`] and
 //! [`AccountsDialog::sign_out_ended`].
 //!
-//! Keys: up/down move; Enter signs the selected account in again, or adds
-//! an account of the selected kind; Delete asks to sign the selected
+//! Keys: up/down move; Enter adds an account of the selected kind, or
+//! signs the selected account in again when it needs to (`S` does it for
+//! any account); Delete asks to sign the selected
 //! account out: Enter removes it from this computer, `R` also revokes
 //! chronos's access at Google (every computer); Esc cancels what is
 //! pending, then closes.
@@ -14,18 +15,21 @@ use crate::auth::ClientKind;
 /// One line of the dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
-    /// A signed-in account.
-    Account(String),
+    /// A signed-in account; `needs_sign_in` when its access ended.
+    Account { email: String, needs_sign_in: bool },
     /// "Add an account" of this kind.
     Add(ClientKind),
 }
 
-/// The dialog's rows: the accounts in their order, then one "add" row per
-/// kind of account.
-pub fn rows(accounts: impl IntoIterator<Item = String>) -> Vec<Row> {
+/// The dialog's rows: the accounts in their order (each with whether it
+/// must sign in again), then one "add" row per kind of account.
+pub fn rows(accounts: impl IntoIterator<Item = (String, bool)>) -> Vec<Row> {
     accounts
         .into_iter()
-        .map(Row::Account)
+        .map(|(email, needs_sign_in)| Row::Account {
+            email,
+            needs_sign_in,
+        })
         .chain(ClientKind::ALL.into_iter().map(Row::Add))
         .collect()
 }
@@ -126,25 +130,59 @@ impl AccountsDialog {
         }
     }
 
-    /// Enter: confirms a sign-out being asked about, or signs the selected
-    /// account in again, or adds an account of the selected kind.
+    /// Enter: confirms a sign-out being asked about, or adds an account of
+    /// the selected kind, or signs the selected account in again when it
+    /// needs to. On an account that works it does nothing: a new consent
+    /// is never started by accident.
     pub fn enter(&mut self, rows: &[Row]) -> Option<Effect> {
         match &self.phase {
             Phase::ConfirmSignOut(_) => self.confirm_sign_out(false),
-            Phase::Browsing => {
-                let (kind, again) = match rows.get(self.selected(rows))? {
-                    Row::Account(a) => (ClientKind::for_account(a), Some(a.clone())),
-                    Row::Add(kind) => (*kind, None),
-                };
-                self.phase = Phase::SigningIn {
-                    kind,
-                    again: again.clone(),
-                };
-                self.message = None;
-                Some(Effect::SignIn { kind, again })
-            }
+            Phase::Browsing => match rows.get(self.selected(rows))? {
+                Row::Account {
+                    needs_sign_in: false,
+                    ..
+                } => None,
+                Row::Account { email, .. } => {
+                    let email = email.clone();
+                    self.begin_sign_in(ClientKind::for_account(&email), Some(email))
+                }
+                Row::Add(kind) => self.begin_sign_in(*kind, None),
+            },
             Phase::SigningIn { .. } | Phase::SigningOut(_) => None,
         }
+    }
+
+    /// `S`: signs the selected account in again, whatever its state (to
+    /// grant scopes it was refused, say).
+    pub fn sign_in_again(&mut self, rows: &[Row]) -> Option<Effect> {
+        if self.phase != Phase::Browsing {
+            return None;
+        }
+        match rows.get(self.selected(rows))? {
+            Row::Account { email, .. } => {
+                let email = email.clone();
+                self.begin_sign_in(ClientKind::for_account(&email), Some(email))
+            }
+            Row::Add(_) => None,
+        }
+    }
+
+    /// A click on row `index`: selects it, and an "add" row acts at once.
+    pub fn click(&mut self, index: usize, rows: &[Row]) -> Option<Effect> {
+        self.select(index, rows);
+        match rows.get(index) {
+            Some(Row::Add(_)) if self.phase == Phase::Browsing => self.enter(rows),
+            _ => None,
+        }
+    }
+
+    fn begin_sign_in(&mut self, kind: ClientKind, again: Option<String>) -> Option<Effect> {
+        self.phase = Phase::SigningIn {
+            kind,
+            again: again.clone(),
+        };
+        self.message = None;
+        Some(Effect::SignIn { kind, again })
     }
 
     /// `R` while asking: signs out and revokes the access at Google.
@@ -167,8 +205,8 @@ impl AccountsDialog {
         if self.phase != Phase::Browsing {
             return;
         }
-        if let Some(Row::Account(a)) = rows.get(self.selected(rows)) {
-            self.phase = Phase::ConfirmSignOut(a.clone());
+        if let Some(Row::Account { email, .. }) = rows.get(self.selected(rows)) {
+            self.phase = Phase::ConfirmSignOut(email.clone());
             self.message = None;
         }
     }
@@ -243,8 +281,16 @@ mod tests {
     const ME: &str = "me@example.com";
     const WORK: &str = "me@example.com";
 
+    fn account(email: &str, needs_sign_in: bool) -> Row {
+        Row::Account {
+            email: email.into(),
+            needs_sign_in,
+        }
+    }
+
+    /// ME works, WORK must sign in again.
     fn two() -> Vec<Row> {
-        rows([ME.to_owned(), WORK.to_owned()])
+        rows([(ME.to_owned(), false), (WORK.to_owned(), true)])
     }
 
     #[test]
@@ -252,8 +298,8 @@ mod tests {
         assert_eq!(
             two(),
             [
-                Row::Account(ME.into()),
-                Row::Account(WORK.into()),
+                account(ME, false),
+                account(WORK, true),
                 Row::Add(ClientKind::Personal),
                 Row::Add(ClientKind::Acme),
             ]
@@ -304,6 +350,37 @@ mod tests {
         assert_eq!(
             d.message(),
             Some(&Message::Done("new@example.com signed in".into()))
+        );
+    }
+
+    #[test]
+    fn enter_never_starts_a_consent_for_an_account_that_works() {
+        let r = two();
+        let mut d = AccountsDialog::new();
+        assert_eq!(d.enter(&r), None);
+        assert_eq!(d.phase(), &Phase::Browsing);
+        assert_eq!(
+            d.sign_in_again(&r),
+            Some(Effect::SignIn {
+                kind: ClientKind::Personal,
+                again: Some(ME.into())
+            }),
+            "S asks for it"
+        );
+    }
+
+    #[test]
+    fn a_click_selects_and_add_rows_act_at_once() {
+        let r = two();
+        let mut d = AccountsDialog::new();
+        assert_eq!(d.click(1, &r), None);
+        assert_eq!(d.selected(&r), 1);
+        assert_eq!(
+            d.click(3, &r),
+            Some(Effect::SignIn {
+                kind: ClientKind::Acme,
+                again: None
+            })
         );
     }
 

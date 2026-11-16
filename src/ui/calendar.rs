@@ -1002,6 +1002,9 @@ impl Render for CalendarView {
             .on_action(cx.listener(|v, _: &AccountsEnter, w, cx| v.accounts_enter(w, cx)))
             .on_action(cx.listener(|v, _: &AccountsSignOut, _, cx| v.accounts_delete(cx)))
             .on_action(cx.listener(|v, _: &AccountsRevoke, w, cx| v.accounts_revoke(w, cx)))
+            .on_action(
+                cx.listener(|v, _: &AccountsSignInAgain, w, cx| v.accounts_sign_in_again(w, cx)),
+            )
             .on_action(cx.listener(|v, _: &AccountsEscape, w, cx| v.accounts_escape(w, cx)))
             .on_action(cx.listener(|v, _: &CopySignInLink, _, cx| v.copy_sign_in_link(cx)))
             .on_action(

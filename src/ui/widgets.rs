@@ -1,0 +1,75 @@
+//! Small pieces the dialogs share.
+
+use gpui_kit::*;
+
+use super::calendar::CalendarView;
+use super::style::{self, Palette};
+
+/// A button that names its key: "Sign out  Del". A click does what the
+/// key does.
+pub fn button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    key: &'static str,
+    p: &Palette,
+    cx: &mut Context<CalendarView>,
+    on_click: impl Fn(&mut CalendarView, &mut Window, &mut Context<CalendarView>) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .h(px(22.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(p.border)
+        .text_size(px(11.0))
+        .cursor_pointer()
+        .hover(|e| e.bg(p.hover))
+        .on_click(cx.listener(move |v, _, window, cx| {
+            on_click(v, window, cx);
+            cx.stop_propagation();
+        }))
+        .child(label)
+        .child(div().text_color(p.muted).child(key))
+}
+
+/// A dialog's backdrop, over the whole window: the views underneath take
+/// no clicks and dim, and a click anywhere keeps the keyboard in the
+/// dialog (`focus`).
+pub fn modal(focus: &FocusHandle, context: &'static str, cx: &mut Context<CalendarView>) -> Div {
+    let refocus = focus.clone();
+    div()
+        .key_context(context)
+        .track_focus(focus)
+        .absolute()
+        .inset_0()
+        .pt(px(style::TOOLBAR_PX + 8.0))
+        .flex()
+        .justify_center()
+        .items_start()
+        .bg(hsla(0.0, 0.0, 0.0, 0.35))
+        .occlude()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |_, _, window, cx| window.focus(&refocus, cx)),
+        )
+}
+
+/// A dialog's panel.
+pub fn panel(p: &Palette) -> Div {
+    div()
+        .w(px(520.0))
+        .p_3()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(p.border)
+        .bg(p.background)
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .gap_2()
+}

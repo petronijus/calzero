@@ -20,12 +20,16 @@ use gpui_kit::*;
 use super::ACCOUNTS_CONTEXT;
 use super::calendar::CalendarView;
 use super::data::Command;
-use super::style::{self, palette};
+use super::style::palette;
+use super::widgets;
 
 impl CalendarView {
     /// The dialog's rows, from the accounts the view knows.
     pub(super) fn account_rows(&self) -> Vec<Row> {
-        rows(self.status.account_order.iter().cloned())
+        rows(self.status.account_order.iter().map(|a| {
+            let needs = matches!(self.status.accounts.get(a), Some(AccountState::NeedsSignIn));
+            (a.clone(), needs)
+        }))
     }
 
     pub(super) fn open_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -49,12 +53,33 @@ impl CalendarView {
         }
     }
 
-    pub(super) fn accounts_select(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn accounts_click(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let rows = self.account_rows();
-        if let Some(d) = &mut self.accounts_dialog {
-            d.select(index, &rows);
-            cx.notify();
+        let effect = self
+            .accounts_dialog
+            .as_mut()
+            .and_then(|d| d.click(index, &rows));
+        if let Some(effect) = effect {
+            self.carry_out(effect, window, cx);
         }
+        cx.notify();
+    }
+
+    pub(super) fn accounts_sign_in_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.account_rows();
+        let effect = self
+            .accounts_dialog
+            .as_mut()
+            .and_then(|d| d.sign_in_again(&rows));
+        if let Some(effect) = effect {
+            self.carry_out(effect, window, cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn accounts_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -295,7 +320,7 @@ pub fn render(
     view: &mut CalendarView,
     _window: &mut Window,
     cx: &mut Context<CalendarView>,
-) -> Option<impl IntoElement + use<>> {
+) -> Option<AnyElement> {
     let dialog = view.accounts_dialog.as_ref()?;
     let p = palette();
     let rows = view.account_rows();
@@ -305,34 +330,60 @@ pub fn render(
 
     let mut list = div().flex().flex_col().gap_1();
     for (i, row) in rows.iter().enumerate() {
+        let here = i == selected && browsing;
         let (label, detail, warn) = match row {
-            Row::Account(a) => {
-                let (text, warn) = state_text(view.status.accounts.get(a));
+            Row::Account { email, .. } => {
+                let (text, warn) = state_text(view.status.accounts.get(email));
                 let detail = match &phase {
-                    Phase::SigningOut(x) if x == a => "signing out…",
-                    Phase::SigningIn { again: Some(x), .. } if x == a => "signing in…",
+                    Phase::SigningOut(x) if x == email => "signing out…",
+                    Phase::SigningIn { again: Some(x), .. } if x == email => "signing in…",
                     _ => text,
                 };
-                (a.clone(), detail, warn)
+                (email.clone(), detail, warn)
             }
             Row::Add(kind) => (format!("Add: {}", kind.label()), "", false),
         };
         let first_add =
-            matches!(row, Row::Add(_)) && i > 0 && matches!(rows[i - 1], Row::Account(_));
+            matches!(row, Row::Add(_)) && i > 0 && matches!(rows[i - 1], Row::Account { .. });
+        let actions = match row {
+            Row::Account { .. } if here => Some(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(widgets::button(
+                        ("account-sign-in", i),
+                        "Sign in again",
+                        "S",
+                        &p,
+                        cx,
+                        |v, w, cx| v.accounts_sign_in_again(w, cx),
+                    ))
+                    .child(widgets::button(
+                        ("account-sign-out", i),
+                        "Sign out",
+                        "Del",
+                        &p,
+                        cx,
+                        |v, _, cx| v.accounts_delete(cx),
+                    )),
+            ),
+            _ => None,
+        };
         list = list.child(
             div()
                 .id(("account", i))
+                .debug_selector(|| format!("account-row-{i}"))
                 .when(first_add, |e| e.mt_2())
                 .flex()
                 .items_center()
                 .gap_2()
                 .px_2()
-                .h(px(28.0))
+                .h(px(30.0))
                 .rounded(px(4.0))
                 .cursor_pointer()
-                .when(i == selected && browsing, |e| e.bg(p.selection))
+                .when(here, |e| e.bg(p.selection))
                 .hover(|e| e.bg(p.hover))
-                .on_click(cx.listener(move |v, _, _, cx| v.accounts_select(i, cx)))
+                .on_click(cx.listener(move |v, _, w, cx| v.accounts_click(i, w, cx)))
                 .child(
                     div()
                         .flex_1()
@@ -340,30 +391,85 @@ pub fn render(
                         .whitespace_nowrap()
                         .child(label),
                 )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(if warn { p.warning } else { p.muted })
-                        .child(detail),
-                ),
+                .when(!here || actions.is_none(), |e| {
+                    e.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(if warn { p.warning } else { p.muted })
+                            .child(detail),
+                    )
+                })
+                .children(actions),
         );
     }
 
-    let hint: SharedString = match &phase {
-        Phase::Browsing => "Enter: sign in (again) · Delete: sign out · Esc: close".into(),
-        Phase::ConfirmSignOut(a) => format!(
-            "Sign {a} out? Enter: remove it from this computer (its calendars \
-             leave chronos here; nothing is deleted at Google) · R: also revoke \
-             chronos's access at Google, which signs it out on every computer · \
-             Esc: keep"
-        )
-        .into(),
-        Phase::SigningIn { kind, .. } => format!(
-            "Finish signing in ({}) in the browser. Ctrl+C copies the link · Esc: cancel",
-            kind.label()
-        )
-        .into(),
-        Phase::SigningOut(a) => format!("Signing {a} out…").into(),
+    let (question, buttons): (Option<String>, Option<Div>) = match &phase {
+        Phase::Browsing => (None, None),
+        Phase::ConfirmSignOut(a) => (
+            Some(format!(
+                "Sign {a} out? Removing it from this computer takes its calendars \
+                 out of chronos here; nothing is deleted at Google. Revoking also \
+                 ends chronos's access at Google, which signs it out on every computer."
+            )),
+            Some(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(widgets::button(
+                        "sign-out-here",
+                        "Remove from this computer",
+                        "Enter",
+                        &p,
+                        cx,
+                        |v, w, cx| v.accounts_enter(w, cx),
+                    ))
+                    .child(widgets::button(
+                        "sign-out-revoke",
+                        "Also revoke at Google",
+                        "R",
+                        &p,
+                        cx,
+                        |v, w, cx| v.accounts_revoke(w, cx),
+                    ))
+                    .child(widgets::button(
+                        "sign-out-keep",
+                        "Keep",
+                        "Esc",
+                        &p,
+                        cx,
+                        |v, w, cx| v.accounts_escape(w, cx),
+                    )),
+            ),
+        ),
+        Phase::SigningIn { kind, .. } => (
+            Some(format!(
+                "Finish signing in ({}) in the browser.",
+                kind.label()
+            )),
+            Some(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(widgets::button(
+                        "sign-in-copy",
+                        "Copy the link",
+                        "Ctrl+C",
+                        &p,
+                        cx,
+                        |v, _, cx| v.copy_sign_in_link(cx),
+                    ))
+                    .child(widgets::button(
+                        "sign-in-cancel",
+                        "Cancel",
+                        "Esc",
+                        &p,
+                        cx,
+                        |v, w, cx| v.accounts_escape(w, cx),
+                    )),
+            ),
+        ),
+        Phase::SigningOut(a) => (Some(format!("Signing {a} out…")), None),
     };
     let message = dialog.message().map(|m| match m {
         Message::Done(t) => (t.clone(), false),
@@ -372,48 +478,36 @@ pub fn render(
     let confirming = matches!(phase, Phase::ConfirmSignOut(_));
 
     Some(
-        div()
-            .key_context(ACCOUNTS_CONTEXT)
-            .track_focus(&view.accounts_focus)
-            // Modal: the views underneath take no clicks while it is open,
-            // and a click anywhere keeps the keyboard in the dialog.
-            .absolute()
-            .inset_0()
-            .pt(px(style::TOOLBAR_PX + 8.0))
-            .flex()
-            .justify_center()
-            .items_start()
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|v, _, window, cx| window.focus(&v.accounts_focus, cx)),
-            )
+        widgets::modal(&view.accounts_focus, ACCOUNTS_CONTEXT, cx)
             .child(
-                div()
-                    .w(px(480.0))
-                    .p_3()
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(if confirming { p.warning } else { p.border })
-                    .bg(p.background)
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
+                widgets::panel(&p)
+                    .when(confirming, |e| e.border_color(p.warning))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Accounts"))
                     .child(list)
+                    .children(question.map(|q| {
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(if confirming { p.warning } else { p.foreground })
+                            .child(q)
+                    }))
+                    .children(buttons)
                     .children(message.map(|(text, failed)| {
                         div()
                             .text_size(px(12.0))
                             .text_color(if failed { p.warning } else { p.foreground })
                             .child(text)
                     }))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(if confirming { p.warning } else { p.muted })
-                            .child(hint),
-                    ),
-            ),
+                    .when(browsing, |e| {
+                        e.child(div().flex().justify_end().child(widgets::button(
+                            "accounts-close",
+                            "Close",
+                            "Esc",
+                            &p,
+                            cx,
+                            |v, w, cx| v.accounts_escape(w, cx),
+                        )))
+                    }),
+            )
+            .into_any_element(),
     )
 }

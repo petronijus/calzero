@@ -695,3 +695,47 @@ fn the_zone_search_is_picked_with_the_arrows(cx: &mut TestAppContext) {
     h.keys("z escape");
     assert!(h.read(|v| v.picker.is_none()));
 }
+
+/// Clicks the middle of the element with `selector`.
+fn click(h: &mut Harness, selector: &'static str) {
+    let bounds =
+        h.cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"));
+    h.cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    h.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn dialog_rows_are_selected_with_the_mouse(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    // "Add time zone…" opens the search at once; a match is taken by a
+    // click.
+    h.keys("shift-z");
+    click(&mut h, "zone-row-1");
+    assert!(h.read(|v| v.picker.is_some()));
+    h.cx.simulate_input("tokyo");
+    h.cx.run_until_parked();
+    click(&mut h, "zone-match-0");
+    assert_eq!(
+        h.read(|v| v.zones.entries().first().map(|e| e.name.clone())),
+        Some("Asia/Tokyo".to_owned())
+    );
+    click(&mut h, "zone-row-1");
+    assert_eq!(
+        h.read(|v| v.zones_dialog),
+        Some(1),
+        "a zone row only selects"
+    );
+
+    h.keys("escape a");
+    // An account row selects; Enter on an account that works does nothing.
+    click(&mut h, "account-row-0");
+    h.keys("enter");
+    assert!(h.accounts.sign_ins.borrow().is_empty());
+    click(&mut h, "account-row-1");
+    assert_eq!(
+        *h.accounts.sign_ins.borrow(),
+        [(ClientKind::Personal, None)],
+        "an add row acts on a click"
+    );
+}
