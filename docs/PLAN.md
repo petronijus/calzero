@@ -260,6 +260,24 @@ The two things that can sink the project are checked before anything else.
   `src/auth.rs`, the token into the keyring, the first sync), sign out
   (revoke, forget the token and the account's data), and sign in again
   when an account needs it; until then `just sign-in-spike`.
+  2026-11-16, built, live run with both accounts still to do: the
+  accounts dialog (`A`, or an account's name in the sidebar) lists the
+  accounts with their state; `Enter` adds a personal or Acme account
+  or signs the selected one in again (its own client, pre-selected on
+  Google's page), `Ctrl+C` copies the consent link, `Esc` cancels the
+  wait and closes the listener (a token Google already issued is still
+  kept and polled); signing in again as another account is refused.
+  `Delete` asks: `Enter` removes the account from this computer (token
+  out of the keyring), `R` first revokes chronos's access at Google,
+  which ends the OAuth client's whole grant and so signs the account
+  out on every computer (`src/account.rs`; Google out of reach changes
+  nothing). Then the poller stops the account and deletes its data
+  between two steps (`Command::ForgetAccount`). Accounts cannot change
+  until the start has handed the stored ones to the poller. An account
+  without a token on this machine shows "sign in again". Headless tests
+  drive the dialog with a fake in place of Google and the keyring.
+  Live run: use a throwaway Google account for `R`, since a revoke
+  would also sign the real accounts out on the MacBook.
 - [ ] Time zones: primary plus up to three more columns with labels; `Z`
   travel, `Esc` back.
 

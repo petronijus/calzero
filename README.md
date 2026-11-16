@@ -8,8 +8,8 @@ the memory an Electron calendar needs.
 
 **Status:** phase 1, read-only calendar (2026-11-15): sync and polling
 of both accounts, and a window with day, 2–9 day, week and month views.
-Accounts are still signed in with `just sign-in-spike`; see
-[`docs/PLAN.md`](docs/PLAN.md).
+Accounts are added, signed in again and signed out in the app's
+accounts dialog (`A`); see [`docs/PLAN.md`](docs/PLAN.md).
 
 ## Quickstart
 

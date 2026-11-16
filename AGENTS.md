@@ -51,7 +51,7 @@ design, not a spec to copy).
 | `just ci` | full gate: `just check` plus an optimised build |
 | `just fmt` | format everything (`tools/dev/format.sh`) |
 | `just test` | unit tests only |
-| `just run` | run the app (debug build, OAuth clients from 1Password); shows the accounts `just sync-spike` stored |
+| `just run` | run the app (debug build, OAuth clients from 1Password); accounts are added in the app (`A`) |
 | `just sign-in-spike [acme\|personal]` | sign a real Google account in (phase 0 spike) |
 | `just sync-spike [e-mail…]` | sync signed-in accounts into the local store (phase 1 spike) |
 | `just poll-spike [seconds]` | run the poller against the signed-in accounts (phase 1 spike) |
@@ -66,6 +66,7 @@ needs a manual run against a test calendar.
 
 ```
 src/lib.rs     library: everything testable without a window
+src/account.rs signing accounts in and out: keyring token, revoke, in order
 src/auth.rs    Google sign-in: PKCE + loopback redirect, refresh, revoke
 src/calendar.rs calendar list entries (calendarList) parsed from Google
 src/event.rs   events parsed from Google: instants + zones, all-day dates
@@ -82,10 +83,12 @@ src/sync/      one account's sync: calendar list, a pass per calendar, 410 resyn
 src/view/      views' logic without a window: periods (hidden days), occurrences
                of a range (copies across calendars merged, declined), grid
                geometry (blocks, all-day bars, month cells), density, view
-               preferences, go-to-date parsing, the calendar list, gesture pan
+               preferences, go-to-date parsing, the calendar list, gesture pan,
+               the accounts dialog
 src/main.rs    entry point; starts the GPUI app in src/ui/
 src/ui/        the window: data loading off the UI thread, poller, keymap,
-               time grid, month and sidebar (state to elements only);
+               time grid, month, sidebar and accounts dialog (state to
+               elements only);
                headless UI tests in src/ui/tests.rs
 examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, poll)
 tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
