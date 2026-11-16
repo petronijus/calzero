@@ -49,6 +49,9 @@ pub struct CalendarRow {
     pub is_default: bool,
     /// The account may add events to it (it can be the default).
     pub can_write: bool,
+    /// Google's id of the calendar, for writes.
+    pub calendar_id: String,
+    pub is_primary: bool,
 }
 
 /// What the views show for a range of days.
@@ -205,6 +208,8 @@ impl Library {
                     shown: is_shown(c),
                     is_default: c.prefs.is_default,
                     can_write: c.entry.access_role.can_write(),
+                    calendar_id: c.entry.id.clone(),
+                    is_primary: c.entry.primary,
                 });
             }
             let mut occurrences = occurrences(

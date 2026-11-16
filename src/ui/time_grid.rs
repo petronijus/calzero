@@ -15,6 +15,7 @@ use gpui_kit::*;
 use jiff::civil::Date;
 
 use super::calendar::{CalendarView, SCROLL_SETTLE};
+use super::create::{Ghost, LaneGhost};
 use super::style::{self, Palette, palette};
 
 /// Everything a column needs to draw its blocks.
@@ -82,9 +83,17 @@ pub fn render(
         .collect();
     let lane_lines = parts[1].lines;
     let collapsed = view.prefs.density.lane == Lane::Collapsed;
-    let lane_h = lane_lines.max(1) as f32 * style::ROW_PX + 4.0;
 
     let gutter_px = view.gutter_px();
+    let ghosts: Vec<Vec<Ghost>> = days.iter().map(|&d| view.ghosts_on(d, cx)).collect();
+    let lane_ghosts: Vec<(Date, Vec<LaneGhost>)> = days
+        .iter()
+        .map(|&d| (d, view.lane_ghosts_on(d, cx)))
+        .filter(|(_, g)| !g.is_empty())
+        .collect();
+    // A new all-day event shows on a line of its own below the bars.
+    let ghost_line = usize::from(!lane_ghosts.is_empty());
+    let lane_h = (lane_lines + ghost_line).max(1) as f32 * style::ROW_PX + 4.0;
     let c = Ctx {
         view,
         p: &p,
@@ -145,6 +154,50 @@ pub fn render(
                         .border_l_1()
                         .border_color(p.border)
                         .when(style::is_weekend(d), |e| e.bg(p.weekend))
+                        .debug_selector(|| format!("lane-{d}"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, _, _, cx| v.lane_press(d, cx)),
+                        )
+                        .on_mouse_move(cx.listener(move |v, e: &MouseMoveEvent, _, cx| {
+                            if e.pressed_button == Some(MouseButton::Left) {
+                                v.lane_drag(d, cx)
+                            }
+                        }))
+                }))
+                .children(lane_ghosts.iter().map(|(d, list)| {
+                    let LaneGhost {
+                        calendar,
+                        title,
+                        draft,
+                    } = &list[list.len() - 1];
+                    let accent = style::color(
+                        c.view
+                            .snapshot
+                            .calendars
+                            .get(calendar)
+                            .and_then(|s| s.color),
+                        p.fallback_event,
+                    );
+                    div()
+                        .absolute()
+                        .top(px(2.0 + lane_lines as f32 * style::ROW_PX))
+                        .left(px(column_left(&days, *d, col_w) + 2.0))
+                        .w(px(col_w - 4.0))
+                        .h(px(style::ROW_PX - 2.0))
+                        .px_1()
+                        .overflow_hidden()
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(accent)
+                        .bg(style::block_fill(accent))
+                        .opacity(if *draft { 0.9 } else { 0.55 })
+                        .line_height(px(style::ROW_PX - 2.0))
+                        .child(if title.is_empty() {
+                            "(no title)".to_owned()
+                        } else {
+                            title.clone()
+                        })
                 }))
                 .children(parts.iter().flat_map(|part| {
                     part.bars
@@ -170,6 +223,9 @@ pub fn render(
                             };
                             div()
                                 .id(("all-day-more", i))
+                                .debug_selector(move || format!("all-day-more-{i}"))
+                                // Its click shows more, never a new event.
+                                .occlude()
                                 .absolute()
                                 .top(px(2.0 + shown_rows as f32 * style::ROW_PX))
                                 .left(px(i as f32 * col_w + 6.0))
@@ -193,6 +249,7 @@ pub fn render(
     let gutter = super::zones::gutter(c.view, super::zones::reference_day(c.view), hour_px, grid_h);
     let body = div()
         .id("time-grid")
+        .debug_selector(|| "time-grid".to_owned())
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
@@ -204,7 +261,8 @@ pub fn render(
                 div().flex().h(px(grid_h)).children(
                     days.iter()
                         .zip(&columns)
-                        .map(|(&d, col)| day_column(&c, d, col)),
+                        .zip(&ghosts)
+                        .map(|((&d, col), ghosts)| day_column(&c, d, col, ghosts, cx)),
                 ),
             )),
         );
@@ -306,9 +364,37 @@ fn day_header(c: &Ctx, d: Date) -> Div {
         .child(number)
 }
 
-fn day_column(c: &Ctx, d: Date, blocks: &[TimedBlock]) -> Div {
+fn day_column(
+    c: &Ctx,
+    d: Date,
+    blocks: &[TimedBlock],
+    ghosts: &[Ghost],
+    cx: &mut Context<CalendarView>,
+) -> Div {
+    let bounds = c.view.column_bounds.clone();
     let mut col = div()
+        .debug_selector(|| format!("day-{d}"))
         .relative()
+        // Where the column is on screen, for the time under a click.
+        .child(
+            canvas(
+                move |b, _, _| {
+                    bounds.borrow_mut().insert(d, b);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |v, e: &MouseDownEvent, _, cx| v.grid_press(d, e.position, cx)),
+        )
+        .on_mouse_move(cx.listener(move |v, e: &MouseMoveEvent, _, cx| {
+            if e.pressed_button == Some(MouseButton::Left) {
+                v.grid_drag(d, e.position, cx)
+            }
+        }))
         .flex_none()
         .w(px(c.col_w))
         .h_full()
@@ -328,6 +414,11 @@ fn day_column(c: &Ctx, d: Date, blocks: &[TimedBlock]) -> Div {
     }
     let items = &c.view.snapshot.occurrences.items;
     col = col.children(blocks.iter().map(|b| block(c, b, &items[b.item])));
+    col = col.children(
+        ghosts
+            .iter()
+            .map(|g| super::create::ghost_block(c.view, g, c.hour_px, c.p)),
+    );
     if d == c.view.today {
         let now = c.view.now.to_zoned(c.view.zone.clone());
         let minute = f32::from(now.hour()) * 60.0 + f32::from(now.minute());
@@ -379,6 +470,8 @@ fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence) -> Div {
     );
     div()
         .absolute()
+        // A click on an event is the event's, never a new one.
+        .occlude()
         .top(px(b.start as f32 * px_per_min + 1.0))
         .left(relative(b.placement.left))
         .w(relative(b.placement.width()))
@@ -418,6 +511,7 @@ fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence) -> Div {
     let width = (b.end - b.first) as f32 * c.col_w - 4.0;
     div()
         .absolute()
+        .occlude()
         .top(px(2.0 + b.row as f32 * style::ROW_PX))
         .left(px(left))
         .w(px(width.max(4.0)))

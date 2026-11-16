@@ -22,8 +22,10 @@ use futures_lite::future;
 
 use super::schedule::{AccountState, Activity, PollConfig, Schedule, Target, Work};
 use super::{CalendarList, Error, PassOutcome, sync_calendar, sync_calendar_list};
+use crate::google::write::SendUpdates;
 use crate::google::{CalendarApi, Credentials, Transport};
 use crate::store::{CalendarKey, Store};
+use serde_json::Value;
 
 /// What the app tells the poller.
 pub enum Command<T, C> {
@@ -44,10 +46,28 @@ pub enum Command<T, C> {
     ForgetAccount {
         email: String,
     },
+    /// Creates an event the user made (see [`Insert`]); answered with
+    /// [`Update::Written`]. Sent here so the write uses the account's
+    /// credentials and lands in the store between two sync steps.
+    Insert(Insert),
     Activity(Activity),
     /// Polls at once: the user asked for a refresh, a push notification
     /// named a calendar, or the network came back.
     PollNow(Target),
+}
+
+/// A new event to create at Google.
+#[derive(Debug, Clone)]
+pub struct Insert {
+    /// The app's number for the write, echoed in [`Update::Written`].
+    pub request: u64,
+    pub account: String,
+    pub calendar: CalendarKey,
+    pub calendar_id: String,
+    /// The client-chosen id ([`crate::google::write::new_event_id`]).
+    pub event_id: String,
+    pub body: Value,
+    pub send: SendUpdates,
 }
 
 /// What the poller tells the app.
@@ -74,6 +94,12 @@ pub enum Update {
     Account {
         account: String,
         state: AccountState,
+    },
+    /// A write the app asked for ended; on success the event is in the
+    /// store.
+    Written {
+        request: u64,
+        result: Result<(), Error>,
     },
     /// An account asked to be forgotten is no longer polled, and its data
     /// is deleted unless `result` says otherwise.
@@ -197,10 +223,59 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
                 )
                 .await?;
             }
+            Command::Insert(insert) => {
+                let request = insert.request;
+                let result = self.insert(insert).await;
+                send(updates, Update::Written { request, result }).await?;
+            }
             Command::Activity(activity) => self.schedule.set_activity(activity),
             Command::PollNow(target) => self.schedule.poll_now(&target, now),
         }
         Ok(())
+    }
+
+    /// Sends an insert with the account's API and stores Google's answer.
+    /// A lost answer (network, 5xx) is sent once more: the client id makes
+    /// that safe, and it settles whether the event exists. Whatever the
+    /// outcome, the calendar is polled at once, so an event Google has
+    /// shows up even when its answer or the store write failed.
+    async fn insert(&mut self, insert: Insert) -> Result<(), Error> {
+        let Some(api) = self.apis.get_mut(&insert.account) else {
+            return Err(Error::NotPolled {
+                account: insert.account,
+            });
+        };
+        let mut attempt = 0;
+        let event = loop {
+            attempt += 1;
+            match api
+                .insert(
+                    &insert.calendar_id,
+                    &insert.event_id,
+                    &insert.body,
+                    insert.send,
+                )
+                .await
+            {
+                Ok(event) => break Ok(event),
+                Err(e) if attempt == 1 && answer_lost(&e) => continue,
+                Err(e) => break Err(Error::Api(e)),
+            }
+        };
+        self.schedule.poll_now(
+            &Target::Calendar {
+                account: insert.account.clone(),
+                key: insert.calendar,
+            },
+            Instant::now(),
+        );
+        // Created at Google: a store that could not keep it now gets it
+        // from the poll just asked for.
+        if let Ok(event) = event {
+            let _ = self.store.put_written(insert.calendar, event);
+            return Ok(());
+        }
+        event.map(|_| ())
     }
 
     /// The account's calendars the store already has, so polling starts
@@ -293,6 +368,13 @@ fn same_state(before: Option<&AccountState>, after: &AccountState) -> bool {
     before.is_some_and(|before| std::mem::discriminant(before) == std::mem::discriminant(after))
 }
 
+/// Whether a write may have been carried out although no answer said so.
+fn answer_lost(e: &crate::google::ApiError) -> bool {
+    use crate::google::ApiError;
+    matches!(e, ApiError::Network(_))
+        || matches!(e, ApiError::Google { status, .. } if *status >= 500)
+}
+
 async fn send(updates: &Sender<Update>, update: Update) -> Result<(), ()> {
     updates.send(update).await.map_err(|_| ())
 }
@@ -354,6 +436,16 @@ mod tests {
             },
         ))
         .expect("no update within 5 s")
+    }
+
+    /// The next write's answer, past the polls it set off.
+    fn written(updates: &Receiver<Update>) -> Update {
+        loop {
+            let update = next(updates);
+            if matches!(update, Update::Written { .. }) {
+                return update;
+            }
+        }
     }
 
     /// The next `n` updates.
@@ -577,6 +669,119 @@ mod tests {
             requests + 3,
             "nothing was polled between the sign-out and the sign-in"
         );
+        stop(commands, handle);
+    }
+
+    #[test]
+    fn an_insert_is_sent_with_its_id_and_lands_in_the_store() {
+        let google = google(Arc::new(Mutex::new(true)));
+        google.answer_writes(|w| {
+            let mut event: serde_json::Value =
+                serde_json::from_str(w.body.as_deref().unwrap()).unwrap();
+            event["status"] = "confirmed".into();
+            event["etag"] = "\"1\"".into();
+            ok(event)
+        });
+        let (commands, updates, handle) = start();
+        add(&commands, &google, FakeCredentials::default());
+        let first = take(&updates, 4);
+        let Update::CalendarList { list, .. } = &first[1] else {
+            panic!("expected the calendar list");
+        };
+        let (calendar, entry) = list
+            .calendars
+            .iter()
+            .find(|(_, e)| e.id == ACCOUNT)
+            .cloned()
+            .unwrap();
+        let insert = |request, account: &str| {
+            Command::Insert(Insert {
+                request,
+                account: account.into(),
+                calendar,
+                calendar_id: entry.id.clone(),
+                event_id: "abcdefghij".into(),
+                body: serde_json::json!({"summary": "new",
+                    "start": {"dateTime": "2026-11-17T09:00:00+01:00"},
+                    "end": {"dateTime": "2026-11-17T09:30:00+01:00"}}),
+                send: SendUpdates::None,
+            })
+        };
+        commands.send_blocking(insert(7, ACCOUNT)).unwrap();
+        assert!(matches!(
+            next(&updates),
+            Update::Written {
+                request: 7,
+                result: Ok(())
+            }
+        ));
+        assert!(
+            google.sent.lock().unwrap()[0]
+                .url
+                .contains("sendUpdates=none")
+        );
+
+        // An account that is not polled gets nothing sent.
+        commands
+            .send_blocking(insert(8, "other@example.com"))
+            .unwrap();
+        assert!(matches!(
+            written(&updates),
+            Update::Written {
+                request: 8,
+                result: Err(Error::NotPolled { .. })
+            }
+        ));
+        assert_eq!(google.sent.lock().unwrap().len(), 1);
+        stop(commands, handle);
+    }
+
+    #[test]
+    fn an_insert_whose_answer_was_lost_is_sent_once_more() {
+        let google = google(Arc::new(Mutex::new(true)));
+        let mut answered = 0;
+        google.answer_writes(move |w| {
+            answered += 1;
+            if answered == 1 {
+                return offline();
+            }
+            let mut event: serde_json::Value =
+                serde_json::from_str(w.body.as_deref().unwrap()).unwrap();
+            event["status"] = "confirmed".into();
+            ok(event)
+        });
+        let (commands, updates, handle) = start();
+        add(&commands, &google, FakeCredentials::default());
+        let first = take(&updates, 4);
+        let Update::CalendarList { list, .. } = &first[1] else {
+            panic!("expected the calendar list");
+        };
+        let (calendar, entry) = list.calendars[0].clone();
+        commands
+            .send_blocking(Command::Insert(Insert {
+                request: 1,
+                account: ACCOUNT.into(),
+                calendar,
+                calendar_id: entry.id.clone(),
+                event_id: "abcdefghij".into(),
+                body: serde_json::json!({"summary": "x",
+                    "start": {"dateTime": "2026-11-17T09:00:00+01:00"},
+                    "end": {"dateTime": "2026-11-17T09:30:00+01:00"}}),
+                send: SendUpdates::None,
+            }))
+            .unwrap();
+        assert!(matches!(
+            next(&updates),
+            Update::Written {
+                request: 1,
+                result: Ok(())
+            }
+        ));
+        let sent = google.sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2, "sent again with the same id");
+        assert_eq!(sent[0].body, sent[1].body);
+        // The calendar is polled at once after the write.
+        assert!(matches!(next(&updates), Update::Pass { .. }));
         stop(commands, handle);
     }
 

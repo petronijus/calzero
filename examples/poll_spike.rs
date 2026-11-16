@@ -99,6 +99,9 @@ fn print_update(started: Instant, names: &HashMap<CalendarKey, String>, update: 
     let at = started.elapsed();
     match update {
         Update::Account { account, state } => println!("{at:>7.1?}  {account}: {state:?}"),
+        Update::Written { request, result } => {
+            println!("{at:>7.1?}  write {request}: {result:?}")
+        }
         Update::Forgotten { account, result } => match result {
             Ok(()) => println!("{at:>7.1?}  {account}: forgotten"),
             Err(e) => println!("{at:>7.1?}  {account}: could not be forgotten: {e}"),

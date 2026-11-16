@@ -760,3 +760,295 @@ fn single_keys_never_fire_while_a_text_field_has_the_keyboard(cx: &mut TestAppCo
     });
     assert_eq!(typed.as_deref(), Some("m3wtaz"));
 }
+
+fn next_insert(h: &mut Harness) -> chronos::sync::poller::Insert {
+    loop {
+        match h.commands.try_recv() {
+            Ok(Command::Insert(insert)) => return insert,
+            Ok(_) => continue,
+            Err(_) => panic!("no insert was sent"),
+        }
+    }
+}
+
+#[gpui::test]
+fn c_names_a_new_event_and_sends_it_without_telling_anyone(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    // 11:00 in Prague: the next quarter hour at least five minutes ahead.
+    h.keys("c");
+    assert!(h.read(|v| v.draft.is_some()));
+    h.cx.simulate_input("Lunch m");
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.period.kind().is_time_grid()), "m is text here");
+    h.keys("enter");
+    let insert = next_insert(&mut h);
+    assert_eq!(insert.account, ME);
+    assert_eq!(insert.calendar, h.keys[0], "the primary calendar");
+    assert_eq!(insert.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(insert.body["summary"], "Lunch m");
+    assert_eq!(
+        insert.body["start"],
+        serde_json::json!({"dateTime": "2026-11-18T11:15:00", "timeZone": "Europe/Prague"})
+    );
+    assert!(chronos::google::write::is_valid_event_id(&insert.event_id));
+    assert!(h.read(|v| v.draft.is_none()));
+    assert_eq!(
+        h.read(|v| v.pending.len()),
+        1,
+        "drawn faded until Google answers"
+    );
+
+    let request = insert.request;
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.on_update(
+                Update::Written {
+                    request,
+                    result: Ok(()),
+                },
+                cx,
+            )
+        })
+    });
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.pending.is_empty()));
+}
+
+#[gpui::test]
+fn esc_drops_a_draft_and_a_refused_one_says_why(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("c");
+    h.cx.simulate_input("never");
+    h.keys("escape");
+    assert!(h.read(|v| v.draft.is_none()));
+    assert!(h.commands.try_recv().is_err(), "nothing was sent");
+
+    h.keys("c");
+    h.cx.simulate_input("Standup");
+    h.keys("enter");
+    let request = next_insert(&mut h).request;
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.on_update(
+                Update::Written {
+                    request,
+                    result: Err(chronos::sync::Error::NotPolled { account: ME.into() }),
+                },
+                cx,
+            )
+        })
+    });
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.pending.is_empty()), "the faded event goes");
+    let error = h.read(|v| v.status.write_errors.get("event").cloned());
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("“Standup” was not created")),
+        "{error:?}"
+    );
+}
+
+/// A point `down` px below the top of the visible hours, in `day`'s column.
+fn grid_point(h: &mut Harness, day: &str, down: f32) -> (gpui::Point<gpui::Pixels>, f32) {
+    let body = h.cx.debug_bounds("time-grid").expect("the time grid");
+    let column =
+        h.cx.debug_bounds(Box::leak(format!("day-{day}").into_boxed_str()))
+            .expect("the day column");
+    let y = body.origin.y + gpui::px(down);
+    let point = gpui::point(column.origin.x + gpui::px(20.0), y);
+    (point, f32::from(y - column.origin.y))
+}
+
+fn draft_times(h: &mut Harness) -> Option<(String, String)> {
+    h.read(|v| {
+        v.draft.as_ref().map(|d| match &d.time {
+            chronos::view::create::DraftTime::Timed { start, end } => (
+                start.strftime("%F %H:%M").to_string(),
+                end.strftime("%F %H:%M").to_string(),
+            ),
+            chronos::view::create::DraftTime::AllDay { start, end } => {
+                (start.to_string(), end.to_string())
+            }
+        })
+    })
+}
+
+#[gpui::test]
+fn a_click_on_the_grid_starts_half_an_hour_there(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let (point, y) = grid_point(&mut h, "2026-11-19", 60.0);
+    let hour_px = h.read(|v| v.last_hour_px);
+    let minute = chronos::view::create::minute_at(y, hour_px);
+    h.cx.simulate_click(point, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    let at = |m: i64| format!("2026-11-19 {:02}:{:02}", m / 60, m % 60);
+    assert_eq!(draft_times(&mut h), Some((at(minute), at(minute + 30))));
+    h.keys("escape");
+    assert!(h.commands.try_recv().is_err());
+
+    // A click on an event is the event's: no new one.
+    let (on_event, _) = grid_point(&mut h, "2026-11-16", 0.0);
+    let block = h.read(|v| v.last_hour_px) * 9.5;
+    let column = h.cx.debug_bounds("day-2026-11-16").unwrap();
+    let point = gpui::point(on_event.x, column.origin.y + gpui::px(block));
+    let body = h.cx.debug_bounds("time-grid").unwrap();
+    assert!(
+        body.contains(&point),
+        "09:30 is on screen, so the click lands"
+    );
+    h.cx.simulate_click(point, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert_eq!(draft_times(&mut h), None, "09:00-10:00 \"mine\" is there");
+}
+
+#[gpui::test]
+fn a_drag_across_days_spans_them(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let (from, y1) = grid_point(&mut h, "2026-11-19", 40.0);
+    let (to, y2) = grid_point(&mut h, "2026-11-20", 200.0);
+    let hour_px = h.read(|v| v.last_hour_px);
+    h.cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(
+        h.read(|v| v.create_drag.is_some()),
+        "a ghost follows the mouse"
+    );
+    h.cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    let (m1, m2) = (
+        chronos::view::create::minute_at(y1, hour_px),
+        chronos::view::create::minute_at(y2, hour_px) + 15,
+    );
+    assert_eq!(
+        draft_times(&mut h),
+        Some((
+            format!("2026-11-19 {:02}:{:02}", m1 / 60, m1 % 60),
+            format!("2026-11-20 {:02}:{:02}", m2 / 60, m2 % 60)
+        ))
+    );
+}
+
+#[gpui::test]
+fn a_click_in_the_all_day_lane_starts_an_all_day_event(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let lane = h.cx.debug_bounds("lane-2026-11-19").expect("the lane cell");
+    // Low in the cell, below any bar.
+    let point = gpui::point(
+        lane.center().x,
+        lane.origin.y + lane.size.height - gpui::px(2.0),
+    );
+    h.cx.simulate_click(point, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert_eq!(
+        draft_times(&mut h),
+        Some(("2026-11-19".to_owned(), "2026-11-20".to_owned()))
+    );
+}
+
+#[gpui::test]
+fn the_drafts_time_changes_from_its_title_field(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("c");
+    // 11:15-11:45 on Wednesday.
+    h.keys("alt-down alt-down ctrl-down alt-pagedown");
+    assert_eq!(
+        draft_times(&mut h),
+        Some(("2026-11-19 11:45".to_owned(), "2026-11-19 12:30".to_owned()))
+    );
+    h.keys("alt-a");
+    assert_eq!(
+        draft_times(&mut h),
+        Some(("2026-11-19".to_owned(), "2026-11-20".to_owned()))
+    );
+    h.keys("ctrl-down ctrl-pagedown alt-up");
+    assert_eq!(
+        draft_times(&mut h),
+        Some(("2026-11-18".to_owned(), "2026-11-21".to_owned())),
+        "all day, the same keys move and stretch by days"
+    );
+    h.keys("enter");
+    let insert = next_insert(&mut h);
+    assert_eq!(
+        insert.body["start"],
+        serde_json::json!({"date": "2026-11-18"})
+    );
+    assert_eq!(
+        insert.body["end"],
+        serde_json::json!({"date": "2026-11-21"})
+    );
+}
+
+#[gpui::test]
+fn the_more_chip_and_a_release_elsewhere_never_make_events(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    // A drag that ends over an event still ends: a draft for its range.
+    let (from, _) = grid_point(&mut h, "2026-11-19", 40.0);
+    let column = h.cx.debug_bounds("day-2026-11-16").unwrap();
+    let over_event = gpui::point(
+        column.origin.x + gpui::px(10.0),
+        column.origin.y + gpui::px(h.read(|v| v.last_hour_px) * 9.5),
+    );
+    h.cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.cx.simulate_mouse_up(over_event, gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.create_drag.is_none()), "the drag ended");
+    assert!(h.read(|v| v.draft.is_some()));
+    h.keys("escape");
+
+    // A press, then the button let go outside the window: the next move
+    // drops the drag, and a later mouse-up opens nothing.
+    h.cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.cx.simulate_mouse_move(from, None, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.create_drag.is_none()));
+    h.cx.simulate_mouse_up(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.draft.is_none()));
+}
+
+#[gpui::test]
+fn a_double_click_never_presses_the_panels_button(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("c");
+    let create = h.cx.debug_bounds("draft-save").expect("the Create button");
+    // The second click of a double-click.
+    h.cx.simulate_event(gpui::MouseDownEvent {
+        position: create.center(),
+        modifiers: gpui::Modifiers::none(),
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    h.cx.simulate_event(gpui::MouseUpEvent {
+        position: create.center(),
+        modifiers: gpui::Modifiers::none(),
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+    });
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.draft.is_some()));
+    assert!(h.commands.try_recv().is_err(), "nothing was sent");
+    // A single click does.
+    click(&mut h, "draft-save");
+    next_insert(&mut h);
+}
+
+#[gpui::test]
+fn writes_on_their_way_are_reported_when_the_sync_stops(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("c");
+    h.cx.simulate_input("Review");
+    h.keys("enter");
+    next_insert(&mut h);
+    h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.writes_orphaned(cx)));
+    assert!(h.read(|v| v.pending.is_empty()));
+    let error = h.read(|v| v.status.write_errors.get("event").cloned());
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("“Review” may have been created")),
+        "{error:?}"
+    );
+}

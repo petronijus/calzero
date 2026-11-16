@@ -207,7 +207,7 @@ fn account_failure(error: &Error) -> Option<AccountFailure> {
     let error = match error {
         Error::Api(error) => error,
         Error::ForeignList { .. } => return Some(AccountFailure::NeedsSignIn),
-        Error::Store(_) => return None,
+        Error::Store(_) | Error::NotPolled { .. } => return None,
     };
     match error {
         ApiError::Network(_) => Some(AccountFailure::Unreachable),

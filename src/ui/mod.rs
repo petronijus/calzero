@@ -4,6 +4,7 @@
 
 mod accounts;
 mod calendar;
+mod create;
 mod data;
 mod month;
 mod sidebar;
@@ -26,6 +27,8 @@ pub const GRID_CONTEXT: &str = "CalendarGrid";
 pub const LIST_CONTEXT: &str = "CalendarList";
 /// The key context of the "go to date" field.
 pub const GO_TO_CONTEXT: &str = "GoToDate";
+/// The key context of a new event's panel (its title field).
+pub const NEW_EVENT_CONTEXT: &str = "NewEvent";
 /// The key context of the time zones dialog.
 pub const ZONES_CONTEXT: &str = "TimeZones";
 /// The key context of the zone search (and the zone label field).
@@ -95,6 +98,17 @@ actions!(
         ZonesMoveRight,
         CloseTimeZones,
         ClosePicker,
+        CreateEvent,
+        CancelDraft,
+        DraftEarlier,
+        DraftLater,
+        DraftShorter,
+        DraftLonger,
+        DraftDayEarlier,
+        DraftDayLater,
+        DraftDayShorter,
+        DraftDayLonger,
+        DraftToggleAllDay,
         Quit,
     ]
 );
@@ -193,6 +207,20 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-down", ZonesMoveRight, zones),
         KeyBinding::new("escape", CloseTimeZones, zones),
         KeyBinding::new("escape", ClosePicker, Some(ZONE_PICKER_CONTEXT)),
+        // New events.
+        KeyBinding::new("c", CreateEvent, grid),
+        KeyBinding::new("escape", CancelDraft, Some(NEW_EVENT_CONTEXT)),
+        // The draft's time, from its title field: keys the field leaves
+        // free (it takes Alt/Ctrl+←/→ for words).
+        KeyBinding::new("alt-up", DraftEarlier, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("alt-down", DraftLater, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("ctrl-up", DraftShorter, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("ctrl-down", DraftLonger, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("alt-pageup", DraftDayEarlier, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("alt-pagedown", DraftDayLater, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("ctrl-pageup", DraftDayShorter, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("ctrl-pagedown", DraftDayLonger, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("alt-a", DraftToggleAllDay, Some(NEW_EVENT_CONTEXT)),
         KeyBinding::new("ctrl-q", Quit, None),
     ]
 }

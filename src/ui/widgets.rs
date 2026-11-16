@@ -15,8 +15,11 @@ pub fn button(
     cx: &mut Context<CalendarView>,
     on_click: impl Fn(&mut CalendarView, &mut Window, &mut Context<CalendarView>) + 'static,
 ) -> Stateful<Div> {
+    let id = id.into();
+    let selector = format!("{id}");
     div()
         .id(id)
+        .debug_selector(move || selector)
         .flex()
         .flex_none()
         .items_center()
@@ -29,9 +32,15 @@ pub fn button(
         .text_size(px(11.0))
         .cursor_pointer()
         .hover(|e| e.bg(p.hover))
-        .on_click(cx.listener(move |v, _, window, cx| {
-            on_click(v, window, cx);
+        .on_click(cx.listener(move |v, e: &ClickEvent, window, cx| {
             cx.stop_propagation();
+            // The second click of a double-click is not a press of this
+            // button: a panel that opened under the pointer on the first
+            // must not act on the second.
+            if e.click_count() > 1 {
+                return;
+            }
+            on_click(v, window, cx);
         }))
         .child(label)
         .child(div().text_color(p.muted).child(key))

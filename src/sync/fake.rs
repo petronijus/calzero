@@ -29,12 +29,17 @@ impl Request {
 }
 
 pub(super) type Handler = Box<dyn FnMut(&Request) -> Result<Response, ureq::Error> + Send>;
+pub(super) type WriteHandler = Box<dyn FnMut(&Outgoing) -> Result<Response, ureq::Error> + Send>;
 
 /// A scripted Google: a handler answers each request; every request is
 /// logged.
 pub(super) struct FakeGoogle {
     pub(super) handler: Mutex<Handler>,
     pub(super) log: Mutex<Vec<Request>>,
+    /// Answers writes; without one, a write fails the test (sync only
+    /// reads, so only the poller's write commands set it).
+    pub(super) writes: Mutex<Option<WriteHandler>>,
+    pub(super) sent: Mutex<Vec<Outgoing>>,
 }
 
 impl FakeGoogle {
@@ -44,7 +49,17 @@ impl FakeGoogle {
         Arc::new(Self {
             handler: Mutex::new(Box::new(handler)),
             log: Mutex::new(Vec::new()),
+            writes: Mutex::new(None),
+            sent: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Lets the fake answer writes with `handler`.
+    pub(super) fn answer_writes(
+        &self,
+        handler: impl FnMut(&Outgoing) -> Result<Response, ureq::Error> + Send + 'static,
+    ) {
+        *self.writes.lock().unwrap() = Some(Box::new(handler));
     }
 
     pub(super) fn requests(&self) -> Vec<Request> {
@@ -76,13 +91,17 @@ impl Transport for Arc<FakeGoogle> {
         (self.handler.lock().unwrap())(&request)
     }
 
-    /// Sync only reads: a write here is a bug in sync.
+    /// Sync only reads: a write without a write handler is a bug in sync.
     async fn send(&self, request: Outgoing, _: String) -> Result<Response, ureq::Error> {
-        panic!(
-            "sync sent a write: {} {}",
-            request.method.as_str(),
-            request.url
-        );
+        self.sent.lock().unwrap().push(request.clone());
+        match self.writes.lock().unwrap().as_mut() {
+            Some(answer) => answer(&request),
+            None => panic!(
+                "sync sent a write: {} {}",
+                request.method.as_str(),
+                request.url
+            ),
+        }
     }
 }
 

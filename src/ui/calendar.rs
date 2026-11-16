@@ -26,6 +26,7 @@ use jiff::Timestamp;
 use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
 
+use super::create::{Adjust, CreateDrag, DAY, Draft, Pending};
 use super::data::{
     self, AccountOps, CalendarChange, Command, GoogleAccounts, Library, Poller, Snapshot,
 };
@@ -109,6 +110,19 @@ pub struct CalendarView {
     pub(super) sign_in_seq: u64,
     pub(super) signing_out: Option<Task<()>>,
     pub(super) account_ops: Rc<dyn AccountOps>,
+    /// The new event being named, while its panel is open.
+    pub(super) draft: Option<Draft>,
+    /// New events sent to Google and not answered yet, drawn faded.
+    pub(super) pending: Vec<Pending>,
+    /// The number of the last write sent to the poller.
+    pub(super) next_request: u64,
+    /// The number of the last load started.
+    pub(super) load_seq: u64,
+    /// A press-and-drag on the grid that will become a new event.
+    pub(super) create_drag: Option<CreateDrag>,
+    /// Where each day column was last drawn, to read a click's time.
+    pub(super) column_bounds:
+        Rc<std::cell::RefCell<std::collections::HashMap<Date, Bounds<Pixels>>>>,
     pub(super) library: Option<Library>,
     pub(super) commands: Option<Sender<Command>>,
     loading: Option<Task<()>>,
@@ -239,6 +253,12 @@ impl CalendarView {
             sign_in_seq: 0,
             signing_out: None,
             account_ops: Rc::new(GoogleAccounts),
+            draft: None,
+            pending: Vec::new(),
+            next_request: 0,
+            load_seq: 0,
+            create_drag: None,
+            column_bounds: Rc::default(),
             library: None,
             commands: None,
             loading: None,
@@ -332,6 +352,8 @@ impl CalendarView {
                     break;
                 }
             }
+            // The poller is gone: nothing will answer the writes on their way.
+            let _ = this.update(cx, |v, cx| v.writes_orphaned(cx));
         })
     }
 
@@ -366,6 +388,7 @@ impl CalendarView {
                 self.status.accounts.insert(account, state);
             }
             Update::Forgotten { account, result } => self.forgotten(account, result, cx),
+            Update::Written { request, result } => self.written(request, result, cx),
         }
         cx.notify();
     }
@@ -384,6 +407,8 @@ impl CalendarView {
         let (first, end) = (self.period.prev().first_day(), self.period.next().end_day());
         let zone = self.zone.clone();
         let show_declined = self.prefs.show_declined;
+        self.load_seq += 1;
+        let seq = self.load_seq;
         self.loading = Some(cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -395,6 +420,9 @@ impl CalendarView {
                     Ok(snapshot) => {
                         v.snapshot = Rc::new(snapshot);
                         v.status.error = None;
+                        // New events this load already shows.
+                        v.pending
+                            .retain(|p| p.shown_by_load.is_none_or(|by| seq < by));
                     }
                     Err(e) => v.status.error = Some(format!("cannot read the local store: {e}")),
                 }
@@ -934,6 +962,38 @@ impl CalendarView {
     }
 }
 
+/// Window-wide mouse listeners for a drag that creates an event: it ends
+/// wherever the mouse is let go (over an event, the sidebar, a dialog),
+/// and a move with no button down means it was let go outside the window.
+/// Element listeners only hear the mouse over their own hitbox, so these
+/// are registered on the window while painting.
+fn drag_watch(cx: &mut Context<CalendarView>) -> impl IntoElement {
+    let view = cx.entity().downgrade();
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let on_up = view.clone();
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    let _ = on_up.update(cx, |v, cx| v.create_release(window, cx));
+                }
+            });
+            let on_move = view.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && e.pressed_button.is_none() {
+                    let _ = on_move.update(cx, |v, cx| {
+                        if v.create_drag.take().is_some() {
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
 impl Focusable for CalendarView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -965,6 +1025,7 @@ impl Render for CalendarView {
         let accounts = super::accounts::render(self, window, cx);
         let zones = super::zones::dialog(self, cx);
         let picker = super::zones::picker(self, cx);
+        let draft = super::create::panel(self, cx);
         div()
             .relative()
             .on_action(cx.listener(|v, _: &ShowDay, _, cx| v.show(ViewKind::Days(1), cx)))
@@ -1021,6 +1082,36 @@ impl Render for CalendarView {
             .on_action(cx.listener(|v, _: &ZonesMoveRight, _, cx| v.zones_shift(true, cx)))
             .on_action(cx.listener(|v, _: &CloseTimeZones, w, cx| v.close_zones(w, cx)))
             .on_action(cx.listener(|v, _: &ClosePicker, w, cx| v.close_picker(true, w, cx)))
+            .on_action(cx.listener(|v, _: &CreateEvent, w, cx| v.create_by_key(w, cx)))
+            .child(drag_watch(cx))
+            .on_action(cx.listener(|v, _: &CancelDraft, w, cx| v.cancel_draft(w, cx)))
+            .on_action(
+                cx.listener(|v, _: &DraftEarlier, _, cx| v.adjust_draft(Adjust::Move(-15), cx)),
+            )
+            .on_action(cx.listener(|v, _: &DraftLater, _, cx| v.adjust_draft(Adjust::Move(15), cx)))
+            .on_action(
+                cx.listener(|v, _: &DraftShorter, _, cx| v.adjust_draft(Adjust::Stretch(-15), cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &DraftLonger, _, cx| v.adjust_draft(Adjust::Stretch(15), cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &DraftDayEarlier, _, cx| v.adjust_draft(Adjust::Move(-DAY), cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &DraftDayLater, _, cx| v.adjust_draft(Adjust::Move(DAY), cx)),
+            )
+            .on_action(cx.listener(|v, _: &DraftDayShorter, _, cx| {
+                v.adjust_draft(Adjust::Stretch(-DAY), cx)
+            }))
+            .on_action(
+                cx.listener(|v, _: &DraftDayLonger, _, cx| {
+                    v.adjust_draft(Adjust::Stretch(DAY), cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|v, _: &DraftToggleAllDay, _, cx| v.adjust_draft(Adjust::AllDay, cx)),
+            )
             .on_action(cx.listener(|v, _: &CloseGoToDate, w, cx| v.close_go_to(true, w, cx)))
             .on_action(cx.listener(|v, _: &MoveLeft, _, cx| v.move_horizontally(false, cx)))
             .on_action(cx.listener(|v, _: &MoveRight, _, cx| v.move_horizontally(true, cx)))
@@ -1087,5 +1178,6 @@ impl Render for CalendarView {
             .children(accounts)
             .children(zones)
             .children(picker)
+            .children(draft)
     }
 }

@@ -48,6 +48,10 @@ pub enum Error {
     ForeignList {
         account: String,
     },
+    /// A write for an account that is not signed in here (or not yet).
+    NotPolled {
+        account: String,
+    },
 }
 
 impl fmt::Display for Error {
@@ -59,6 +63,20 @@ impl fmt::Display for Error {
                 f,
                 "sync: the calendar list lacks the primary calendar of {account}"
             ),
+            Error::NotPolled { account } => write!(f, "{account} is not signed in here"),
+        }
+    }
+}
+
+impl Error {
+    /// A write that failed this way may have been carried out at Google
+    /// all the same (no answer came back): the user is told it may exist,
+    /// and the next poll settles it.
+    pub fn outcome_unknown(&self) -> bool {
+        match self {
+            Error::Api(ApiError::Network(_)) => true,
+            Error::Api(ApiError::Google { status, .. }) => *status >= 500,
+            _ => false,
         }
     }
 }
@@ -68,7 +86,7 @@ impl std::error::Error for Error {
         match self {
             Error::Api(e) => Some(e),
             Error::Store(e) => Some(e),
-            Error::ForeignList { .. } => None,
+            Error::ForeignList { .. } | Error::NotPolled { .. } => None,
         }
     }
 }
