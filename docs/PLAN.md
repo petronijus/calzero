@@ -70,6 +70,16 @@ possible. Requirements: the analysis in
   every few seconds while focused and less often in the background.
   Rejected: the Notion Calendar MCP (unclear whether it e-mails guests)
   and driving the Google Calendar web app headless.
+- 2026-11-16 — Focus rule for single-key commands: a key without a
+  modifier is bound only in the key contexts of the grid
+  (`CalendarGrid`) and the calendar list (`CalendarList`), or of a dialog
+  that owns the keyboard (`Accounts`, `TimeZones`). A text field, and
+  every overlay that holds one (go to date, zone search, later the event
+  panel and quick add), is not inside those contexts, so while it has
+  the keyboard every key is text; `Esc` returns the keyboard to where it
+  was. Commands that must work everywhere use `Ctrl` (`Ctrl+R`,
+  `Ctrl+Q`, later `Ctrl+K`). The headless UI tests type the grid's keys
+  into a field to hold this.
 - 2026-11-15 — Recurring events: the store keeps series masters, their
   exceptions and cancelled instances (tombstones) as `events.list` sends
   them with `singleEvents=false` and a `syncToken`; the app expands
@@ -168,7 +178,7 @@ The two things that can sink the project are checked before anything else.
   `syncToken`; `status: cancelled` deletes locally (a cancelled instance
   of a series stays as a tombstone); on 410 resync fully, sweeping the
   events the full pass did not return only when it ends (the store's
-  `begin_full_sync`); offline start from the store. `src/google.rs` and
+  `begin_full_sync`); offline start from the store. `src/google/` and
   `src/sync/` (2026-11-15): the Calendar API's read side (a 401 renews
   the token once; 429, `rateLimitExceeded` and 5xx back off with jitter
   and `Retry-After`; a network error is left to the next poll), the
@@ -308,7 +318,26 @@ The two things that can sink the project are checked before anything else.
 
 ## Phase 2 — fast creation and editing
 
-- [ ] Focus and mode rule for single-key commands (see Decisions).
+- [x] The API's write side (`src/google/write.rs`, 2026-11-16):
+  `events.insert`, `patch`, `delete` and `move`. `SendUpdates` is a
+  required argument without a default; changes to an existing event
+  carry its `Etag` as `If-Match`, and a 412 is `ApiError::Conflict`,
+  never retried; an insert carries a client-chosen id (26 characters of
+  base32hex), so repeating it after a lost answer gets 409 and returns
+  the event the first attempt made; a patch, delete or move is repeated
+  only after answers that mean it was not carried out (429, rate
+  limits), never after a 5xx. Deleting an event already deleted answers
+  412 too (the delete changed its etag), so a 412 on delete reads the
+  event and counts as done when it is cancelled; a 404 is not done (a
+  wrong id or a lost calendar). `events.move` enforces `If-Match`, and
+  the etag in its answer is not the one the destination accepts next, so
+  the moved event is read back from there. Sync's fake Google panics on
+  any write. `just write-spike`, 2026-11-16, calendars "chronos test"
+  and "chronos test 2" (personal account, no guests): insert and its
+  repeat, patch, move and delete with current and stale etags, every
+  step as expected, nothing left behind (a failing step cleans up).
+- [x] Focus and mode rule for single-key commands (see Decisions,
+  2026-11-16).
 - [ ] Create by click (30 min default), drag (range, across days), all-day
   lane click and `C`, on the default calendar.
 - [ ] Drag to move and resize with 15-minute snapping (`Alt` hour,

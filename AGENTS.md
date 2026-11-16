@@ -55,6 +55,7 @@ design, not a spec to copy).
 | `just sign-in-spike [acme\|personal]` | sign a real Google account in (phase 0 spike) |
 | `just sync-spike [e-mail…]` | sync signed-in accounts into the local store (phase 1 spike) |
 | `just poll-spike [seconds]` | run the poller against the signed-in accounts (phase 1 spike) |
+| `just write-spike <e-mail> <calendar> <second calendar>` | insert, patch, move, etag conflicts and delete on two test calendars (phase 2 spike) |
 | `just build` | optimised build (`target/release/chronos`) |
 | `just doctor` | check this machine against the pins below |
 
@@ -70,7 +71,8 @@ src/account.rs signing accounts in and out: keyring token, revoke, in order
 src/auth.rs    Google sign-in: PKCE + loopback redirect, refresh, revoke
 src/calendar.rs calendar list entries (calendarList) parsed from Google
 src/event.rs   events parsed from Google: instants + zones, all-day dates
-src/google.rs  Calendar API read side: authorized GETs, retries with backoff
+src/google/    Calendar API: authorized reads with retries and backoff; writes
+               (write.rs: insert/patch/delete/move, If-Match, sendUpdates)
 src/http.rs    the shared HTTP client (ureq on the blocking pool, system CAs)
 src/layout.rs  side-by-side layout of overlapping events in a day column
 src/recurrence/ RFC 5545 RRULE/RDATE/EXDATE expansion on the wall clock
@@ -90,7 +92,8 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                time grid, month, sidebar, accounts and time zones dialogs
                (state to elements only);
                headless UI tests in src/ui/tests.rs
-examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, poll)
+examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, poll,
+               writes)
 tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
                with-oauth.sh (OAuth clients from 1Password into the build)
 docs/          PLAN.md (phases, status), development.md, research/
