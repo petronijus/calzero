@@ -37,6 +37,13 @@ pub enum Command<T, C> {
     RemoveAccount {
         email: String,
     },
+    /// Stops polling an account and deletes it from the store with its
+    /// calendars and events (sign-out); answered with
+    /// [`Update::Forgotten`]. Done here, between two steps, so no pass of
+    /// the account writes after its data is gone.
+    ForgetAccount {
+        email: String,
+    },
     Activity(Activity),
     /// Polls at once: the user asked for a refresh, a push notification
     /// named a calendar, or the network came back.
@@ -67,6 +74,12 @@ pub enum Update {
     Account {
         account: String,
         state: AccountState,
+    },
+    /// An account asked to be forgotten is no longer polled, and its data
+    /// is deleted unless `result` says otherwise.
+    Forgotten {
+        account: String,
+        result: Result<(), Error>,
     },
 }
 
@@ -166,6 +179,23 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
             Command::RemoveAccount { email } => {
                 self.schedule.remove_account(&email);
                 self.apis.remove(&email);
+            }
+            Command::ForgetAccount { email } => {
+                self.schedule.remove_account(&email);
+                self.apis.remove(&email);
+                let result = self
+                    .store
+                    .remove_account(&email)
+                    .map(|_| ())
+                    .map_err(Error::Store);
+                send(
+                    updates,
+                    Update::Forgotten {
+                        account: email,
+                        result,
+                    },
+                )
+                .await?;
             }
             Command::Activity(activity) => self.schedule.set_activity(activity),
             Command::PollNow(target) => self.schedule.poll_now(&target, now),
@@ -515,6 +545,39 @@ mod tests {
         stop(commands, handle);
         assert_eq!(google.requests().len(), requests);
         assert!(updates.try_recv().is_err(), "no update after the removal");
+    }
+
+    #[test]
+    fn a_forgotten_account_stops_and_its_data_goes() {
+        let google = google(Arc::new(Mutex::new(true)));
+        let (commands, updates, handle) = start();
+        add(&commands, &google, FakeCredentials::default());
+        take(&updates, 4);
+        commands
+            .send_blocking(Command::ForgetAccount {
+                email: ACCOUNT.into(),
+            })
+            .unwrap();
+        assert!(matches!(
+            next(&updates),
+            Update::Forgotten { ref account, result: Ok(()) } if account == ACCOUNT
+        ));
+        let requests = google.requests().len();
+        commands
+            .send_blocking(Command::PollNow(Target::All))
+            .unwrap();
+
+        // Signed in again, it starts from nothing: full passes, as on the
+        // first sign-in, because no sync token survived.
+        add(&commands, &google, FakeCredentials::default());
+        let again = take(&updates, 4);
+        assert_eq!(passes(&again), [(true, false), (true, true)]);
+        assert_eq!(
+            google.requests().len(),
+            requests + 3,
+            "nothing was polled between the sign-out and the sign-in"
+        );
+        stop(commands, handle);
     }
 
     #[test]

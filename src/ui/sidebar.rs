@@ -6,8 +6,10 @@
 //! Keyboard (when the list has focus, `Tab` from the grid): arrows or
 //! `J`/`K` select, `Space` shows or hides, `C` cycles the colour,
 //! `Shift+C` returns to Google's, `Enter` makes it the default,
-//! `Alt+↑`/`Alt+↓` move it, `Tab`/`Esc` go back to the grid.
+//! `Alt+↑`/`Alt+↓` move it, `Tab`/`Esc` go back to the grid. An account's
+//! name, and "Accounts…" under the list, open the accounts dialog (`A`).
 
+use chronos::sync::schedule::AccountState;
 use chronos::view::color::{CALENDAR_PALETTE, Rgb};
 use chronos::view::period::{Period, ViewKind};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -45,6 +47,20 @@ pub fn render(
         .gap_3()
         .child(mini_month(view, &p, cx))
         .child(calendar_list(view, &p, list_focused, cx))
+        .child(
+            div()
+                .id("accounts")
+                .px_1()
+                .h(px(24.0))
+                .flex()
+                .items_center()
+                .rounded(px(4.0))
+                .text_color(p.muted)
+                .cursor_pointer()
+                .hover(|e| e.bg(p.hover))
+                .on_click(cx.listener(|v, _, w, cx| v.open_accounts(w, cx)))
+                .child("Accounts… (A)"),
+        )
 }
 
 fn mini_month(view: &CalendarView, p: &Palette, cx: &mut Context<CalendarView>) -> Div {
@@ -169,14 +185,27 @@ fn calendar_list(
     for (i, row) in view.snapshot.rows.iter().enumerate() {
         if account != Some(row.account.as_str()) {
             account = Some(row.account.as_str());
+            let needs_sign_in = matches!(
+                view.status.accounts.get(&row.account),
+                Some(AccountState::NeedsSignIn)
+            );
             list = list.child(
                 div()
+                    .id(("account", i))
                     .pt_2()
                     .pb_1()
+                    .flex()
+                    .gap_1()
                     .text_size(px(11.0))
                     .text_color(p.muted)
                     .overflow_hidden()
-                    .child(row.account.clone()),
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|v, _, w, cx| v.open_accounts(w, cx)))
+                    .child(row.account.clone())
+                    .when(needs_sign_in, |e| {
+                        e.child(div().text_color(p.warning).child("· sign in again"))
+                    }),
             );
         }
         let key = row.key;

@@ -2,6 +2,7 @@
 //! elements and input to actions; the logic they use lives in the library
 //! (`chronos::view`), the data comes from [`data`].
 
+mod accounts;
 mod calendar;
 mod data;
 mod month;
@@ -23,6 +24,8 @@ pub const GRID_CONTEXT: &str = "CalendarGrid";
 pub const LIST_CONTEXT: &str = "CalendarList";
 /// The key context of the "go to date" field.
 pub const GO_TO_CONTEXT: &str = "GoToDate";
+/// The key context of the accounts dialog.
+pub const ACCOUNTS_CONTEXT: &str = "Accounts";
 
 actions!(
     chronos,
@@ -65,6 +68,14 @@ actions!(
         MakeDefaultCalendar,
         MoveCalendarUp,
         MoveCalendarDown,
+        OpenAccounts,
+        AccountsUp,
+        AccountsDown,
+        AccountsEnter,
+        AccountsSignOut,
+        AccountsRevoke,
+        AccountsEscape,
+        CopySignInLink,
         Quit,
     ]
 );
@@ -75,6 +86,7 @@ fn key_bindings() -> Vec<KeyBinding> {
     let grid = Some(GRID_CONTEXT);
     let list = Some(LIST_CONTEXT);
     let grid_or_list = Some("CalendarGrid || CalendarList");
+    let accounts = Some(ACCOUNTS_CONTEXT);
     vec![
         KeyBinding::new("1", ShowDay, grid),
         KeyBinding::new("d", ShowDay, grid),
@@ -132,6 +144,18 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", MakeDefaultCalendar, list),
         KeyBinding::new("alt-up", MoveCalendarUp, list),
         KeyBinding::new("alt-down", MoveCalendarDown, list),
+        // The accounts dialog.
+        KeyBinding::new("a", OpenAccounts, grid_or_list),
+        KeyBinding::new("up", AccountsUp, accounts),
+        KeyBinding::new("k", AccountsUp, accounts),
+        KeyBinding::new("down", AccountsDown, accounts),
+        KeyBinding::new("j", AccountsDown, accounts),
+        KeyBinding::new("enter", AccountsEnter, accounts),
+        KeyBinding::new("delete", AccountsSignOut, accounts),
+        KeyBinding::new("backspace", AccountsSignOut, accounts),
+        KeyBinding::new("r", AccountsRevoke, accounts),
+        KeyBinding::new("escape", AccountsEscape, accounts),
+        KeyBinding::new("ctrl-c", CopySignInLink, accounts),
         KeyBinding::new("ctrl-q", Quit, None),
     ]
 }

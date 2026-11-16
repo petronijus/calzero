@@ -3,8 +3,20 @@
 //! data is an in-memory store. Nothing reaches Google, the keyring or the
 //! desktop.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use async_channel::Receiver;
+use chronos::account::SignedIn;
+use chronos::auth::{ClientKind, OAuthClient};
 use chronos::calendar::CalendarEntry;
+use chronos::secrets::RefreshToken;
 use chronos::store::{CalendarKey, Store};
+use chronos::sync::poller::Update;
+use chronos::sync::schedule::AccountState;
+use chronos::view::accounts::{Message, Phase};
 use chronos::view::color::CALENDAR_PALETTE;
 use chronos::view::prefs::Prefs;
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -14,7 +26,7 @@ use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
 use super::calendar::CalendarView;
-use super::data::Library;
+use super::data::{AccountOps, BoxFuture, Command, Library, PendingSignIn};
 
 const ME: &str = "me@example.com";
 
@@ -67,15 +79,77 @@ fn store() -> (Store, Vec<CalendarKey>) {
     (s, keys)
 }
 
+/// Sign-ins and sign-outs without Google or the keyring: a sign-in
+/// comes back at once as `NEW`, or with `wait_for_cancel` only ends when
+/// it is cancelled; a sign-out works unless `revoke_fails`.
+#[derive(Default)]
+struct FakeAccounts {
+    sign_ins: RefCell<Vec<(ClientKind, Option<String>)>>,
+    sign_outs: RefCell<Vec<(String, bool)>>,
+    revoke_fails: bool,
+    wait_for_cancel: bool,
+    cancelled: Arc<AtomicBool>,
+}
+
+const NEW: &str = "new@example.com";
+
+impl AccountOps for FakeAccounts {
+    fn start_sign_in(
+        &self,
+        kind: ClientKind,
+        again: Option<String>,
+        cancel: Receiver<()>,
+    ) -> Result<PendingSignIn, String> {
+        self.sign_ins.borrow_mut().push((kind, again));
+        let wait = self.wait_for_cancel;
+        let cancelled = Arc::clone(&self.cancelled);
+        Ok(PendingSignIn {
+            url: "https://accounts.example/consent".into(),
+            finish: Box::pin(async move {
+                if wait {
+                    let _ = cancel.recv().await;
+                    cancelled.store(true, Ordering::SeqCst);
+                    return Err("cancelled".into());
+                }
+                Ok(SignedIn {
+                    email: NEW.into(),
+                    client: OAuthClient::new(kind, "id", "secret"),
+                    refresh: RefreshToken::new("refresh"),
+                    missing_scopes: Vec::new(),
+                })
+            }),
+        })
+    }
+
+    fn sign_out(&self, account: String, revoke: bool) -> BoxFuture<Result<(), String>> {
+        self.sign_outs.borrow_mut().push((account, revoke));
+        let fails = self.revoke_fails;
+        Box::pin(async move {
+            if fails {
+                Err("Google could not be reached".into())
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
 struct Harness<'a> {
     view: Entity<CalendarView>,
     library: Library,
     keys: Vec<CalendarKey>,
+    /// What the view told the poller.
+    commands: Receiver<Command>,
+    accounts: Rc<FakeAccounts>,
     cx: &'a mut VisualTestContext,
 }
 
 /// The window at Wednesday 2026-11-18 11:00 Prague, focused on the grid.
 fn open(cx: &mut TestAppContext) -> Harness<'_> {
+    open_with(cx, FakeAccounts::default())
+}
+
+fn open_with(cx: &mut TestAppContext, fake: FakeAccounts) -> Harness<'_> {
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.bind_keys(super::key_bindings());
@@ -85,8 +159,20 @@ fn open(cx: &mut TestAppContext) -> Harness<'_> {
     let zone = TimeZone::get("Europe/Prague").expect("zone");
     let now: Timestamp = "2026-11-18T10:00:00Z".parse().expect("now");
     let lib = library.clone();
+    let (command_tx, commands) = async_channel::unbounded();
+    let accounts = Rc::new(fake);
+    let ops: Rc<dyn AccountOps> = accounts.clone();
     let (view, cx) = cx.add_window_view(move |window, cx| {
-        CalendarView::for_test(zone, now, lib, Prefs::default(), window, cx)
+        CalendarView::for_test(
+            zone,
+            now,
+            lib,
+            Prefs::default(),
+            command_tx,
+            ops,
+            window,
+            cx,
+        )
     });
     cx.update(|window, cx| {
         let focus = view.read(cx).grid_focus();
@@ -97,6 +183,8 @@ fn open(cx: &mut TestAppContext) -> Harness<'_> {
         view,
         library,
         keys,
+        commands,
+        accounts,
         cx,
     }
 }
@@ -325,5 +413,204 @@ fn quick_changes_in_the_list_land_in_order(cx: &mut TestAppContext) {
     assert_eq!(
         stored,
         Some((Some(true), Some(CALENDAR_PALETTE[1].to_owned())))
+    );
+}
+
+fn phase(h: &mut Harness) -> Option<Phase> {
+    h.read(|v| v.accounts_dialog.as_ref().map(|d| d.phase().clone()))
+}
+
+fn message(h: &mut Harness) -> Option<Message> {
+    h.read(|v| {
+        v.accounts_dialog
+            .as_ref()
+            .and_then(|d| d.message().cloned())
+    })
+}
+
+#[gpui::test]
+fn the_accounts_dialog_opens_and_gives_the_keyboard_back(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("a");
+    assert_eq!(phase(&mut h), Some(Phase::Browsing));
+    // The grid's keys do not reach through it.
+    h.keys("m");
+    assert!(h.read(|v| v.period.kind().is_time_grid()));
+    h.keys("escape");
+    assert_eq!(phase(&mut h), None);
+    h.keys("m");
+    assert!(!h.read(|v| v.period.kind().is_time_grid()));
+}
+
+#[gpui::test]
+fn an_account_is_added_from_the_dialog(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    // ME, then "Add: personal", "Add: Acme".
+    h.keys("a down enter");
+    assert_eq!(
+        *h.accounts.sign_ins.borrow(),
+        [(ClientKind::Personal, None)]
+    );
+    let Ok(Command::AddAccount { email, .. }) = h.commands.try_recv() else {
+        panic!("the new account was not handed to the poller");
+    };
+    assert_eq!(email, NEW);
+    assert_eq!(
+        h.read(|v| v.status.account_order.clone()),
+        [ME.to_owned(), NEW.to_owned()]
+    );
+    assert_eq!(
+        message(&mut h),
+        Some(Message::Done(format!("{NEW} signed in")))
+    );
+}
+
+#[gpui::test]
+fn an_account_that_must_sign_in_again_does_so_with_its_own_name(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.on_update(
+                Update::Account {
+                    account: ME.into(),
+                    state: AccountState::NeedsSignIn,
+                },
+                cx,
+            )
+        })
+    });
+    h.keys("a enter");
+    assert_eq!(
+        *h.accounts.sign_ins.borrow(),
+        [(ClientKind::Personal, Some(ME.to_owned()))]
+    );
+}
+
+#[gpui::test]
+fn sign_out_asks_then_hands_the_data_to_the_poller(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("a delete");
+    assert_eq!(phase(&mut h), Some(Phase::ConfirmSignOut(ME.into())));
+    h.keys("escape");
+    assert!(h.accounts.sign_outs.borrow().is_empty(), "Esc keeps it");
+
+    h.keys("delete enter");
+    assert_eq!(
+        *h.accounts.sign_outs.borrow(),
+        [(ME.to_owned(), false)],
+        "Enter removes it from this computer only"
+    );
+    let Ok(Command::ForgetAccount { email }) = h.commands.try_recv() else {
+        panic!("the poller was not asked to forget the account");
+    };
+    assert_eq!(email, ME);
+    assert_eq!(phase(&mut h), Some(Phase::SigningOut(ME.into())));
+
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.on_update(
+                Update::Forgotten {
+                    account: ME.into(),
+                    result: Ok(()),
+                },
+                cx,
+            )
+        })
+    });
+    h.cx.run_until_parked();
+    assert_eq!(phase(&mut h), Some(Phase::Browsing));
+    assert!(h.read(|v| v.status.account_order.is_empty()));
+    assert_eq!(
+        message(&mut h),
+        Some(Message::Done(format!("{ME} signed out")))
+    );
+}
+
+#[gpui::test]
+fn a_sign_out_google_did_not_hear_changes_nothing(cx: &mut TestAppContext) {
+    let mut h = open_with(
+        cx,
+        FakeAccounts {
+            revoke_fails: true,
+            ..FakeAccounts::default()
+        },
+    );
+    h.keys("a delete enter");
+    assert!(h.commands.try_recv().is_err(), "the data stays");
+    assert_eq!(h.read(|v| v.status.account_order.clone()), [ME.to_owned()]);
+    assert!(matches!(message(&mut h), Some(Message::Failed(_))));
+    assert_eq!(phase(&mut h), Some(Phase::Browsing));
+}
+
+#[gpui::test]
+fn r_also_revokes_the_access_at_google(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("a r");
+    assert!(
+        h.accounts.sign_outs.borrow().is_empty(),
+        "only while asking"
+    );
+    h.keys("delete r");
+    assert_eq!(*h.accounts.sign_outs.borrow(), [(ME.to_owned(), true)]);
+}
+
+#[gpui::test]
+fn esc_stops_waiting_for_the_browser(cx: &mut TestAppContext) {
+    let mut h = open_with(
+        cx,
+        FakeAccounts {
+            wait_for_cancel: true,
+            ..FakeAccounts::default()
+        },
+    );
+    h.keys("a down enter");
+    assert!(matches!(phase(&mut h), Some(Phase::SigningIn { .. })));
+    assert!(h.read(|v| v.sign_in_url.is_some()));
+    h.keys("escape");
+    assert!(
+        h.accounts.cancelled.load(Ordering::SeqCst),
+        "the wait ended"
+    );
+    assert_eq!(phase(&mut h), Some(Phase::Browsing));
+    assert_eq!(message(&mut h), None, "a cancel is not a failure");
+    assert!(h.commands.try_recv().is_err());
+}
+
+#[gpui::test]
+fn accounts_wait_until_the_start_handed_them_to_the_poller(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.status.accounts_ready = false));
+    h.keys("a down enter");
+    assert!(h.accounts.sign_ins.borrow().is_empty());
+    assert!(matches!(message(&mut h), Some(Message::Failed(_))));
+}
+
+#[gpui::test]
+fn data_the_poller_could_not_delete_is_said_and_offered_again(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("a delete enter");
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.on_update(
+                Update::Forgotten {
+                    account: ME.into(),
+                    result: Err(chronos::sync::Error::ForeignList { account: ME.into() }),
+                },
+                cx,
+            )
+        })
+    });
+    h.cx.run_until_parked();
+    assert_eq!(h.read(|v| v.status.account_order.clone()), [ME.to_owned()]);
+    assert_eq!(
+        h.read(|v| v.status.accounts.get(ME).cloned()),
+        Some(AccountState::NeedsSignIn)
+    );
+    let Some(Message::Failed(text)) = message(&mut h) else {
+        panic!("expected a failure message");
+    };
+    assert!(
+        text.contains("signed out") && text.contains("sign out again"),
+        "{text}"
     );
 }

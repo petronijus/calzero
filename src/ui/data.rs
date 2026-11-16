@@ -7,9 +7,12 @@
 //! and migrates the database file.
 
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use async_channel::Sender;
+use async_channel::{Receiver, Sender};
+use chronos::account::{self, Keyring, SignedIn};
 use chronos::auth::{ClientKind, OAuthClient};
 use chronos::google::{GoogleCalendar, HttpTransport, OAuthCredentials};
 use chronos::secrets::TokenStore;
@@ -290,32 +293,60 @@ impl From<store::Error> for LoadError {
     }
 }
 
+/// An account that could not be polled at start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unpolled {
+    /// `None`: no account could be (the keyring is unavailable).
+    pub account: Option<String>,
+    /// No token on this machine: the account signs in again.
+    pub needs_sign_in: bool,
+    /// What went wrong, for the status line; never a token.
+    pub problem: String,
+}
+
 /// Reads each account's refresh token from the keyring and hands the
-/// account to the poller. Returns a line per account that could not be
-/// added (no token, keyring error, no OAuth client in this build); never
-/// a token.
-pub async fn add_accounts(accounts: Vec<String>, commands: Sender<Command>) -> Vec<String> {
-    let mut problems = Vec::new();
+/// account to the poller. Returns the accounts that could not be added
+/// (no token, keyring error, no OAuth client in this build).
+pub async fn add_accounts(accounts: Vec<String>, commands: Sender<Command>) -> Vec<Unpolled> {
+    let mut unpolled = Vec::new();
     let keyring = match TokenStore::connect().await {
         Ok(k) => k,
-        Err(e) => return vec![format!("keyring unavailable: {e}")],
+        Err(e) => {
+            return vec![Unpolled {
+                account: None,
+                needs_sign_in: false,
+                problem: format!("keyring unavailable: {e}"),
+            }];
+        }
     };
     for email in accounts {
         let refresh = match keyring.load(&email).await {
             Ok(Some(t)) => t,
             Ok(None) => {
-                problems.push(format!("{email}: not signed in on this machine"));
+                unpolled.push(Unpolled {
+                    problem: format!("{email}: not signed in on this machine"),
+                    account: Some(email),
+                    needs_sign_in: true,
+                });
                 continue;
             }
             Err(e) => {
-                problems.push(format!("{email}: {e}"));
+                unpolled.push(Unpolled {
+                    problem: format!("{email}: {e}"),
+                    account: Some(email),
+                    needs_sign_in: false,
+                });
                 continue;
             }
         };
         let client = match OAuthClient::built_in(ClientKind::for_account(&email)) {
             Ok(c) => c,
             Err(e) => {
-                problems.push(format!("{email}: {e}"));
+                unpolled.push(Unpolled {
+                    problem: format!("{email}: {e}"),
+                    account: Some(email),
+                    needs_sign_in: false,
+                });
                 continue;
             }
         };
@@ -328,5 +359,66 @@ pub async fn add_accounts(accounts: Vec<String>, commands: Sender<Command>) -> V
             break;
         }
     }
-    problems
+    unpolled
+}
+
+/// A sign-in on its way: the page to open, and the wait for the browser.
+pub struct PendingSignIn {
+    pub url: String,
+    pub finish: BoxFuture<Result<SignedIn, String>>,
+}
+
+pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// Signs accounts in and out. The app's is [`GoogleAccounts`]; the UI
+/// tests put in their own, so nothing reaches Google or the keyring.
+pub trait AccountOps {
+    /// Starts a sign-in (see [`account::start`] and [`account::finish`]);
+    /// the wait for the browser ends when `cancel`'s sender is dropped.
+    fn start_sign_in(
+        &self,
+        kind: ClientKind,
+        again: Option<String>,
+        cancel: Receiver<()>,
+    ) -> Result<PendingSignIn, String>;
+    /// Forgets the account's token, revoking the access at Google first
+    /// with `revoke` (see [`account::sign_out`]); its data is the
+    /// poller's to delete.
+    fn sign_out(&self, account: String, revoke: bool) -> BoxFuture<Result<(), String>>;
+}
+
+/// Google's consent page, the keyring and Google's revoke endpoint.
+pub struct GoogleAccounts;
+
+impl AccountOps for GoogleAccounts {
+    fn start_sign_in(
+        &self,
+        kind: ClientKind,
+        again: Option<String>,
+        cancel: Receiver<()>,
+    ) -> Result<PendingSignIn, String> {
+        let sign_in = account::start(kind, again.as_deref()).map_err(|e| e.to_string())?;
+        Ok(PendingSignIn {
+            url: sign_in.url().to_owned(),
+            finish: Box::pin(async move {
+                let keys = Keyring::connect().await.map_err(|e| e.to_string())?;
+                // Ends when the sender is dropped.
+                let cancelled = async move {
+                    let _ = cancel.recv().await;
+                };
+                account::finish(sign_in, again.as_deref(), &keys, cancelled)
+                    .await
+                    .map_err(|e| e.to_string())
+            }),
+        })
+    }
+
+    fn sign_out(&self, account: String, revoke: bool) -> BoxFuture<Result<(), String>> {
+        Box::pin(async move {
+            let keys = Keyring::connect().await.map_err(|e| e.to_string())?;
+            account::sign_out(&account, revoke, &keys)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
 }

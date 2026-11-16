@@ -10,6 +10,7 @@ use chronos::store::CalendarKey;
 use chronos::sync::PassOutcome;
 use chronos::sync::poller::Update;
 use chronos::sync::schedule::{AccountState, Activity, PollConfig, Target};
+use chronos::view::accounts::AccountsDialog;
 use chronos::view::color::next_in_palette;
 use chronos::view::density::Lane;
 use chronos::view::goto;
@@ -24,7 +25,9 @@ use jiff::Timestamp;
 use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
 
-use super::data::{self, CalendarChange, Command, Library, Poller, Snapshot};
+use super::data::{
+    self, AccountOps, CalendarChange, Command, GoogleAccounts, Library, Poller, Snapshot,
+};
 use super::style::{self, palette};
 use super::*;
 
@@ -74,8 +77,22 @@ pub struct CalendarView {
     go_to_failed: Option<SharedString>,
     /// Where the keyboard was when the field opened; it returns there.
     go_to_return: Option<FocusHandle>,
-    library: Option<Library>,
-    commands: Option<Sender<Command>>,
+    /// The accounts dialog (`A`), while it is open.
+    pub(super) accounts_dialog: Option<AccountsDialog>,
+    pub(super) accounts_focus: FocusHandle,
+    /// Where the keyboard was when the dialog opened; it returns there.
+    pub(super) accounts_return: Option<FocusHandle>,
+    /// Google's consent page of the sign-in waiting for the browser.
+    pub(super) sign_in_url: Option<SharedString>,
+    /// Dropping it stops the wait for the browser.
+    pub(super) sign_in_cancel: Option<async_channel::Sender<()>>,
+    /// The number of the latest sign-in; an older one that ends is not
+    /// the one the dialog waits for.
+    pub(super) sign_in_seq: u64,
+    pub(super) signing_out: Option<Task<()>>,
+    pub(super) account_ops: Rc<dyn AccountOps>,
+    pub(super) library: Option<Library>,
+    pub(super) commands: Option<Sender<Command>>,
     loading: Option<Task<()>>,
     reload_pending: bool,
     pub(super) status: Status,
@@ -88,9 +105,15 @@ pub struct CalendarView {
 #[derive(Default)]
 pub(super) struct Status {
     pub opened: bool,
+    /// The stored accounts were handed to the poller (or found unusable);
+    /// until then accounts cannot change.
+    pub accounts_ready: bool,
+    /// The accounts in the store's order (the order they were added).
+    pub account_order: Vec<String>,
     pub accounts: BTreeMap<String, AccountState>,
-    /// Accounts that could not be polled at start.
-    pub problems: Vec<String>,
+    /// Accounts that could not be polled at start, by account (`None`:
+    /// all of them); cleared when the account signs in.
+    pub problems: BTreeMap<Option<String>, String>,
     /// The store could not be read.
     pub error: Option<String>,
     /// Settings that could not be stored, by kind ("view", "calendars");
@@ -113,16 +136,27 @@ impl CalendarView {
     /// A view over `library` at the fixed time `now`, without the poller
     /// or the keyring: the UI tests.
     #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
     pub fn for_test(
         zone: TimeZone,
         now: Timestamp,
         library: Library,
         prefs: Prefs,
+        commands: Sender<Command>,
+        account_ops: Rc<dyn AccountOps>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::build(zone, Some(now), window, cx);
+        let accounts = library.with_store(|s| s.accounts()).unwrap_or_default();
+        for a in &accounts {
+            this.status.accounts.insert(a.clone(), AccountState::Active);
+        }
+        this.status.account_order = accounts;
+        this.status.accounts_ready = true;
         this.library = Some(library);
+        this.commands = Some(commands);
+        this.account_ops = account_ops;
         this.prefs = prefs;
         this.period = this.period.with_hidden(prefs.hidden_days);
         this.status.opened = true;
@@ -169,6 +203,14 @@ impl CalendarView {
             go_to: None,
             go_to_failed: None,
             go_to_return: None,
+            accounts_dialog: None,
+            accounts_focus: cx.focus_handle(),
+            accounts_return: None,
+            sign_in_url: None,
+            sign_in_cancel: None,
+            sign_in_seq: 0,
+            signing_out: None,
+            account_ops: Rc::new(GoogleAccounts),
             library: None,
             commands: None,
             loading: None,
@@ -230,18 +272,29 @@ impl CalendarView {
                 }
                 v.commands = Some(commands);
                 v.status.opened = true;
-                for a in accounts {
-                    v.status.accounts.insert(a, AccountState::Active);
+                for a in &accounts {
+                    v.status.accounts.insert(a.clone(), AccountState::Active);
                 }
+                v.status.account_order = accounts;
                 v._tasks.push(polling);
                 v.reload(cx);
             });
             if ok.is_err() {
                 return;
             }
-            let problems = adding.await;
+            let unpolled = adding.await;
             let _ = this.update(cx, |v, cx| {
-                v.status.problems = problems;
+                for u in unpolled {
+                    match u.account {
+                        Some(a) if u.needs_sign_in => {
+                            v.status.accounts.insert(a, AccountState::NeedsSignIn);
+                        }
+                        account => {
+                            v.status.problems.insert(account, u.problem);
+                        }
+                    }
+                }
+                v.status.accounts_ready = true;
                 cx.notify();
             });
             while let Ok(update) = updates.recv().await {
@@ -252,7 +305,7 @@ impl CalendarView {
         })
     }
 
-    fn on_update(&mut self, update: Update, cx: &mut Context<Self>) {
+    pub(super) fn on_update(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
             Update::CalendarList { account, .. } => {
                 self.status.failures.remove(&(account, None));
@@ -282,6 +335,7 @@ impl CalendarView {
             Update::Account { account, state } => {
                 self.status.accounts.insert(account, state);
             }
+            Update::Forgotten { account, result } => self.forgotten(account, result, cx),
         }
         cx.notify();
     }
@@ -289,7 +343,7 @@ impl CalendarView {
     /// Re-reads the shown periods and their neighbours (which a pan
     /// reveals) from the store, off the UI thread. A reload asked for while
     /// one runs follows it.
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(library) = self.library.clone() else {
             return;
         };
@@ -353,8 +407,7 @@ impl CalendarView {
         self.set_period(p, cx);
     }
 
-    /// The grid's focus handle (the UI tests focus it).
-    #[cfg(test)]
+    /// The grid's focus handle.
     pub(super) fn grid_focus(&self) -> FocusHandle {
         self.focus.clone()
     }
@@ -755,8 +808,8 @@ impl CalendarView {
         if !s.opened {
             return String::new();
         }
-        if s.accounts.is_empty() {
-            return "No account signed in: run `just sign-in-spike`, then `just sync-spike`".into();
+        if s.accounts.is_empty() && s.problems.is_empty() {
+            return "No account yet: press A to add one".into();
         }
         let mut parts: Vec<String> = Vec::new();
         for (account, state) in &s.accounts {
@@ -766,7 +819,7 @@ impl CalendarView {
                 AccountState::NeedsSignIn => parts.push(format!("{account}: sign in again")),
             }
         }
-        parts.extend(s.problems.iter().cloned());
+        parts.extend(s.problems.values().cloned());
         if parts.is_empty() && !s.failures.is_empty() {
             let failing: std::collections::BTreeSet<&String> =
                 s.failures.keys().map(|(a, _)| a).collect();
@@ -853,7 +906,8 @@ impl Render for CalendarView {
         } else {
             None
         };
-        let go_to = self.go_to_box(cx);
+        let go_to = self.go_to_box(cx).map(IntoElement::into_any_element);
+        let accounts = super::accounts::render(self, window, cx);
         div()
             .relative()
             .on_action(cx.listener(|v, _: &ShowDay, _, cx| v.show(ViewKind::Days(1), cx)))
@@ -885,6 +939,14 @@ impl Render for CalendarView {
                 cx.notify();
             }))
             .on_action(cx.listener(|v, _: &GoToDate, w, cx| v.open_go_to(w, cx)))
+            .on_action(cx.listener(|v, _: &OpenAccounts, w, cx| v.open_accounts(w, cx)))
+            .on_action(cx.listener(|v, _: &AccountsUp, _, cx| v.accounts_step(false, cx)))
+            .on_action(cx.listener(|v, _: &AccountsDown, _, cx| v.accounts_step(true, cx)))
+            .on_action(cx.listener(|v, _: &AccountsEnter, w, cx| v.accounts_enter(w, cx)))
+            .on_action(cx.listener(|v, _: &AccountsSignOut, _, cx| v.accounts_delete(cx)))
+            .on_action(cx.listener(|v, _: &AccountsRevoke, w, cx| v.accounts_revoke(w, cx)))
+            .on_action(cx.listener(|v, _: &AccountsEscape, w, cx| v.accounts_escape(w, cx)))
+            .on_action(cx.listener(|v, _: &CopySignInLink, _, cx| v.copy_sign_in_link(cx)))
             .on_action(cx.listener(|v, _: &CloseGoToDate, w, cx| v.close_go_to(true, w, cx)))
             .on_action(cx.listener(|v, _: &MoveLeft, _, cx| v.move_horizontally(false, cx)))
             .on_action(cx.listener(|v, _: &MoveRight, _, cx| v.move_horizontally(true, cx)))
@@ -948,5 +1010,6 @@ impl Render for CalendarView {
                 ),
             )
             .children(go_to)
+            .children(accounts)
     }
 }
