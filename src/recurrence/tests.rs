@@ -412,15 +412,33 @@ fn the_range_only_trims_the_output_count_still_counts_from_dtstart() {
 }
 
 #[test]
-fn dtstart_is_an_instance_and_takes_the_first_count_slot() {
-    // Created on a Tuesday, repeating on Mondays: DTSTART counts as the
-    // first of the two occurrences (RFC 5545, 3.3.10).
+fn dtstart_is_an_extra_instance_outside_count_like_google() {
+    // Created on a Tuesday, repeating on Mondays: Google shows the Tuesday
+    // and two Mondays (test calendar, 2026-11-16), so DTSTART takes none
+    // of COUNT's slots.
     let rec = Recurrence::parse(&["RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=2"]).unwrap();
     let start = ts("2026-11-17T09:00:00Z");
     assert_eq!(
         rec.timed_starts(start, &TimeZone::UTC, start, ts("2027-01-01T00:00:00Z"))
             .unwrap(),
-        [ts("2026-11-17T09:00:00Z"), ts("2026-11-23T09:00:00Z")]
+        [
+            ts("2026-11-17T09:00:00Z"),
+            ts("2026-11-23T09:00:00Z"),
+            ts("2026-11-30T09:00:00Z"),
+        ]
+    );
+    // The same with UNTIL: the Tuesday, then every Monday up to it.
+    let rec = Recurrence::parse(&["RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20261208T225959Z"]).unwrap();
+    let start = ts("2026-11-17T13:00:00Z");
+    assert_eq!(
+        rec.timed_starts(start, &TimeZone::UTC, start, ts("2027-01-01T00:00:00Z"))
+            .unwrap(),
+        [
+            ts("2026-11-17T13:00:00Z"),
+            ts("2026-11-23T13:00:00Z"),
+            ts("2026-11-30T13:00:00Z"),
+            ts("2026-12-07T13:00:00Z"),
+        ]
     );
 }
 

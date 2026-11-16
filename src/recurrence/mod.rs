@@ -20,11 +20,13 @@
 //! never candidates, so they are skipped, not moved.
 //!
 //! `DTSTART` itself is always an instance: it is where the user put the
-//! event, even when it does not match the rule. It then counts as the
-//! first of `COUNT`'s occurrences, as RFC 5545, 3.3.10 says ("The DTSTART
-//! property value always counts as the first occurrence"; 3.8.5.3 calls
-//! the unsynchronised case undefined, so this is checked against Google in
-//! `docs/PLAN.md`).
+//! event, even when it does not match the rule. When the rule does not
+//! produce it, it is an extra instance and takes none of `COUNT`'s
+//! occurrences: that is what Google does (checked on a test calendar,
+//! 2026-11-16: `WEEKLY;BYDAY=MO;COUNT=2` started on a Tuesday gives the
+//! Tuesday and two Mondays). RFC 5545 calls this case undefined (3.8.5.3)
+//! and reads otherwise elsewhere (3.3.10); Google's answer is the one the
+//! user sees in every other client.
 //!
 //! The work an expansion does follows the range asked for, not the age of
 //! the series, and is capped: an absurd rule from the network yields
@@ -222,7 +224,7 @@ impl Recurrence {
             }
         };
 
-        let mut civil = |rules: &[Rule], dtstart_counts: bool| {
+        let mut civil = |rules: &[Rule]| {
             let mut out = Vec::new();
             for rule in rules {
                 let until_ok = |c: DateTime| match rule.until {
@@ -231,19 +233,12 @@ impl Recurrence {
                     Some(Until::Date(d)) => c.date() <= d,
                     Some(Until::Local(l)) => c <= l,
                 };
-                expand_rule(
-                    rule,
-                    window,
-                    &until_ok,
-                    dtstart_counts,
-                    &mut *budget,
-                    &mut out,
-                )?;
+                expand_rule(rule, window, &until_ok, &mut *budget, &mut out)?;
             }
             Ok::<_, TooComplex>(out)
         };
-        let included = civil(&self.rules, true)?;
-        let excluded_civil = civil(&self.exrules, false)?;
+        let included = civil(&self.rules)?;
+        let excluded_civil = civil(&self.exrules)?;
         let on_date = |d: Date| instant(d.to_datetime(local_start.time()));
         let resolve = |v: &DateValue| match v {
             DateValue::Instant(t) => Some(*t),
@@ -306,7 +301,7 @@ impl Recurrence {
             horizon,
         };
         let mut budget = Budget::new();
-        let mut civil = |rules: &[Rule], dtstart_counts: bool| {
+        let mut civil = |rules: &[Rule]| {
             let mut out = Vec::new();
             for rule in rules {
                 let until_ok = |c: DateTime| match rule.until {
@@ -317,14 +312,7 @@ impl Recurrence {
                     Some(Until::Date(d)) => c.date() <= d,
                     Some(Until::Local(l)) => c.date() <= l.date(),
                 };
-                expand_rule(
-                    rule,
-                    window,
-                    &until_ok,
-                    dtstart_counts,
-                    &mut budget,
-                    &mut out,
-                )?;
+                expand_rule(rule, window, &until_ok, &mut budget, &mut out)?;
             }
             Ok::<_, TooComplex>(out.into_iter().map(|c| c.date()).collect::<Vec<_>>())
         };
@@ -334,10 +322,10 @@ impl Recurrence {
             DateValue::Local(dt, _) => dt.date(),
         };
 
-        let mut starts = civil(&self.rules, true)?;
+        let mut starts = civil(&self.rules)?;
         starts.push(start);
         starts.extend(self.rdates.iter().map(resolve));
-        let mut excluded: HashSet<Date> = civil(&self.exrules, false)?.into_iter().collect();
+        let mut excluded: HashSet<Date> = civil(&self.exrules)?.into_iter().collect();
         excluded.extend(self.exdates.iter().map(resolve));
         starts.retain(|d| *d >= from && *d < to && !excluded.contains(d));
         starts.sort();
@@ -634,14 +622,12 @@ impl Budget {
 /// range shown, not the series' age. With `COUNT` every earlier occurrence
 /// must be counted, but is neither stored nor converted.
 ///
-/// `dtstart_counts`: `DTSTART` is the set's first occurrence even when the
-/// rule does not produce it, and then it takes the first of `COUNT`'s
-/// slots (RFC 5545, 3.3.10). True for `RRULE`s, false for `EXRULE`s.
+/// `DTSTART` counts toward `COUNT` only when the rule produces it (see
+/// the module's notes).
 fn expand_rule(
     rule: &Rule,
     window: Window,
     until_ok: &dyn Fn(DateTime) -> bool,
-    dtstart_counts: bool,
     budget: &mut Budget,
     out: &mut Vec<DateTime>,
 ) -> Result<(), TooComplex> {
@@ -686,7 +672,6 @@ fn expand_rule(
     };
 
     let mut emitted: u32 = 0;
-    let mut first = true;
     let mut candidates: Vec<DateTime> = Vec::new();
     let truncated_start = start_secs - start_secs.rem_euclid(unit);
     let mut next_k = first_k;
@@ -783,10 +768,6 @@ fn expand_rule(
             }
             if c > horizon || !until_ok(c) {
                 return Ok(());
-            }
-            if std::mem::take(&mut first) && dtstart_counts && c != start {
-                // DTSTART, which the rule does not produce, took slot one.
-                emitted += 1;
             }
             emitted += 1;
             if rule.count.is_some_and(|n| emitted > n) {
