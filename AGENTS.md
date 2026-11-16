@@ -87,11 +87,15 @@ src/view/      views' logic without a window: periods (hidden days), occurrences
                geometry (blocks, all-day bars, month cells), density, view
                preferences, go-to-date parsing, the calendar list, gesture pan,
                the accounts dialog, time zone columns and travel, new events
-               (snapping, default calendar, the insert body)
+               (snapping, default calendar, the insert body), selection,
+               edits (the copy a change goes to, times, series cuts) and the
+               event panel's fields
 src/main.rs    entry point; starts the GPUI app in src/ui/
 src/ui/        the window: data loading off the UI thread, poller, keymap,
                time grid, month, sidebar, accounts and time zones dialogs,
-               creating events (state to elements only);
+               creating, selecting, dragging, copying and editing events,
+               the question a change asks, the event panel (state to
+               elements only);
                headless UI tests in src/ui/tests.rs
 examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, poll,
                writes)

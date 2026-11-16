@@ -368,26 +368,80 @@ The two things that can sink the project are checked before anything else.
   drag by mouse; Google got the right `dateTime` + `timeZone`, exclusive
   all-day ends and no attendees. Pressing on an existing event does
   nothing yet; that press belongs to selection and drag to move.
-- [ ] Drag to move and resize with 15-minute snapping (`Alt` hour,
+- [x] Feel of creating (2026-11-16, after the live run): a sent event is
+  drawn at once as Google will have it, laid out with the others (no
+  faded "saving…"); a drag follows the mouse to the nearest 15-minute
+  boundary (`Alt` an hour, `Ctrl+Alt` five minutes), shows its time while
+  it moves, and a twitch under 4 px is still a click. Drags are tracked
+  window-wide, so they no longer stop over an existing event.
+- [x] Drag to move and resize with 15-minute snapping (`Alt` hour,
   `Ctrl+Alt` 5 minutes); duplicate (`Alt`-drag, `Mod+D`); cut/copy/paste at
   the cursor time; delete with a local undo window; undo (`Mod+Z`).
-- [ ] Selection: `X`, `N`, `B`/`Shift+N`, `Shift`/`Mod`-click, `Shift`-drag
-  box, `Mod+A`.
-- [ ] Event panel with every field (title, time, zone, repeat, guests,
+  `src/ui/drag.rs`, `clip.rs`, `edit.rs`, 2026-11-16: the body moves an
+  event (every selected one with it, on the wall clock), its top and
+  bottom edges its start and end; all-day bars move by days. `Alt+↑/↓`
+  moves the selection a slot, `Shift+Alt+↑/↓` its end, `Alt+←/→` a day.
+  Copies never carry guests or conferencing. `Delete` hides the events
+  and sends the delete after 6 s unless `Ctrl+Z`; `Ctrl+Z` otherwise
+  sends the old values back (asking again when the change e-mailed the
+  guests), and a change Google refused leaves no undo step.
+- [x] Selection: `X`, `N`, `B`/`Shift+N`, `Shift`/`Mod`-click, `Shift`-drag
+  box, `Mod+A`. `src/view/selection.rs` + `src/ui/select.rs`, 2026-11-16;
+  a selected event is drawn filled, `Esc` lets go. The month view's
+  events are not selectable yet.
+- [x] Event panel with every field (title, time, zone, repeat, guests,
   conferencing, location, links, description, reminders, busy/free,
-  visibility, colour) and the full `E`-chord set.
-- [ ] Recurring scope (this / this and following / all) and "send update
+  visibility, colour) and the full `E`-chord set. `src/view/panel.rs` +
+  `src/ui/panel.rs`, 2026-11-16: `Enter` or a double click opens it;
+  each field goes as its own patch when left or confirmed; guests always
+  ask whether to e-mail them; an answer (`E Y/N/M`) goes to the
+  account's own copy; `E C` moves the event to another calendar of the
+  same account (`events.move`) or sets its colour, which the grid now
+  draws (`colorId`, store V4). Links are `attachments` (Google may keep
+  only Drive files: check live).
+- [x] Recurring scope (this / this and following / all) and "send update
   with or without e-mail", asked every time; `Mod` held commits instantly
-  without e-mail to this instance (see Decisions).
-- [ ] Optimistic writes with `etag` conflicts and visible rollback.
-- [ ] The copy an edit goes to (a merged block holds every calendar's
+  without e-mail to this instance (see Decisions). `src/ui/ask.rs`: "all"
+  moves the master on the wall clock and moves its rule's days with it
+  (`BYDAY`, `BYMONTHDAY`, `UNTIL`, `EXDATE`; rules that cannot move are
+  refused); "this and following" is one poller write (`WriteOp::Split`:
+  the master is cut with `If-Match`, the rest is created only then, and
+  the cut is undone when that fails); deleted and changed instances
+  after the cut are left out of the new series. A series shown by its
+  master alone only offers "all", `Ctrl` included.
+- [x] Optimistic writes with `etag` conflicts and visible rollback. A
+  change shows at once and goes when a load has it; a 412 takes it off
+  and says the event was changed elsewhere. The poller follows its own
+  versions (`own_versions`), so two quick changes are no conflict while
+  a change made elsewhere still is. The store keeps a newer row against
+  an older listing, and an unchanged listing writes nothing (no reload
+  every poll for the holiday calendars).
+- [x] The copy an edit goes to (a merged block holds every calendar's
   copy, `Occurrence::copies`): changes go to the organiser's copy
   (`organizer.self`, or `guestsCanModify`), never just the shown one; an
   RSVP goes to the answering account's own copy; a generated instance has
   no stored etag, so it is fetched (`events.instances` / `events.get`)
   before the write; a block flagged `unexpanded_series` asks for the
-  scope instead of patching the master. Tested on a test calendar shared
-  by both accounts.
+  scope instead of patching the master. `chronos::view::edit::target`;
+  a generated instance is read first and its write is a conflict when
+  its time is no longer the one the user saw.
+- [x] Live run of editing, 2026-11-16, through the app by keys on
+  "chronos test" (the others hidden locally): create, move and lengthen
+  (`Alt+↓`, `Shift+Alt+↓`), `Ctrl+Z`, the panel's busy/free, location,
+  colour, Meet (Google set it up) and repeat (daily, with its zone),
+  "this and following" (one split: the master ends before the instance,
+  the rest is a new series), deleting one generated instance, "all"
+  (the master moved), moving one generated instance, a move to "chronos
+  test 2" (`events.move`) and a held delete. Found and fixed there:
+  Google accepts a non-Drive link as an attachment and drops it (the
+  panel now takes only Google Drive files and says why); moving a whole
+  series brought a deleted instance back (the moved rule now keeps
+  deleted and changed instances out with `EXDATE`s at their new slots,
+  checked live, and its `Ctrl+Z` restores it exactly).
+- [ ] Still to run live: a guest copy that may modify the event, telling
+  a guest by e-mail (`sendUpdates=all` to a throwaway address), a
+  Google Drive link, and whether Google keeps changed instances beyond a
+  cut series' new end.
 
 ## Phase 3 — people
 
