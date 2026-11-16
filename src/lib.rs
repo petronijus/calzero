@@ -2,6 +2,7 @@
 //! desktop. The library holds everything that can be tested without a
 //! window; `main.rs` only starts the app.
 
+pub mod account;
 pub mod auth;
 pub mod calendar;
 pub mod event;

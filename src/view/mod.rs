@@ -3,6 +3,7 @@
 //! goes ([`grid`]) and how the view pages by gesture ([`pan`]). The GPUI
 //! views in `src/ui/` map this to elements and input to actions.
 
+pub mod accounts;
 pub mod color;
 pub mod density;
 pub mod goto;

@@ -367,6 +367,11 @@ impl SignIn {
         &self.url
     }
 
+    /// The client this sign-in is for.
+    pub fn client(&self) -> &OAuthClient {
+        &self.client
+    }
+
     /// Waits for the browser's redirect (at most `timeout`) and exchanges
     /// the code for tokens.
     pub async fn finish(self, timeout: Duration) -> Result<Tokens, Error> {
