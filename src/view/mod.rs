@@ -5,6 +5,7 @@
 
 pub mod accounts;
 pub mod color;
+pub mod create;
 pub mod density;
 pub mod goto;
 pub mod grid;

@@ -739,3 +739,24 @@ fn dialog_rows_are_selected_with_the_mouse(cx: &mut TestAppContext) {
         "an add row acts on a click"
     );
 }
+
+#[gpui::test]
+fn single_keys_never_fire_while_a_text_field_has_the_keyboard(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let before = h.read(|v| v.period);
+    // "m", "3", "w", "t", "a" and "z" are view, account and zone keys on
+    // the grid; typed into a field they are text.
+    h.keys(".");
+    h.cx.simulate_input("m3wtaz");
+    h.cx.run_until_parked();
+    assert_eq!(h.read(|v| v.period), before);
+    assert!(h.read(|v| v.accounts_dialog.is_none() && v.picker.is_none()));
+    let typed = h.cx.update(|_, cx| {
+        h.view
+            .read(cx)
+            .go_to
+            .as_ref()
+            .map(|g| g.read(cx).value().to_string())
+    });
+    assert_eq!(typed.as_deref(), Some("m3wtaz"));
+}
