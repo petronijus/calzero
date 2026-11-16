@@ -141,6 +141,91 @@ pub fn to_google(time: &DraftTime, title: &str) -> Value {
     body
 }
 
+/// The draft moved later (`minutes` < 0: earlier), keeping its length;
+/// an all-day draft moves by whole days (`minutes` / 1440).
+pub fn shift(time: &DraftTime, minutes: i64) -> Option<DraftTime> {
+    match time {
+        DraftTime::Timed { start, end } => Some(DraftTime::Timed {
+            start: start.checked_add(minutes.minutes()).ok()?,
+            end: end.checked_add(minutes.minutes()).ok()?,
+        }),
+        DraftTime::AllDay { start, end } => {
+            let days = minutes / DAY_MINUTES;
+            Some(DraftTime::AllDay {
+                start: start.checked_add(days.days()).ok()?,
+                end: end.checked_add(days.days()).ok()?,
+            })
+        }
+    }
+}
+
+/// The draft's end moved by `minutes` (a day at a time for all-day),
+/// never shorter than one slot (one day).
+pub fn stretch(time: &DraftTime, minutes: i64) -> Option<DraftTime> {
+    match time {
+        DraftTime::Timed { start, end } => {
+            let end = end.checked_add(minutes.minutes()).ok()?;
+            let shortest = start.checked_add(SNAP_MINUTES.minutes()).ok()?;
+            Some(DraftTime::Timed {
+                start: start.clone(),
+                end: if end < shortest { shortest } else { end },
+            })
+        }
+        DraftTime::AllDay { start, end } => {
+            let end = end.checked_add((minutes / DAY_MINUTES).days()).ok()?;
+            Some(DraftTime::AllDay {
+                start: *start,
+                end: end.max(start.tomorrow().ok()?),
+            })
+        }
+    }
+}
+
+/// Timed ↔ all-day: a timed draft becomes all-day on the days it covers
+/// in `zone`; an all-day one becomes [`DEFAULT_MINUTES`] at 09:00 on its
+/// first day.
+pub fn toggle_all_day(time: &DraftTime, zone: &TimeZone) -> Option<DraftTime> {
+    match time {
+        DraftTime::Timed { start, end } => {
+            let first = start.with_time_zone(zone.clone()).date();
+            let end = end.with_time_zone(zone.clone());
+            // An end at midnight does not cover the day it lands on.
+            let last = if end.time() == Time::midnight() && end.date() > first {
+                end.date().yesterday().ok()?
+            } else {
+                end.date()
+            };
+            all_day(first, last)
+        }
+        DraftTime::AllDay { start, .. } => at_click(*start, MORNING_MINUTE, zone),
+    }
+}
+
+/// The wall-clock minutes `[start, end)` that `time` covers on `day` in
+/// `zone`, clipped to the day: where a timed draft is drawn in that day's
+/// column. `None` when it is all-day or not on that day.
+pub fn minutes_on(time: &DraftTime, day: Date, zone: &TimeZone) -> Option<(i64, i64)> {
+    let DraftTime::Timed { start, end } = time else {
+        return None;
+    };
+    let (start, end) = (
+        start.with_time_zone(zone.clone()),
+        end.with_time_zone(zone.clone()),
+    );
+    let minute = |z: &Zoned| i64::from(z.hour()) * 60 + i64::from(z.minute());
+    let from = match start.date().cmp(&day) {
+        std::cmp::Ordering::Greater => return None,
+        std::cmp::Ordering::Equal => minute(&start),
+        std::cmp::Ordering::Less => 0,
+    };
+    let to = match end.date().cmp(&day) {
+        std::cmp::Ordering::Less => return None,
+        std::cmp::Ordering::Equal => minute(&end),
+        std::cmp::Ordering::Greater => DAY_MINUTES,
+    };
+    (to > from).then_some((from, to))
+}
+
 /// What [`default_calendar`] needs to know of a calendar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
@@ -291,6 +376,71 @@ mod tests {
             to_google(&d, "Christmas Eve"),
             json!({"summary": "Christmas Eve", "start": {"date": "2026-12-24"},
                 "end": {"date": "2026-12-25"}})
+        );
+    }
+
+    #[test]
+    fn a_draft_is_drawn_on_each_day_it_covers() {
+        let z = prague();
+        let d = from_drag((date(2026, 11, 17), 22 * 60), (date(2026, 11, 18), 60), &z).unwrap();
+        assert_eq!(
+            minutes_on(&d, date(2026, 11, 17), &z),
+            Some((22 * 60, DAY_MINUTES))
+        );
+        assert_eq!(minutes_on(&d, date(2026, 11, 18), &z), Some((0, 75)));
+        assert_eq!(minutes_on(&d, date(2026, 11, 19), &z), None);
+        let midnight = at_click(date(2026, 11, 17), 23 * 60 + 30, &z).unwrap();
+        assert_eq!(
+            minutes_on(&midnight, date(2026, 11, 18), &z),
+            None,
+            "ends at midnight"
+        );
+        assert_eq!(
+            minutes_on(
+                &all_day(date(2026, 11, 17), date(2026, 11, 17)).unwrap(),
+                date(2026, 11, 17),
+                &z
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_draft_moves_stretches_and_turns_all_day_by_keys() {
+        let z = prague();
+        let d = at_click(date(2026, 11, 17), 9 * 60, &z).unwrap();
+        let later = shift(&d, 15).unwrap();
+        assert_eq!(
+            times(&later),
+            ("2026-11-17 09:15".into(), "2026-11-17 09:45".into())
+        );
+        let next_day = shift(&d, DAY_MINUTES).unwrap();
+        assert_eq!(times(&next_day).0, "2026-11-18 09:00");
+        let longer = stretch(&d, 30).unwrap();
+        assert_eq!(times(&longer).1, "2026-11-17 10:00");
+        let shortest = stretch(&d, -120).unwrap();
+        assert_eq!(times(&shortest).1, "2026-11-17 09:15", "one slot at least");
+
+        let day = toggle_all_day(&d, &z).unwrap();
+        assert_eq!(times(&day), ("2026-11-17".into(), "2026-11-18".into()));
+        let two = stretch(&day, DAY_MINUTES).unwrap();
+        assert_eq!(times(&two).1, "2026-11-19");
+        assert_eq!(
+            times(&stretch(&two, -3 * DAY_MINUTES).unwrap()).1,
+            "2026-11-18"
+        );
+        assert_eq!(times(&shift(&two, -DAY_MINUTES).unwrap()).0, "2026-11-16");
+        let back = toggle_all_day(&day, &z).unwrap();
+        assert_eq!(
+            times(&back),
+            ("2026-11-17 09:00".into(), "2026-11-17 09:30".into())
+        );
+
+        // A timed draft ending at midnight is one day, not two.
+        let late = at_click(date(2026, 11, 17), 23 * 60 + 30, &z).unwrap();
+        assert_eq!(
+            times(&toggle_all_day(&late, &z).unwrap()),
+            ("2026-11-17".into(), "2026-11-18".into())
         );
     }
 
