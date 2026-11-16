@@ -1,5 +1,5 @@
 //! The calendar window's root view: the period on screen, its data, the
-//! poller's state, and the actions that move through time.
+//! poller's state, the sidebar, and the actions that move through time.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -10,15 +10,21 @@ use chronos::store::CalendarKey;
 use chronos::sync::PassOutcome;
 use chronos::sync::poller::Update;
 use chronos::sync::schedule::{AccountState, Activity, PollConfig, Target};
-use chronos::view::density::{Density, Lane};
+use chronos::view::color::next_in_palette;
+use chronos::view::density::Lane;
+use chronos::view::goto;
+use chronos::view::list::{move_within_account, step_selection};
 use chronos::view::pan::Pan;
 use chronos::view::period::{Period, ViewKind};
+use chronos::view::prefs::Prefs;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
 use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
 
-use super::data::{self, Command, Library, Poller, Snapshot};
+use super::data::{self, CalendarChange, Command, Library, Poller, Snapshot};
 use super::style::{self, palette};
 use super::*;
 
@@ -31,25 +37,43 @@ const WEEK_START: Weekday = Weekday::Monday;
 
 pub struct CalendarView {
     focus: FocusHandle,
+    /// The sidebar's calendar list, when it has the keyboard.
+    pub(super) list_focus: FocusHandle,
     pub(super) zone: TimeZone,
+    /// A fixed clock (the UI tests); `None` reads the system's.
+    fixed_now: Option<Timestamp>,
     pub(super) now: Timestamp,
     pub(super) today: Date,
     pub(super) period: Period,
     pub(super) pan: Pan,
-    pub(super) density: Density,
-    /// The user changed the density before the store opened: keep theirs
-    /// over the stored one.
-    density_touched: bool,
+    pub(super) prefs: Prefs,
+    /// The user changed a preference before the store opened: keep theirs
+    /// over the stored ones.
+    prefs_touched: bool,
     pub(super) snapshot: Rc<Snapshot>,
     /// The time grid's vertical scroll.
     pub(super) scroll: ScrollHandle,
     /// Since when the time grid wants to scroll to the morning (or to two
-    /// hours before now): kept until the layout can show that hour, since
-    /// the window may still be resizing, for at most [`SCROLL_SETTLE`].
+    /// hours before now): re-applied while the window settles, for at most
+    /// [`SCROLL_SETTLE`].
     pub(super) scroll_pending: Option<Instant>,
     /// The hour height of the last frame, to keep the top hour when it
     /// changes.
     pub(super) last_hour_px: f32,
+    /// The month the sidebar's mini month shows when the user moved it
+    /// away from the period's month.
+    pub(super) mini_month: Option<Date>,
+    /// The calendar selected in the sidebar's list.
+    pub(super) selected_calendar: Option<CalendarKey>,
+    /// The calendar whose colour swatches are open.
+    pub(super) palette_open: Option<CalendarKey>,
+    /// The "go to date" field, while it is open.
+    pub(super) go_to: Option<Entity<InputState>>,
+    /// The text that named no date; the field says so while it still
+    /// holds that text.
+    go_to_failed: Option<SharedString>,
+    /// Where the keyboard was when the field opened; it returns there.
+    go_to_return: Option<FocusHandle>,
     library: Option<Library>,
     commands: Option<Sender<Command>>,
     loading: Option<Task<()>>,
@@ -57,6 +81,7 @@ pub struct CalendarView {
     pub(super) status: Status,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
+    _go_to_subscription: Option<Subscription>,
 }
 
 /// What the toolbar reports about the data behind the view.
@@ -68,6 +93,10 @@ pub(super) struct Status {
     pub problems: Vec<String>,
     /// The store could not be read.
     pub error: Option<String>,
+    /// Settings that could not be stored, by kind ("view", "calendars");
+    /// each is cleared by the next save of its kind that works. A load
+    /// does not clear them.
+    pub write_errors: BTreeMap<&'static str, String>,
     /// The latest failure of each step that is failing, per account and
     /// calendar (`None`: the calendar list); cleared by its next success.
     pub failures: BTreeMap<(String, Option<CalendarKey>), String>,
@@ -75,7 +104,39 @@ pub(super) struct Status {
 
 impl CalendarView {
     pub fn new(zone: TimeZone, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let now = Timestamp::now();
+        let mut this = Self::build(zone, None, window, cx);
+        let start = Self::start(window.is_window_active(), cx);
+        this._tasks.push(start);
+        this
+    }
+
+    /// A view over `library` at the fixed time `now`, without the poller
+    /// or the keyring: the UI tests.
+    #[cfg(test)]
+    pub fn for_test(
+        zone: TimeZone,
+        now: Timestamp,
+        library: Library,
+        prefs: Prefs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::build(zone, Some(now), window, cx);
+        this.library = Some(library);
+        this.prefs = prefs;
+        this.period = this.period.with_hidden(prefs.hidden_days);
+        this.status.opened = true;
+        this.reload(cx);
+        this
+    }
+
+    fn build(
+        zone: TimeZone,
+        fixed_now: Option<Timestamp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let now = fixed_now.unwrap_or_else(Timestamp::now);
         let today = now.to_zoned(zone.clone()).date();
         let activation = cx.observe_window_activation(window, |this, window, _| {
             let activity = if window.is_window_active() {
@@ -89,17 +150,25 @@ impl CalendarView {
         });
         let mut this = Self {
             focus: cx.focus_handle(),
+            list_focus: cx.focus_handle(),
             zone,
+            fixed_now,
             now,
             today,
             period: Period::containing(ViewKind::Week, today, WEEK_START),
             pan: Pan::default(),
-            density: Density::default(),
-            density_touched: false,
+            prefs: Prefs::default(),
+            prefs_touched: false,
             snapshot: Rc::new(Snapshot::default()),
             scroll: ScrollHandle::new(),
             scroll_pending: Some(Instant::now()),
             last_hour_px: 0.0,
+            mini_month: None,
+            selected_calendar: None,
+            palette_open: None,
+            go_to: None,
+            go_to_failed: None,
+            go_to_return: None,
             library: None,
             commands: None,
             loading: None,
@@ -107,10 +176,8 @@ impl CalendarView {
             status: Status::default(),
             _tasks: Vec::new(),
             _subscriptions: vec![activation],
+            _go_to_subscription: None,
         };
-        let focused = window.is_window_active();
-        let start = Self::start(focused, cx);
-        this._tasks.push(start);
         this._tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(CLOCK_TICK).await;
@@ -154,10 +221,12 @@ impl CalendarView {
             let accounts = opened.accounts;
             let ok = this.update(cx, |v, cx| {
                 v.library = Some(opened.library);
-                if v.density_touched {
-                    v.density_changed(cx);
-                } else {
-                    v.density = opened.density;
+                // What the user changed while the store opened wins; the
+                // rest is as stored.
+                v.prefs = Prefs::overlay(opened.prefs, Prefs::default(), v.prefs);
+                v.period = v.period.with_hidden(v.prefs.hidden_days);
+                if v.prefs_touched {
+                    v.prefs_changed(cx);
                 }
                 v.commands = Some(commands);
                 v.status.opened = true;
@@ -230,10 +299,11 @@ impl CalendarView {
         }
         let (first, end) = (self.period.prev().first_day(), self.period.next().end_day());
         let zone = self.zone.clone();
+        let show_declined = self.prefs.show_declined;
         self.loading = Some(cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
-                .spawn(async move { library.load(first, end, &zone) })
+                .spawn(async move { library.load(first, end, &zone, show_declined) })
                 .await;
             let _ = this.update(cx, |v, cx| {
                 v.loading = None;
@@ -253,7 +323,7 @@ impl CalendarView {
     }
 
     fn tick_clock(&mut self, cx: &mut Context<Self>) {
-        self.now = Timestamp::now();
+        self.now = self.fixed_now.unwrap_or_else(Timestamp::now);
         self.today = self.now.to_zoned(self.zone.clone()).date();
         cx.notify();
     }
@@ -262,6 +332,7 @@ impl CalendarView {
         self.pan.reset();
         if period != self.period {
             self.period = period;
+            self.mini_month = None;
             self.reload(cx);
         }
         cx.notify();
@@ -271,6 +342,7 @@ impl CalendarView {
     pub(super) fn step(&mut self, steps: i32, cx: &mut Context<Self>) {
         if steps != 0 {
             self.period = self.period.shift(steps);
+            self.mini_month = None;
             self.reload(cx);
         }
     }
@@ -278,6 +350,18 @@ impl CalendarView {
     fn show(&mut self, kind: ViewKind, cx: &mut Context<Self>) {
         self.tick_clock(cx);
         let p = self.period.switch(kind, self.today);
+        self.set_period(p, cx);
+    }
+
+    /// The grid's focus handle (the UI tests focus it).
+    #[cfg(test)]
+    pub(super) fn grid_focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    /// Shows the period of the current kind that contains `date`.
+    pub(super) fn go_to_day(&mut self, date: Date, cx: &mut Context<Self>) {
+        let p = self.period.go_to(date);
         self.set_period(p, cx);
     }
 
@@ -298,21 +382,46 @@ impl CalendarView {
         self.set_period(p, cx);
     }
 
+    fn move_horizontally(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let p = self.period.nudge(forward);
+        self.set_period(p, cx);
+    }
+
+    /// Up and down: an hour in the time grid, a month in the month view.
+    fn move_vertically(&mut self, down: bool, cx: &mut Context<Self>) {
+        if self.period.kind().is_time_grid() {
+            let offset = self.scroll.offset();
+            let by = if down {
+                -self.last_hour_px
+            } else {
+                self.last_hour_px
+            };
+            let max = f32::from(self.scroll.max_offset().y).abs();
+            let y = (f32::from(offset.y) + by).clamp(-max, 0.0);
+            self.scroll.set_offset(point(offset.x, px(y)));
+            self.scroll_pending = None;
+            cx.notify();
+        } else {
+            let p = self.period.nudge(down);
+            self.set_period(p, cx);
+        }
+    }
+
     fn zoom_in(&mut self, _: &ZoomHoursIn, _: &mut Window, cx: &mut Context<Self>) {
-        if self.density.zoom_in() {
-            self.density_changed(cx);
+        if self.prefs.density.zoom_in() {
+            self.prefs_changed(cx);
         }
     }
 
     fn zoom_out(&mut self, _: &ZoomHoursOut, _: &mut Window, cx: &mut Context<Self>) {
-        if self.density.zoom_out() {
-            self.density_changed(cx);
+        if self.prefs.density.zoom_out() {
+            self.prefs_changed(cx);
         }
     }
 
     fn reset_zoom(&mut self, _: &ResetHourZoom, _: &mut Window, cx: &mut Context<Self>) {
-        if self.density.reset_zoom() {
-            self.density_changed(cx);
+        if self.prefs.density.reset_zoom() {
+            self.prefs_changed(cx);
         }
     }
 
@@ -322,35 +431,61 @@ impl CalendarView {
 
     /// The lane's label or a collapsed count, clicked: as Shift+Ctrl+A.
     pub(super) fn cycle_lane_by_mouse(&mut self, cx: &mut Context<Self>) {
-        self.density.cycle_lane();
-        self.density_changed(cx);
+        self.prefs.density.cycle_lane();
+        self.prefs_changed(cx);
     }
 
     /// "+N" in the all-day lane: show every row.
     pub(super) fn expand_lane(&mut self, cx: &mut Context<Self>) {
-        self.density.lane = Lane::Expanded;
-        self.density_changed(cx);
+        self.prefs.density.lane = Lane::Expanded;
+        self.prefs_changed(cx);
+    }
+
+    fn toggle_declined(&mut self, _: &ToggleDeclined, _: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.show_declined = !self.prefs.show_declined;
+        self.prefs_changed(cx);
+        self.reload(cx);
+    }
+
+    fn toggle_weekends(&mut self, _: &ToggleWeekends, _: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.hidden_days.toggle_weekends();
+        let p = self.period.with_hidden(self.prefs.hidden_days);
+        self.prefs_changed(cx);
+        self.set_period(p, cx);
+    }
+
+    pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.sidebar = !self.prefs.sidebar;
+        if !self.prefs.sidebar && self.list_focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+        self.prefs_changed(cx);
     }
 
     /// Redraws and stores the preferences off the UI thread; the time grid
     /// keeps its top hour (it rescales the scroll on the next frame).
-    fn density_changed(&mut self, cx: &mut Context<Self>) {
+    fn prefs_changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let Some(library) = self.library.clone() else {
-            self.density_touched = true;
+            self.prefs_touched = true;
             return;
         };
-        library.want_density(self.density);
+        library.want_prefs(self.prefs);
         let saving = cx
             .background_executor()
             .spawn(async move { library.save_wanted() });
         cx.spawn(async move |this, cx| {
-            if let Err(e) = saving.await {
-                let _ = this.update(cx, |v, cx| {
-                    v.status.error = Some(format!("cannot store the view settings: {e}"));
-                    cx.notify();
-                });
-            }
+            let saved = saving.await;
+            let _ = this.update(cx, |v, cx| {
+                match saved {
+                    Ok(()) => v.status.write_errors.remove("view"),
+                    Err(e) => v
+                        .status
+                        .write_errors
+                        .insert("view", format!("cannot store the view settings: {e}")),
+                };
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -362,14 +497,166 @@ impl CalendarView {
         self.reload(cx);
     }
 
+    // ── the calendar list ───────────────────────────────────────────────
+
+    /// Shows a change to a calendar at once, stores it off the UI thread
+    /// (in order with the ones before it), then reloads.
+    pub(super) fn change_calendar(&mut self, change: CalendarChange, cx: &mut Context<Self>) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        Rc::make_mut(&mut self.snapshot).apply(&change);
+        library.queue_change(change);
+        cx.notify();
+        let saving = cx
+            .background_executor()
+            .spawn(async move { library.save_changes() });
+        cx.spawn(async move |this, cx| {
+            let saved = saving.await;
+            let _ = this.update(cx, |v, cx| {
+                match saved {
+                    Ok(()) => v.status.write_errors.remove("calendars"),
+                    Err(e) => v.status.write_errors.insert(
+                        "calendars",
+                        format!("cannot store the calendar settings: {e}"),
+                    ),
+                };
+                v.reload(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn toggle_calendar_shown(&mut self, key: CalendarKey, cx: &mut Context<Self>) {
+        let Some(row) = self.snapshot.rows.iter().find(|r| r.key == key) else {
+            return;
+        };
+        self.change_calendar(CalendarChange::Shown(key, !row.shown), cx);
+    }
+
+    pub(super) fn set_calendar_color(
+        &mut self,
+        key: CalendarKey,
+        color: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_calendar(CalendarChange::Color(key, color), cx);
+    }
+
+    fn selected_row_key(&self) -> Option<CalendarKey> {
+        self.selected_calendar
+            .filter(|k| self.snapshot.rows.iter().any(|r| r.key == *k))
+    }
+
+    fn select_calendar(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let keys: Vec<CalendarKey> = self.snapshot.rows.iter().map(|r| r.key).collect();
+        self.selected_calendar = step_selection(&keys, self.selected_row_key(), forward);
+        cx.notify();
+    }
+
+    fn move_calendar(&mut self, up: bool, cx: &mut Context<Self>) {
+        let Some(key) = self.selected_row_key() else {
+            return;
+        };
+        let rows: Vec<(CalendarKey, String)> = self
+            .snapshot
+            .rows
+            .iter()
+            .map(|r| (r.key, r.account.clone()))
+            .collect();
+        if let Some(order) = move_within_account(&rows, key, up) {
+            self.change_calendar(CalendarChange::Order(order), cx);
+        }
+    }
+
+    fn focus_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.prefs.sidebar {
+            self.prefs.sidebar = true;
+            self.prefs_changed(cx);
+        }
+        if self.selected_row_key().is_none() {
+            self.selected_calendar = self.snapshot.rows.first().map(|r| r.key);
+        }
+        window.focus(&self.list_focus, cx);
+        cx.notify();
+    }
+
+    // ── go to date ──────────────────────────────────────────────────────
+
+    fn open_go_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Go to date: 5 Nov, in 10 weeks, fri, 24.12.")
+        });
+        let subscription = cx.subscribe_in(
+            &state,
+            window,
+            |this, state, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    let text = state.read(cx).value();
+                    match goto::parse(&text, this.today) {
+                        Some(date) => {
+                            this.close_go_to(true, window, cx);
+                            this.go_to_day(date, cx);
+                        }
+                        None => {
+                            this.go_to_failed = Some(text);
+                            cx.notify();
+                        }
+                    }
+                }
+                InputEvent::Change => cx.notify(),
+                // Focus went elsewhere (a click): leave it there.
+                InputEvent::Blur => this.close_go_to(false, window, cx),
+                _ => {}
+            },
+        );
+        self.go_to_return = Some(if self.list_focus.is_focused(window) {
+            self.list_focus.clone()
+        } else {
+            self.focus.clone()
+        });
+        state.update(cx, |s, cx| s.focus(window, cx));
+        self.go_to = Some(state);
+        self.go_to_failed = None;
+        self._go_to_subscription = Some(subscription);
+        cx.notify();
+    }
+
+    /// Closes the field; with `restore`, the keyboard goes back to where
+    /// it was when the field opened.
+    fn close_go_to(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.go_to.take().is_some() {
+            self._go_to_subscription = None;
+            if let Some(back) = self.go_to_return.take()
+                && restore
+            {
+                window.focus(&back, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    // ── layout ──────────────────────────────────────────────────────────
+
+    /// The width the views have: the window less the open sidebar.
+    pub(super) fn content_width(&self, window: &Window) -> f32 {
+        let sidebar = if self.prefs.sidebar {
+            style::SIDEBAR_PX
+        } else {
+            0.0
+        };
+        (f32::from(window.viewport_size().width) - sidebar).max(1.0)
+    }
+
     /// The pixel length of one period along the pan axis: the days' width
     /// in the time grid, the month's height.
     pub(super) fn period_px(&self, window: &Window) -> f32 {
-        let size = window.viewport_size();
         if self.period.kind().is_time_grid() {
-            (f32::from(size.width) - style::GUTTER_PX).max(1.0)
+            (self.content_width(window) - style::GUTTER_PX).max(1.0)
         } else {
-            (f32::from(size.height) - style::TOOLBAR_PX - style::ROW_PX).max(1.0)
+            let height = f32::from(window.viewport_size().height);
+            (height - style::TOOLBAR_PX - style::ROW_PX).max(1.0)
         }
     }
 
@@ -419,6 +706,13 @@ impl CalendarView {
             ViewKind::Week => "Week".to_owned(),
             ViewKind::Month => "Month".to_owned(),
         };
+        let mut flags = Vec::new();
+        if !self.prefs.show_declined {
+            flags.push("declined hidden");
+        }
+        if !self.prefs.hidden_days.to_setting().is_empty() {
+            flags.push("days hidden");
+        }
         div()
             .flex()
             .flex_none()
@@ -435,6 +729,14 @@ impl CalendarView {
                     .child(self.period.title()),
             )
             .child(div().text_size(px(12.0)).text_color(p.muted).child(kind))
+            .when(!flags.is_empty(), |e| {
+                e.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(p.muted)
+                        .child(flags.join(" · ")),
+                )
+            })
             .child(div().flex_1())
             .child(
                 div()
@@ -447,7 +749,7 @@ impl CalendarView {
     /// One line about anything that keeps the view from being current.
     fn status_line(&self) -> String {
         let s = &self.status;
-        if let Some(e) = &s.error {
+        if let Some(e) = s.error.as_ref().or(s.write_errors.values().next()) {
             return e.clone();
         }
         if !s.opened {
@@ -478,6 +780,50 @@ impl CalendarView {
         }
         parts.join(" · ")
     }
+
+    /// The "go to date" field holds text that named no date.
+    pub(super) fn go_to_error(&self, cx: &App) -> bool {
+        match (&self.go_to, &self.go_to_failed) {
+            (Some(state), Some(failed)) => state.read(cx).value() == *failed,
+            _ => false,
+        }
+    }
+
+    fn go_to_box(&self, cx: &App) -> Option<impl IntoElement> {
+        let state = self.go_to.as_ref()?;
+        let error = self.go_to_error(cx);
+        let p = palette();
+        Some(
+            div()
+                .key_context(GO_TO_CONTEXT)
+                .absolute()
+                .top(px(style::TOOLBAR_PX + 8.0))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(420.0))
+                        .p_2()
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(if error { p.warning } else { p.border })
+                        .bg(p.background)
+                        .shadow_lg()
+                        .child(Input::new(state))
+                        .when(error, |e| {
+                            e.child(
+                                div()
+                                    .pt_1()
+                                    .text_size(px(11.0))
+                                    .text_color(p.warning)
+                                    .child("Not a date this understands"),
+                            )
+                        }),
+                ),
+        )
+    }
 }
 
 impl Focusable for CalendarView {
@@ -502,9 +848,14 @@ impl Render for CalendarView {
         } else {
             super::month::render(self, window, cx).into_any_element()
         };
+        let sidebar = if self.prefs.sidebar {
+            Some(super::sidebar::render(self, window, cx).into_any_element())
+        } else {
+            None
+        };
+        let go_to = self.go_to_box(cx);
         div()
-            .key_context(GRID_CONTEXT)
-            .track_focus(&self.focus)
+            .relative()
             .on_action(cx.listener(|v, _: &ShowDay, _, cx| v.show(ViewKind::Days(1), cx)))
             .on_action(cx.listener(|v, _: &ShowDays2, _, cx| v.show(ViewKind::Days(2), cx)))
             .on_action(cx.listener(|v, _: &ShowDays3, _, cx| v.show(ViewKind::Days(3), cx)))
@@ -524,6 +875,58 @@ impl Render for CalendarView {
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::reset_zoom))
             .on_action(cx.listener(Self::cycle_lane))
+            .on_action(cx.listener(Self::toggle_declined))
+            .on_action(cx.listener(Self::toggle_weekends))
+            .on_action(cx.listener(|v, _: &ToggleSidebar, w, cx| v.toggle_sidebar(w, cx)))
+            .on_action(cx.listener(|v, _: &FocusCalendarList, w, cx| v.focus_list(w, cx)))
+            .on_action(cx.listener(|v, _: &FocusGrid, w, cx| {
+                v.palette_open = None;
+                w.focus(&v.focus, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|v, _: &GoToDate, w, cx| v.open_go_to(w, cx)))
+            .on_action(cx.listener(|v, _: &CloseGoToDate, w, cx| v.close_go_to(true, w, cx)))
+            .on_action(cx.listener(|v, _: &MoveLeft, _, cx| v.move_horizontally(false, cx)))
+            .on_action(cx.listener(|v, _: &MoveRight, _, cx| v.move_horizontally(true, cx)))
+            .on_action(cx.listener(|v, _: &MoveUp, _, cx| v.move_vertically(false, cx)))
+            .on_action(cx.listener(|v, _: &MoveDown, _, cx| v.move_vertically(true, cx)))
+            .on_action(
+                cx.listener(|v, _: &SelectPreviousCalendar, _, cx| v.select_calendar(false, cx)),
+            )
+            .on_action(cx.listener(|v, _: &SelectNextCalendar, _, cx| v.select_calendar(true, cx)))
+            .on_action(cx.listener(|v, _: &ToggleCalendar, _, cx| {
+                if let Some(key) = v.selected_row_key() {
+                    v.toggle_calendar_shown(key, cx);
+                }
+            }))
+            .on_action(cx.listener(|v, _: &NextCalendarColor, _, cx| {
+                if let Some(row) = v
+                    .selected_row_key()
+                    .and_then(|k| v.snapshot.rows.iter().find(|r| r.key == k))
+                {
+                    let next = next_in_palette(row.color_override.as_deref()).to_owned();
+                    let key = row.key;
+                    v.set_calendar_color(key, Some(next), cx);
+                }
+            }))
+            .on_action(cx.listener(|v, _: &ResetCalendarColor, _, cx| {
+                if let Some(key) = v.selected_row_key() {
+                    v.set_calendar_color(key, None, cx);
+                }
+            }))
+            .on_action(cx.listener(|v, _: &MakeDefaultCalendar, _, cx| {
+                // Only a calendar that takes new events can be the default.
+                let writable = v
+                    .selected_row_key()
+                    .and_then(|k| v.snapshot.rows.iter().find(|r| r.key == k))
+                    .filter(|r| r.can_write)
+                    .map(|r| r.key);
+                if let Some(key) = writable {
+                    v.change_calendar(CalendarChange::Default(key), cx);
+                }
+            }))
+            .on_action(cx.listener(|v, _: &MoveCalendarUp, _, cx| v.move_calendar(true, cx)))
+            .on_action(cx.listener(|v, _: &MoveCalendarDown, _, cx| v.move_calendar(false, cx)))
             .size_full()
             .flex()
             .flex_col()
@@ -532,6 +935,18 @@ impl Render for CalendarView {
             .text_color(p.foreground)
             .text_size(px(style::TEXT_PX))
             .child(self.toolbar())
-            .child(body)
+            .child(
+                div().flex().flex_1().min_h_0().children(sidebar).child(
+                    div()
+                        .key_context(GRID_CONTEXT)
+                        .track_focus(&self.focus)
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(body),
+                ),
+            )
+            .children(go_to)
     }
 }

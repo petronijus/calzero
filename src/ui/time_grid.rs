@@ -10,7 +10,6 @@ use chronos::view::grid::{
     Bar, TimedBlock, bars, bars_per_column, day_columns, in_all_day_lane, lane_fit,
 };
 use chronos::view::occurrence::Occurrence;
-use chronos::view::period::ViewKind;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::civil::Date;
@@ -36,12 +35,11 @@ pub fn render(
     let p = palette();
     let size = window.viewport_size();
     let period_px = view.period_px(window);
-    let n = match view.period.kind() {
-        ViewKind::Days(n) => usize::from(n),
-        _ => 7,
-    };
+    // Columns per period: its shown days (the same number for each).
+    let n = view.period.days().len().max(1);
     let col_w = period_px / n as f32;
     let hour_px = view
+        .prefs
         .density
         .hour_px(f32::from(size.height) - style::TOOLBAR_PX - style::DAY_HEADER_PX);
 
@@ -83,7 +81,7 @@ pub fn render(
         .map(|(k, q)| lane_part(view, &q.days(), k * n))
         .collect();
     let lane_lines = parts[1].lines;
-    let collapsed = view.density.lane == Lane::Collapsed;
+    let collapsed = view.prefs.density.lane == Lane::Collapsed;
     let lane_h = lane_lines.max(1) as f32 * style::ROW_PX + 4.0;
 
     let c = Ctx {
@@ -249,7 +247,7 @@ struct LanePart {
 fn lane_part(view: &CalendarView, days: &[Date], first_column: usize) -> LanePart {
     let items = &view.snapshot.occurrences.items;
     let (mut lane_bars, rows) = bars(items, days, &view.zone, |o| in_all_day_lane(&o.time));
-    let (shown_rows, more, lines) = match view.density.lane {
+    let (shown_rows, more, lines) = match view.prefs.density.lane {
         Lane::Collapsed => {
             let counts = bars_per_column(&lane_bars, days.len());
             let any = counts.iter().any(|&n| n > 0);
@@ -412,6 +410,7 @@ fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence) -> Div {
                 .bg(style::block_fill(accent))
                 .line_height(px(style::LINE_PX))
                 .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
+                .when(o.declined, |e| e.opacity(0.45).line_through())
                 .when(two_lines, |e| {
                     e.child(div().font_weight(FontWeight::MEDIUM).child(style::title(o)))
                         .child(div().text_color(c.p.muted).child(time_range(c, o)))
@@ -443,6 +442,7 @@ fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence) -> Div {
         .border_color(accent)
         .line_height(px(style::ROW_PX - 2.0))
         .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
+        .when(o.declined, |e| e.opacity(0.45).line_through())
         // A bar that began off screen keeps its title in view.
         .child(
             div()

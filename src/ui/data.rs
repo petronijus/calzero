@@ -6,7 +6,7 @@
 //! background executor. Both are opened there too, since opening reads
 //! and migrates the database file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use async_channel::Sender;
@@ -16,9 +16,9 @@ use chronos::secrets::TokenStore;
 use chronos::store::{self, CalendarKey, Store};
 use chronos::sync::poller;
 use chronos::view::color::Rgb;
-use chronos::view::density::{self, Density};
-use chronos::view::occurrence::{Occurrences, occurrences, shown_calendars};
+use chronos::view::occurrence::{Occurrences, is_shown, occurrences, shown_calendars};
 use chronos::view::period::start_of_day;
+use chronos::view::prefs::Prefs;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
@@ -28,17 +28,74 @@ pub type Poller = poller::Poller<HttpTransport, OAuthCredentials>;
 /// How a calendar is drawn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CalendarStyle {
+    /// Its colour in chronos: the user's choice, else Google's.
+    pub color: Option<Rgb>,
+}
+
+/// One row of the sidebar's calendar list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CalendarRow {
+    pub key: CalendarKey,
     pub account: String,
     pub name: String,
     pub color: Option<Rgb>,
-    pub text_color: Option<Rgb>,
+    /// The colour the user chose, `None` when it is Google's.
+    pub color_override: Option<String>,
+    pub shown: bool,
+    pub is_default: bool,
+    /// The account may add events to it (it can be the default).
+    pub can_write: bool,
 }
 
 /// What the views show for a range of days.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub calendars: HashMap<CalendarKey, CalendarStyle>,
+    /// Every calendar, in the list's order (by account).
+    pub rows: Vec<CalendarRow>,
     pub occurrences: Occurrences,
+}
+
+impl Snapshot {
+    /// Shows `change` in the calendar list at once, before it is stored
+    /// (the reload after the save brings the events and the stored truth).
+    pub fn apply(&mut self, change: &CalendarChange) {
+        match change {
+            CalendarChange::Shown(cal, shown) => {
+                for row in self.rows.iter_mut().filter(|r| r.key == *cal) {
+                    row.shown = *shown;
+                }
+            }
+            CalendarChange::Color(cal, color) => {
+                for row in self.rows.iter_mut().filter(|r| r.key == *cal) {
+                    row.color_override = color.clone();
+                    if let Some(rgb) = color.as_deref().and_then(Rgb::parse) {
+                        row.color = Some(rgb);
+                    }
+                }
+            }
+            CalendarChange::Default(cal) => {
+                for row in &mut self.rows {
+                    row.is_default = row.key == *cal;
+                }
+            }
+            CalendarChange::Order(order) => {
+                self.rows
+                    .sort_by_key(|r| order.iter().position(|k| *k == r.key).unwrap_or(usize::MAX));
+            }
+        }
+    }
+}
+
+/// A change to a calendar the user made in the sidebar; local to chronos,
+/// never sent to Google.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CalendarChange {
+    Shown(CalendarKey, bool),
+    Color(CalendarKey, Option<String>),
+    Default(CalendarKey),
+    /// The whole list's new order.
+    Order(Vec<CalendarKey>),
 }
 
 /// The views' store connection.
@@ -47,14 +104,17 @@ pub struct Library {
     store: Arc<Mutex<Store>>,
     /// The preferences to store next. A save takes it under the store's
     /// lock, so saves land in order and the last change wins.
-    wanted: Arc<Mutex<Option<Density>>>,
+    wanted: Arc<Mutex<Option<Prefs>>>,
+    /// Calendar changes to store, oldest first. Each save drains it under
+    /// the store's lock, so quick changes land in the order they were made.
+    changes: Arc<Mutex<VecDeque<CalendarChange>>>,
 }
 
 /// What [`open`] found.
 pub struct Opened {
     pub library: Library,
     /// The stored view preferences.
-    pub density: Density,
+    pub prefs: Prefs,
     pub poller_store: Store,
     pub accounts: Vec<String>,
 }
@@ -66,15 +126,14 @@ pub fn open() -> Result<Opened, store::Error> {
     let views = Store::open(&path)?;
     let poller_store = Store::open(&path)?;
     let accounts = views.accounts()?;
-    let density = Density::load(
-        views.setting(density::KEY_HOURS)?.as_deref(),
-        views.setting(density::KEY_LANE)?.as_deref(),
-    );
+    // A setting that cannot be read is the default, like one never stored.
+    let prefs = Prefs::load(|key| views.setting(key).ok().flatten());
     Ok(Opened {
-        density,
+        prefs,
         library: Library {
             store: Arc::new(Mutex::new(views)),
             wanted: Arc::new(Mutex::new(None)),
+            changes: Arc::default(),
         },
         poller_store,
         accounts,
@@ -82,10 +141,33 @@ pub fn open() -> Result<Opened, store::Error> {
 }
 
 impl Library {
+    /// A library over an open store, for the UI tests.
+    #[cfg(test)]
+    pub fn from_store(store: Store) -> Self {
+        Self {
+            store: Arc::new(Mutex::new(store)),
+            wanted: Arc::new(Mutex::new(None)),
+            changes: Arc::default(),
+        }
+    }
+
+    /// Runs `f` on the store, for the UI tests' checks.
+    #[cfg(test)]
+    pub fn with_store<R>(&self, f: impl FnOnce(&Store) -> R) -> R {
+        let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        f(&store)
+    }
+
     /// Everything the views show from `first` to `end` (exclusive), in
-    /// `zone`, for the calendars Google's grid shows (`selected`).
-    /// Blocking: call on the background executor.
-    pub fn load(&self, first: Date, end: Date, zone: &TimeZone) -> Result<Snapshot, LoadError> {
+    /// `zone`: the shown calendars' occurrences, declined ones only when
+    /// `show_declined`. Blocking: call on the background executor.
+    pub fn load(
+        &self,
+        first: Date,
+        end: Date,
+        zone: &TimeZone,
+        show_declined: bool,
+    ) -> Result<Snapshot, LoadError> {
         let mut store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
         // One snapshot: a page the poller commits halfway through cannot
         // show an instance twice or not at all.
@@ -93,51 +175,95 @@ impl Library {
             let stored = store.calendars()?;
             let shown = shown_calendars(&stored);
             let mut calendars = HashMap::new();
-            for c in stored {
-                calendars.insert(
-                    c.key,
-                    CalendarStyle {
-                        account: c.account.clone(),
-                        name: c.entry.display_name().to_owned(),
-                        color: c.entry.background_color.as_deref().and_then(Rgb::parse),
-                        text_color: c.entry.foreground_color.as_deref().and_then(Rgb::parse),
-                    },
-                );
+            let mut rows = Vec::with_capacity(stored.len());
+            for c in &stored {
+                let color = c
+                    .prefs
+                    .color
+                    .as_deref()
+                    .or(c.entry.background_color.as_deref())
+                    .and_then(Rgb::parse);
+                calendars.insert(c.key, CalendarStyle { color });
+                rows.push(CalendarRow {
+                    key: c.key,
+                    account: c.account.clone(),
+                    name: c.entry.display_name().to_owned(),
+                    color,
+                    color_override: c.prefs.color.clone(),
+                    shown: is_shown(c),
+                    is_default: c.prefs.is_default,
+                    can_write: c.entry.access_role.can_write(),
+                });
             }
-            let occurrences = occurrences(
+            let mut occurrences = occurrences(
                 store,
                 &shown,
                 start_of_day(first, zone),
                 start_of_day(end, zone),
                 zone,
             )?;
+            if !show_declined {
+                occurrences.items.retain(|o| !o.declined);
+            }
             Ok(Snapshot {
                 calendars,
+                rows,
                 occurrences,
             })
         })?)
     }
-}
 
-impl Library {
-    /// Marks `density` to be stored by the next [`Library::save_wanted`].
+    /// Queues a change from the sidebar for [`Library::save_changes`].
     /// Cheap: never waits on the store.
-    pub fn want_density(&self, density: Density) {
-        if let Ok(mut wanted) = self.wanted.lock() {
-            *wanted = Some(density);
+    pub fn queue_change(&self, change: CalendarChange) {
+        if let Ok(mut changes) = self.changes.lock() {
+            changes.push_back(change);
         }
     }
 
-    /// Stores the preferences last marked, if any. Blocking: call on the
-    /// background executor.
+    /// Stores the queued changes in order. Blocking: call on the
+    /// background executor. Stops at the first that fails; the ones after
+    /// it are dropped, since they were made on top of it.
+    pub fn save_changes(&self) -> Result<(), LoadError> {
+        let mut store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
+        let queued: Vec<CalendarChange> = self
+            .changes
+            .lock()
+            .map_err(|_| LoadError::Poisoned)?
+            .drain(..)
+            .collect();
+        for change in queued {
+            match change {
+                CalendarChange::Shown(cal, shown) => store.set_calendar_shown(cal, Some(shown))?,
+                CalendarChange::Color(cal, color) => {
+                    store.set_calendar_color(cal, color.as_deref())?
+                }
+                CalendarChange::Default(cal) => store.set_default_calendar(cal)?,
+                CalendarChange::Order(order) => store.set_calendar_order(&order)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Marks `prefs` to be stored by the next [`Library::save_wanted`].
+    /// Cheap: never waits on the store.
+    pub fn want_prefs(&self, prefs: Prefs) {
+        if let Ok(mut wanted) = self.wanted.lock() {
+            *wanted = Some(prefs);
+        }
+    }
+
+    /// Stores the preferences last marked, if any, all at once. Blocking:
+    /// call on the background executor.
     pub fn save_wanted(&self) -> Result<(), LoadError> {
         let mut store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
         let wanted = self.wanted.lock().map_err(|_| LoadError::Poisoned)?.take();
-        let Some(density) = wanted else {
+        let Some(prefs) = wanted else {
             return Ok(());
         };
-        let (hours, lane) = density.to_settings();
-        store.set_settings(&[(density::KEY_HOURS, &hours), (density::KEY_LANE, lane)])?;
+        let settings = prefs.to_settings();
+        let pairs: Vec<(&str, &str)> = settings.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        store.set_settings(&pairs)?;
         Ok(())
     }
 }

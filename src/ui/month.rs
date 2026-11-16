@@ -25,8 +25,9 @@ pub fn render(
     cx: &mut Context<CalendarView>,
 ) -> impl IntoElement {
     let p = palette();
-    let width = f32::from(window.viewport_size().width);
-    let col_w = width / 7.0;
+    let width = view.content_width(window);
+    let columns = view.period.weeks().first().map_or(7, Vec::len).max(1);
+    let col_w = width / columns as f32;
     let month_h = view.period_px(window);
     let header_days = view.period.weeks().first().cloned().unwrap_or_default();
 
@@ -158,6 +159,7 @@ fn week_row(
             .line_height(px(style::ROW_PX - 2.0))
             .text_size(px(11.0))
             .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
+            .when(o.declined, |e| e.opacity(0.45).line_through())
             .child(style::title(o))
     });
 
@@ -198,6 +200,7 @@ fn timed_line(view: &CalendarView, p: &Palette, o: &Occurrence) -> Div {
         .overflow_hidden()
         .text_size(px(11.0))
         .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
+        .when(o.declined, |e| e.opacity(0.45).line_through())
         .child(div().flex_none().size(px(6.0)).rounded_full().bg(accent))
         .child(div().flex_none().text_color(p.muted).child(time))
         .child(div().child(style::title(o)))

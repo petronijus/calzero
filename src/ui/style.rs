@@ -7,6 +7,7 @@ use gpui_kit::*;
 use jiff::civil::{Date, Weekday};
 
 pub const GUTTER_PX: f32 = 56.0;
+pub const SIDEBAR_PX: f32 = 240.0;
 pub const TOOLBAR_PX: f32 = 40.0;
 pub const DAY_HEADER_PX: f32 = 36.0;
 /// One row of the all-day lane, and one line in a month cell.
@@ -28,6 +29,9 @@ pub struct Palette {
     pub today: Hsla,
     pub now: Hsla,
     pub warning: Hsla,
+    /// The selected row, the days of the period in the mini month.
+    pub selection: Hsla,
+    pub hover: Hsla,
     /// Events of a calendar with no colour.
     pub fallback_event: Hsla,
 }
@@ -43,6 +47,8 @@ pub fn palette() -> Palette {
         today: hsla(0.0, 0.85, 0.62, 1.0),
         now: hsla(0.0, 0.85, 0.6, 1.0),
         warning: hsla(0.11, 0.9, 0.6, 1.0),
+        selection: hsla(0.6, 0.4, 0.5, 0.25),
+        hover: hsla(0.0, 0.0, 1.0, 0.06),
         fallback_event: hsla(0.6, 0.5, 0.55, 1.0),
     }
 }

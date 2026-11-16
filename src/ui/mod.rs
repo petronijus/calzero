@@ -5,8 +5,12 @@
 mod calendar;
 mod data;
 mod month;
+mod sidebar;
 mod style;
 mod time_grid;
+
+#[cfg(test)]
+mod tests;
 
 use gpui_kit::*;
 
@@ -15,6 +19,10 @@ use calendar::CalendarView;
 /// The key context of the calendar grid. Single-key commands bind here
 /// only, so they never fire while a text field has focus.
 pub const GRID_CONTEXT: &str = "CalendarGrid";
+/// The key context of the sidebar's calendar list.
+pub const LIST_CONTEXT: &str = "CalendarList";
+/// The key context of the "go to date" field.
+pub const GO_TO_CONTEXT: &str = "GoToDate";
 
 actions!(
     chronos,
@@ -38,6 +46,25 @@ actions!(
         ZoomHoursOut,
         ResetHourZoom,
         CycleAllDayLane,
+        ToggleSidebar,
+        FocusCalendarList,
+        FocusGrid,
+        GoToDate,
+        CloseGoToDate,
+        ToggleDeclined,
+        ToggleWeekends,
+        MoveLeft,
+        MoveRight,
+        MoveUp,
+        MoveDown,
+        SelectPreviousCalendar,
+        SelectNextCalendar,
+        ToggleCalendar,
+        NextCalendarColor,
+        ResetCalendarColor,
+        MakeDefaultCalendar,
+        MoveCalendarUp,
+        MoveCalendarDown,
         Quit,
     ]
 );
@@ -46,6 +73,8 @@ actions!(
 /// adding one.
 fn key_bindings() -> Vec<KeyBinding> {
     let grid = Some(GRID_CONTEXT);
+    let list = Some(LIST_CONTEXT);
+    let grid_or_list = Some("CalendarGrid || CalendarList");
     vec![
         KeyBinding::new("1", ShowDay, grid),
         KeyBinding::new("d", ShowDay, grid),
@@ -76,6 +105,33 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-0", ResetHourZoom, grid),
         KeyBinding::new("ctrl-)", ResetHourZoom, grid),
         KeyBinding::new("ctrl-shift-a", CycleAllDayLane, grid),
+        KeyBinding::new("ctrl-shift-d", ToggleDeclined, grid_or_list),
+        KeyBinding::new("ctrl-shift-e", ToggleWeekends, grid_or_list),
+        // `` ` `` is the old app's key; on Czech QWERTY that key types `;`,
+        // and Ctrl+B works on any layout.
+        KeyBinding::new("`", ToggleSidebar, grid_or_list),
+        KeyBinding::new(";", ToggleSidebar, grid_or_list),
+        KeyBinding::new("ctrl-b", ToggleSidebar, grid_or_list),
+        KeyBinding::new(".", GoToDate, grid_or_list),
+        KeyBinding::new("escape", CloseGoToDate, Some(GO_TO_CONTEXT)),
+        KeyBinding::new("left", MoveLeft, grid),
+        KeyBinding::new("right", MoveRight, grid),
+        KeyBinding::new("up", MoveUp, grid),
+        KeyBinding::new("down", MoveDown, grid),
+        KeyBinding::new("tab", FocusCalendarList, grid),
+        // The calendar list (sidebar), when it has focus.
+        KeyBinding::new("tab", FocusGrid, list),
+        KeyBinding::new("escape", FocusGrid, list),
+        KeyBinding::new("up", SelectPreviousCalendar, list),
+        KeyBinding::new("k", SelectPreviousCalendar, list),
+        KeyBinding::new("down", SelectNextCalendar, list),
+        KeyBinding::new("j", SelectNextCalendar, list),
+        KeyBinding::new("space", ToggleCalendar, list),
+        KeyBinding::new("c", NextCalendarColor, list),
+        KeyBinding::new("shift-c", ResetCalendarColor, list),
+        KeyBinding::new("enter", MakeDefaultCalendar, list),
+        KeyBinding::new("alt-up", MoveCalendarUp, list),
+        KeyBinding::new("alt-down", MoveCalendarDown, list),
         KeyBinding::new("ctrl-q", Quit, None),
     ]
 }
@@ -86,6 +142,9 @@ pub fn run() {
     let zone = jiff::tz::TimeZone::system();
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        // The components (the "go to date" field) follow the views' dark
+        // look until the theme setting exists (phase 4).
+        gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
         cx.bind_keys(key_bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());
         let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);

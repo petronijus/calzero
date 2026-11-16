@@ -19,3 +19,10 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10"
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "platform-verifier", "gzip", "json"] }
+
+[dev-dependencies]
+# Headless UI tests of the calendar window (src/ui/tests.rs): GPUI's own
+# test platform, at the version gpui-kit pins. gpui-kit's `test-support`
+# feature does not resolve in 0.9.1 (its gpui-fast branch pins other
+# wgpu and unicode-properties versions).
+gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
