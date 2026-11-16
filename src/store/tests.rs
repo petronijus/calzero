@@ -974,3 +974,61 @@ fn an_existing_loose_data_directory_is_made_private() {
     assert_eq!(mode(&path), 0o600);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_written_event_shows_at_once_and_follows_google_after() {
+    let (mut s, cal) = store();
+    sync(
+        &mut s,
+        cal,
+        vec![timed(
+            "a",
+            "2026-11-16T09:00:00+01:00",
+            "2026-11-16T10:00:00+01:00",
+        )],
+        "t1",
+    );
+    s.put_written(
+        cal,
+        timed(
+            "new",
+            "2026-11-17T09:00:00+01:00",
+            "2026-11-17T09:30:00+01:00",
+        ),
+    )
+    .unwrap();
+    assert_eq!(ids(&week(&s)), ["a", "new"]);
+    assert_eq!(
+        s.sync_token(cal).unwrap().as_deref(),
+        Some("t1"),
+        "the token stays"
+    );
+
+    // Google's later version wins as usual.
+    let mut renamed = timed(
+        "new",
+        "2026-11-17T09:00:00+01:00",
+        "2026-11-17T09:30:00+01:00",
+    );
+    renamed["summary"] = json!("renamed");
+    sync(&mut s, cal, vec![renamed], "t2");
+    assert_eq!(week(&s)[1].summary.as_deref(), Some("renamed"));
+
+    // A full pass that no longer finds it sweeps it.
+    let pass = s.begin_full_sync(cal).unwrap();
+    s.apply(
+        &pass,
+        vec![timed(
+            "a",
+            "2026-11-16T09:00:00+01:00",
+            "2026-11-16T10:00:00+01:00",
+        )],
+    )
+    .unwrap();
+    s.finish_sync(pass, "t3").unwrap();
+    assert_eq!(ids(&week(&s)), ["a"]);
+    assert!(matches!(
+        s.put_written(CalendarKey(999), json!({})),
+        Err(Error::UnknownCalendar(_))
+    ));
+}

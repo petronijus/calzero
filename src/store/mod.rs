@@ -672,6 +672,40 @@ impl Store {
         Ok(report)
     }
 
+    /// Stores an event as Google answered a write the user made (insert,
+    /// patch, move), so it shows before the next poll. Outside any pass:
+    /// it takes the calendar's current generation, and the next pass that
+    /// mentions the event replaces it with Google's version, as for any
+    /// other event; a full pass that no longer finds it sweeps it.
+    pub fn put_written(&mut self, cal: CalendarKey, raw: Value) -> Result<(), Error> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (id, generation, zone): (i64, i64, Option<String>) = tx
+            .query_row(
+                "SELECT pass_id, sync_generation, time_zone FROM calendars WHERE cal = ?1",
+                [cal.0],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .ok_or(Error::UnknownCalendar(cal))?;
+        let pass = SyncPass {
+            cal,
+            id,
+            generation,
+            token: None,
+        };
+        apply_one(
+            &tx,
+            &pass,
+            zone.as_deref(),
+            raw,
+            &mut ApplyReport::default(),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Ends a pass with the last page's `nextSyncToken`. After a full pass
     /// it deletes the events the pass did not receive; returns how many.
     pub fn finish_sync(&mut self, pass: SyncPass, next_sync_token: &str) -> Result<usize, Error> {
