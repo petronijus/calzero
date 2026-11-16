@@ -338,8 +338,36 @@ The two things that can sink the project are checked before anything else.
   step as expected, nothing left behind (a failing step cleans up).
 - [x] Focus and mode rule for single-key commands (see Decisions,
   2026-11-16).
-- [ ] Create by click (30 min default), drag (range, across days), all-day
-  lane click and `C`, on the default calendar.
+- [x] Create by click (30 min default), drag (range, across days), all-day
+  lane click and `C`, on the default calendar. `src/view/create.rs`,
+  `src/ui/create.rs` (2026-11-16): slots snap to 15 minutes on the view's
+  wall clock (a skipped hour starts after the gap); `C` takes the next
+  quarter hour at least five minutes ahead today, or 09:00 on the
+  period's first day; a press on an event is the event's, never a new
+  one. A panel names the draft (`Enter` creates, `Esc` drops it, nothing
+  sent); the default calendar is the one marked default, else the first
+  account's primary, else the first writable. The insert goes through
+  the poller (`Command::Insert`, the account's credentials, between two
+  sync steps) with a client id and `sendUpdates=none`, and Google's
+  answer goes straight into the store; until then the event is drawn
+  faded with "saving…" (and stays until the load that shows it, so it
+  never blinks out); a refusal removes it and says why in the toolbar.
+  An insert whose answer was lost (network, 5xx) is sent once more under
+  the same id, every insert makes its calendar poll at once, and an
+  outcome nobody confirmed is said as "may have been created". From
+  the title field the draft moves (`Alt+↑/↓`, a slot; `Alt+PgUp/PgDn`, a
+  day), stretches (`Ctrl+↑/↓`, `Ctrl+PgUp/PgDn`) and turns all-day
+  (`Alt+A`), so all of it works without the mouse. A drag ends wherever
+  the mouse is let go (window-wide listeners), the second click of a
+  double-click never presses a panel's button, and the "+N" chip and
+  events never start a new one. The panel names the zone when it is not
+  the system's (travel). Choosing another calendar comes with the event
+  panel. Live run through the app, 2026-11-16, calendar "chronos test"
+  as the default: `C` with a longer draft, an all-day draft moved and
+  stretched by keys, then a click, a drag across two days and an all-day
+  drag by mouse; Google got the right `dateTime` + `timeZone`, exclusive
+  all-day ends and no attendees. Pressing on an existing event does
+  nothing yet; that press belongs to selection and drag to move.
 - [ ] Drag to move and resize with 15-minute snapping (`Alt` hour,
   `Ctrl+Alt` 5 minutes); duplicate (`Alt`-drag, `Mod+D`); cut/copy/paste at
   the cursor time; delete with a local undo window; undo (`Mod+Z`).
