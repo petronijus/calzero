@@ -51,7 +51,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde_json::Value;
 
 use crate::calendar::{AccessRole, CalendarEntry};
-use crate::event::{Change, EventTime, OriginalStart, ParseError, Status, day_bounds};
+use crate::event::{Change, EventTime, OriginalStart, ParseError, Response, Status, day_bounds};
 
 pub use schema::LATEST as SCHEMA_VERSION;
 
@@ -90,6 +90,22 @@ pub struct StoredCalendar {
     pub key: CalendarKey,
     pub account: String,
     pub entry: CalendarEntry,
+    pub prefs: CalendarPrefs,
+}
+
+/// The app's own view of a calendar; never sent to Google.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CalendarPrefs {
+    /// Shown or hidden in chronos; `None` follows Google's grid
+    /// (`selected`, not `hidden`).
+    pub shown: Option<bool>,
+    /// A colour override (`#rrggbb`).
+    pub color: Option<String>,
+    /// The place in the calendar list; `None` keeps Google's order after
+    /// the placed ones.
+    pub position: Option<i64>,
+    /// New events go to this calendar.
+    pub is_default: bool,
 }
 
 /// A displayable event: not cancelled, parsed. `raw` JSON is fetched
@@ -109,6 +125,8 @@ pub struct StoredEvent {
     pub recurrence: Vec<String>,
     pub recurring_event_id: Option<String>,
     pub original_start: Option<OriginalStart>,
+    /// The account's own answer, when it is invited.
+    pub self_response: Option<Response>,
 }
 
 /// A cancelled instance of a recurring series.
@@ -196,6 +214,8 @@ pub enum Error {
     StalePass(CalendarKey),
     /// Another pass over the calendar is running; try again later.
     SyncBusy(CalendarKey),
+    /// New events cannot go to a calendar the account may only read.
+    ReadOnlyCalendar(CalendarKey),
 }
 
 impl fmt::Display for Error {
@@ -213,6 +233,7 @@ impl fmt::Display for Error {
             Error::UnknownCalendar(c) => write!(f, "no {c} in the store"),
             Error::StalePass(c) => write!(f, "sync pass over {c} was overtaken by a newer one"),
             Error::SyncBusy(c) => write!(f, "another sync pass over {c} is running"),
+            Error::ReadOnlyCalendar(c) => write!(f, "{c} is read-only: it cannot be the default"),
         }
     }
 }
@@ -445,9 +466,12 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT c.cal, c.account, c.id, c.summary, c.summary_override, c.time_zone,
                     c.access_role, c.background_color, c.foreground_color, c.is_primary,
-                    c.hidden, c.selected, c.etag, c.raw
+                    c.hidden, c.selected, c.etag, c.raw,
+                    p.shown, p.color, p.position, COALESCE(p.is_default, 0)
              FROM calendars c JOIN accounts a ON a.email = c.account
-             ORDER BY a.added_utc, a.email, c.list_order, c.cal",
+             LEFT JOIN calendar_prefs p ON p.cal = c.cal
+             ORDER BY a.added_utc, a.email, p.position IS NULL, p.position, c.list_order,
+                      c.cal",
         )?;
         let rows = stmt.query_map([], |r| {
             let role: String = r.get(6)?;
@@ -469,9 +493,95 @@ impl Store {
                     etag: r.get(12)?,
                     raw: json(r, 13)?,
                 },
+                prefs: CalendarPrefs {
+                    shown: r.get(14)?,
+                    color: r.get(15)?,
+                    position: r.get(16)?,
+                    is_default: r.get(17)?,
+                },
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Shows or hides a calendar in chronos (`None`: as Google's grid).
+    pub fn set_calendar_shown(
+        &mut self,
+        cal: CalendarKey,
+        shown: Option<bool>,
+    ) -> Result<(), Error> {
+        self.upsert_prefs(cal, "shown", shown.map(i64::from).into())
+    }
+
+    /// Overrides a calendar's colour (`None`: Google's).
+    pub fn set_calendar_color(
+        &mut self,
+        cal: CalendarKey,
+        color: Option<&str>,
+    ) -> Result<(), Error> {
+        self.upsert_prefs(cal, "color", color.map(str::to_owned).into())
+    }
+
+    /// Makes `cal` the calendar new events go to, the only one. A
+    /// calendar the account may only read is refused.
+    pub fn set_default_calendar(&mut self, cal: CalendarKey) -> Result<(), Error> {
+        let tx = self.conn.transaction()?;
+        known_calendar(&tx, cal)?;
+        let role: String = tx.query_row(
+            "SELECT access_role FROM calendars WHERE cal = ?1",
+            [cal.0],
+            |r| r.get(0),
+        )?;
+        if !AccessRole::parse(&role).is_some_and(AccessRole::can_write) {
+            return Err(Error::ReadOnlyCalendar(cal));
+        }
+        tx.execute(
+            "UPDATE calendar_prefs SET is_default = 0 WHERE is_default = 1",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO calendar_prefs (cal, is_default) VALUES (?1, 1)
+             ON CONFLICT (cal) DO UPDATE SET is_default = 1",
+            [cal.0],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Puts the calendars in `order` at the top of the list, in that order;
+    /// calendars left out lose their place and follow in Google's order.
+    pub fn set_calendar_order(&mut self, order: &[CalendarKey]) -> Result<(), Error> {
+        let tx = self.conn.transaction()?;
+        tx.execute("UPDATE calendar_prefs SET position = NULL", [])?;
+        for (i, cal) in order.iter().enumerate() {
+            known_calendar(&tx, *cal)?;
+            tx.execute(
+                "INSERT INTO calendar_prefs (cal, position) VALUES (?1, ?2)
+                 ON CONFLICT (cal) DO UPDATE SET position = excluded.position",
+                params![cal.0, i as i64],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn upsert_prefs(
+        &mut self,
+        cal: CalendarKey,
+        column: &'static str,
+        value: rusqlite::types::Value,
+    ) -> Result<(), Error> {
+        let tx = self.conn.transaction()?;
+        known_calendar(&tx, cal)?;
+        tx.execute(
+            &format!(
+                "INSERT INTO calendar_prefs (cal, {column}) VALUES (?1, ?2)
+                 ON CONFLICT (cal) DO UPDATE SET {column} = excluded.{column}"
+            ),
+            params![cal.0, value],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     // ── sync ────────────────────────────────────────────────────────────
@@ -839,6 +949,7 @@ struct EventRow<'a> {
     original_start_utc: Option<i64>,
     original_start_date: Option<String>,
     parse_error: Option<String>,
+    self_response: Option<&'a str>,
     raw: &'a str,
 }
 
@@ -848,9 +959,9 @@ impl EventRow<'_> {
             "INSERT OR REPLACE INTO events (cal, id, status, etag, updated, ical_uid, summary,
                  kind, start_utc, end_utc, start_zone, end_zone, start_date, end_date,
                  recurrence, recurring_event_id, original_start_utc, original_start_date,
-                 parse_error, raw, sync_generation)
+                 parse_error, raw, sync_generation, self_response)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                 ?17, ?18, ?19, ?20, ?21)",
+                 ?17, ?18, ?19, ?20, ?21, ?22)",
         )?;
         stmt.execute(params![
             pass.cal.0,
@@ -874,6 +985,7 @@ impl EventRow<'_> {
             self.parse_error,
             self.raw,
             pass.generation,
+            self.self_response,
         ])?;
         Ok(())
     }
@@ -906,6 +1018,7 @@ fn apply_one(
                 ical_uid: e.ical_uid.as_deref(),
                 summary: e.summary.as_deref(),
                 recurring_event_id: e.recurring_event_id.as_deref(),
+                self_response: e.self_response.map(Response::as_str),
                 raw: &raw_text,
                 ..EventRow::default()
             };
@@ -1013,7 +1126,7 @@ fn apply_one(
 const EVENT_COLUMNS: &str = "e.cal, e.id, e.status, e.etag, e.ical_uid, e.summary, e.kind, \
      e.start_utc, e.end_utc, e.start_zone, e.end_zone, e.start_date, e.end_date, \
      e.recurrence, e.recurring_event_id, e.original_start_utc, e.original_start_date, \
-     c.time_zone";
+     c.time_zone, e.self_response";
 
 fn read_event(r: &Row<'_>) -> rusqlite::Result<StoredEvent> {
     let status: String = r.get(2)?;
@@ -1052,7 +1165,23 @@ fn read_event(r: &Row<'_>) -> rusqlite::Result<StoredEvent> {
         recurring_event_id: r.get(14)?,
         original_start: original_start(r, 15, 16)?,
         calendar_zone: r.get(17)?,
+        // An answer this version does not know reads as none.
+        self_response: r
+            .get::<_, Option<String>>(18)?
+            .as_deref()
+            .and_then(Response::parse),
     })
+}
+
+/// Fails with `UnknownCalendar` unless `cal` is in the store.
+fn known_calendar(conn: &Connection, cal: CalendarKey) -> Result<(), Error> {
+    conn.query_row(
+        "SELECT 1 FROM calendars WHERE cal = ?1",
+        [cal.0],
+        |_| Ok(()),
+    )
+    .optional()?
+    .ok_or(Error::UnknownCalendar(cal))
 }
 
 fn corrupt(col: usize, msg: String) -> rusqlite::Error {

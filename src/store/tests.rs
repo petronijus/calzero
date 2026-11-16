@@ -147,6 +147,173 @@ fn a_version_1_database_gains_settings_and_keeps_its_data() {
 }
 
 #[test]
+fn calendar_prefs_are_kept_per_calendar() {
+    let mut s = Store::open_in_memory().unwrap();
+    s.add_account(ACCOUNT).unwrap();
+    let keys = s
+        .replace_calendar_list(ACCOUNT, &[entry(ACCOUNT), entry("team"), entry("holidays")])
+        .unwrap();
+    let prefs = |s: &Store| -> Vec<(CalendarKey, CalendarPrefs)> {
+        s.calendars()
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.key, c.prefs))
+            .collect()
+    };
+    assert!(
+        prefs(&s)
+            .iter()
+            .all(|(_, p)| *p == CalendarPrefs::default())
+    );
+
+    s.set_calendar_shown(keys[2], Some(false)).unwrap();
+    s.set_calendar_color(keys[2], Some("#ff0000")).unwrap();
+    s.set_default_calendar(keys[1]).unwrap();
+    s.set_default_calendar(keys[0]).unwrap();
+    let p = prefs(&s);
+    assert_eq!(p[2].1.shown, Some(false));
+    assert_eq!(p[2].1.color.as_deref(), Some("#ff0000"));
+    let defaults: Vec<CalendarKey> = p
+        .iter()
+        .filter(|(_, p)| p.is_default)
+        .map(|(k, _)| *k)
+        .collect();
+    assert_eq!(defaults, [keys[0]], "only one default");
+
+    let reader = CalendarEntry::from_google(json!({
+        "id": "shared", "summary": "shared", "accessRole": "reader",
+    }))
+    .unwrap();
+    let all = s
+        .replace_calendar_list(
+            ACCOUNT,
+            &[entry(ACCOUNT), entry("team"), entry("holidays"), reader],
+        )
+        .unwrap();
+    assert!(matches!(
+        s.set_default_calendar(all[3]),
+        Err(Error::ReadOnlyCalendar(_))
+    ));
+
+    s.set_calendar_color(keys[2], None).unwrap();
+    s.set_calendar_shown(keys[2], None).unwrap();
+    assert_eq!(prefs(&s)[2].1.color, None);
+    assert_eq!(prefs(&s)[2].1.shown, None);
+
+    // Placed calendars first, in their order; the rest in Google's.
+    s.set_calendar_order(&[keys[2], keys[0]]).unwrap();
+    let order: Vec<CalendarKey> = prefs(&s).iter().map(|(k, _)| *k).collect();
+    assert_eq!(order, [keys[2], keys[0], keys[1], all[3]]);
+
+    // A forgotten calendar takes its prefs with it; an unknown key fails.
+    s.replace_calendar_list(ACCOUNT, &[entry(ACCOUNT), entry("team")])
+        .unwrap();
+    assert!(matches!(
+        s.set_calendar_shown(keys[2], Some(true)),
+        Err(Error::UnknownCalendar(_))
+    ));
+    let rows: i64 = s
+        .conn
+        .query_row(
+            "SELECT count(*) FROM calendar_prefs WHERE cal = ?1",
+            [keys[2].0],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[test]
+fn the_accounts_answer_is_stored_and_read_back() {
+    let (mut s, cal) = store();
+    let mut declined = timed(
+        "d",
+        "2026-11-17T09:00:00+01:00",
+        "2026-11-17T10:00:00+01:00",
+    );
+    declined["attendees"] = json!([{"email": ACCOUNT, "self": true, "responseStatus": "declined"}]);
+    sync(
+        &mut s,
+        cal,
+        vec![
+            declined,
+            timed(
+                "n",
+                "2026-11-17T11:00:00+01:00",
+                "2026-11-17T12:00:00+01:00",
+            ),
+        ],
+        "t",
+    );
+    let w = week(&s);
+    assert_eq!(w[0].self_response, Some(crate::event::Response::Declined));
+    assert_eq!(w[1].self_response, None);
+}
+
+#[test]
+fn version_3_derives_answers_from_stored_events() {
+    let dir = std::env::temp_dir().join(format!("chronos-v2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("chronos.sqlite3");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(schema::MIGRATIONS[0]).unwrap();
+        conn.execute_batch(schema::MIGRATIONS[1]).unwrap();
+        conn.pragma_update(None, "user_version", 2).unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO accounts (email, added_utc) VALUES ('{ACCOUNT}', 0);
+             INSERT INTO calendars (account, id, summary, access_role, is_primary, hidden,
+                 selected, raw, list_order)
+             VALUES ('{ACCOUNT}', 'c', 'c', 'owner', 1, 0, 1, '{{}}', 0);"
+        ))
+        .unwrap();
+        let insert = |id: &str, raw: &str| {
+            conn.execute(
+                "INSERT INTO events (cal, id, status, kind, start_utc, end_utc, raw, sync_generation)
+                 VALUES (1, ?1, 'confirmed', 'timed', 0, 60, ?2, 0)",
+                [id, raw],
+            )
+            .unwrap();
+        };
+        insert(
+            "yes",
+            r#"{"attendees":[{"self":true,"responseStatus":"accepted"}]}"#,
+        );
+        insert("odd", r#"{"attendees":"nope"}"#);
+        insert(
+            "mixed",
+            r#"{"attendees":["x",5,null,{"self":true,"responseStatus":"declined"}]}"#,
+        );
+        insert(
+            "other",
+            r#"{"attendees":[{"email":"x","responseStatus":"declined"}]}"#,
+        );
+        insert("none", r#"{}"#);
+    }
+    let s = Store::open(&path).unwrap();
+    let answers: Vec<(String, Option<String>)> = s
+        .conn
+        .prepare("SELECT id, self_response FROM events ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        answers,
+        [
+            ("mixed".into(), Some("declined".into())),
+            ("none".into(), None),
+            ("odd".into(), None),
+            ("other".into(), None),
+            ("yes".into(), Some("accepted".into())),
+        ]
+    );
+    drop(s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_read_snapshot_does_not_see_commits_made_during_it() {
     let dir = std::env::temp_dir().join(format!("chronos-snapshot-{}", std::process::id()));
     let path = dir.join("chronos.sqlite3");

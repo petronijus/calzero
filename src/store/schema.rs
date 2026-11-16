@@ -117,7 +117,43 @@ CREATE TABLE settings (
 ) STRICT, WITHOUT ROWID;
 "#;
 
-pub(super) const MIGRATIONS: &[&str] = &[V1, V2];
+/// Version 3: the account's own answer to each event (`self_response`,
+/// derived from the stored `raw` of the events already there), and the
+/// app's own view of each calendar (`calendar_prefs`): shown or hidden
+/// (NULL = as Google's grid), a colour override, a position in the list,
+/// and the one calendar new events go to. These never reach Google.
+const V3: &str = r#"
+ALTER TABLE events ADD COLUMN self_response TEXT
+    CHECK (self_response IN ('needsAction', 'declined', 'tentative', 'accepted'));
+
+-- Fields are read through the whole (valid) document by path, never from
+-- an element on its own: an element that is a bare string would make
+-- json_extract on it fail with "malformed JSON" and stop the migration.
+UPDATE events SET self_response = (
+    SELECT json_extract(events.raw, a.fullkey || '.responseStatus')
+    FROM json_each(events.raw, '$.attendees') AS a
+    WHERE json_type(events.raw, '$.attendees') = 'array'
+      AND a.type = 'object'
+      AND json_extract(events.raw, a.fullkey || '.self') = 1
+      AND json_extract(events.raw, a.fullkey || '.responseStatus')
+          IN ('needsAction', 'declined', 'tentative', 'accepted')
+    LIMIT 1
+)
+WHERE kind IN ('timed', 'all_day') AND json_valid(raw);
+
+CREATE TABLE calendar_prefs (
+    cal        INTEGER PRIMARY KEY REFERENCES calendars(cal) ON DELETE CASCADE,
+    shown      INTEGER CHECK (shown IN (0, 1)),
+    color      TEXT,
+    position   INTEGER,
+    is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1))
+) STRICT;
+
+CREATE UNIQUE INDEX calendar_prefs_one_default ON calendar_prefs (is_default)
+    WHERE is_default = 1;
+"#;
+
+pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3];
 
 /// The version a database has after every migration ran.
 pub const LATEST: u32 = MIGRATIONS.len() as u32;

@@ -65,6 +65,37 @@ impl Status {
     }
 }
 
+/// How the account answered an invitation (`attendees[].responseStatus`
+/// of the attendee with `self: true`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Response {
+    NeedsAction,
+    Declined,
+    Tentative,
+    Accepted,
+}
+
+impl Response {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Response::NeedsAction => "needsAction",
+            Response::Declined => "declined",
+            Response::Tentative => "tentative",
+            Response::Accepted => "accepted",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "needsAction" => Response::NeedsAction,
+            "declined" => Response::Declined,
+            "tentative" => Response::Tentative,
+            "accepted" => Response::Accepted,
+            _ => return None,
+        })
+    }
+}
+
 /// An event that is not cancelled: a single event, a recurring series'
 /// master (`recurrence` is not empty) or an exception to a series
 /// (`recurring_event_id` is set).
@@ -83,6 +114,9 @@ pub struct Event {
     /// The master's id, for an exception.
     pub recurring_event_id: Option<String>,
     pub original_start: Option<OriginalStart>,
+    /// The account's own answer, when it is among the attendees. An
+    /// answer this version does not know reads as none.
+    pub self_response: Option<Response>,
     /// The whole JSON object from the API.
     pub raw: Value,
 }
@@ -174,6 +208,7 @@ impl Change {
             recurrence: wire.recurrence.unwrap_or_default(),
             recurring_event_id: wire.recurring_event_id,
             original_start,
+            self_response: self_response(&raw),
             raw,
         })))
     }
@@ -336,6 +371,19 @@ impl WireTime {
     }
 }
 
+/// The account's own answer: `responseStatus` of the attendee with
+/// `self: true`. Read leniently, since it only decides how an event looks:
+/// an odd `attendees` value never rejects the event.
+fn self_response(raw: &Value) -> Option<Response> {
+    raw.get("attendees")?
+        .as_array()?
+        .iter()
+        .find(|a| a.get("self").and_then(Value::as_bool) == Some(true))?
+        .get("responseStatus")?
+        .as_str()
+        .and_then(Response::parse)
+}
+
 /// An RFC 3339 `dateTime`. Google always sends an offset; one without it is
 /// wall-clock time in `zone` (the event's, else the calendar's).
 fn instant(s: &str, zone: Option<&str>) -> Result<Timestamp, Reason> {
@@ -409,6 +457,28 @@ mod tests {
             Change::Upsert(e) => *e,
             other => panic!("expected an upsert, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_accounts_own_answer_is_read_leniently() {
+        let base = || {
+            json!({"id": "m", "summary": "Meeting",
+                "start": {"dateTime": "2026-11-16T09:00:00+01:00"},
+                "end": {"dateTime": "2026-11-16T10:00:00+01:00"}})
+        };
+        assert_eq!(upsert(base()).self_response, None);
+        let mut v = base();
+        v["attendees"] = json!([
+            {"email": "a@x", "responseStatus": "accepted"},
+            {"email": "me@x", "self": true, "responseStatus": "declined"},
+        ]);
+        assert_eq!(upsert(v).self_response, Some(Response::Declined));
+        let mut v = base();
+        v["attendees"] = json!([{"self": true, "responseStatus": "maybeLater"}]);
+        assert_eq!(upsert(v).self_response, None, "an unknown answer");
+        let mut v = base();
+        v["attendees"] = json!("not a list");
+        assert_eq!(upsert(v).self_response, None, "the event still parses");
     }
 
     #[test]
