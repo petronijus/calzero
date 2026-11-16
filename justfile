@@ -71,3 +71,7 @@ sync-spike *emails:
 # Run the poller against the signed-in accounts for a while (phase 1 spike)
 poll-spike seconds="120":
     tools/dev/with-oauth.sh cargo run --locked --example poll_spike -- {{seconds}}
+
+# Write to two test calendars end to end: insert, patch, move, etag conflicts, delete (phase 2 spike)
+write-spike email calendar second:
+    tools/dev/with-oauth.sh cargo run --locked --example write_spike -- {{email}} {{calendar}} {{second}}

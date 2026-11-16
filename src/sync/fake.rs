@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::auth::{self, AccessToken};
-use crate::google::{Response, RetryPolicy, test_token};
+use crate::google::{Outgoing, Response, RetryPolicy, test_token};
 
 pub(super) const ACCOUNT: &str = "petronijus@example.org";
 pub(super) const HOLIDAYS: &str = "cs.czech#holiday@group.v.calendar.google.com";
@@ -74,6 +74,15 @@ impl Transport for Arc<FakeGoogle> {
         };
         self.log.lock().unwrap().push(request.clone());
         (self.handler.lock().unwrap())(&request)
+    }
+
+    /// Sync only reads: a write here is a bug in sync.
+    async fn send(&self, request: Outgoing, _: String) -> Result<Response, ureq::Error> {
+        panic!(
+            "sync sent a write: {} {}",
+            request.method.as_str(),
+            request.url
+        );
     }
 }
 

@@ -1,5 +1,5 @@
-//! Google Calendar API v3, the read side sync needs: `calendarList.list`
-//! and `events.list`. Nothing here writes to Google.
+//! Google Calendar API v3: the read side sync needs (`calendarList.list`,
+//! `events.list`, `events.get`) here, the writes in [`write`].
 //!
 //! Every request carries a fresh access token from a [`Credentials`]; a 401
 //! renews the token once and repeats the request. Google asking to slow
@@ -11,6 +11,8 @@
 //!
 //! The transport and the credentials are traits so that sync can be
 //! tested against a scripted Google without a network.
+
+pub mod write;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -43,12 +45,47 @@ pub struct Response {
     pub retry_after: Option<Duration>,
 }
 
-/// Sends an authorized GET. Implemented by [`HttpTransport`] and by the
+/// A request that changes something at Google.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Post,
+    Patch,
+    Delete,
+}
+
+impl Method {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Method::Post => "POST",
+            Method::Patch => "PATCH",
+            Method::Delete => "DELETE",
+        }
+    }
+}
+
+/// One write as the transport sends it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outgoing {
+    pub method: Method,
+    pub url: String,
+    /// A JSON body.
+    pub body: Option<String>,
+    /// `If-Match`: the etag the change was made against.
+    pub if_match: Option<String>,
+}
+
+/// Sends authorized requests. Implemented by [`HttpTransport`] and by the
 /// tests' fake Google.
 pub trait Transport: Send + Sync {
     fn get(
         &self,
         url: String,
+        bearer: String,
+    ) -> impl Future<Output = Result<Response, ureq::Error>> + Send;
+
+    fn send(
+        &self,
+        request: Outgoing,
         bearer: String,
     ) -> impl Future<Output = Result<Response, ureq::Error>> + Send;
 }
@@ -60,6 +97,22 @@ pub struct HttpTransport;
 impl Transport for HttpTransport {
     async fn get(&self, url: String, bearer: String) -> Result<Response, ureq::Error> {
         let reply = http::get_authorized(url, bearer).await?;
+        Ok(Response {
+            status: reply.status,
+            body: reply.body,
+            retry_after: reply.retry_after,
+        })
+    }
+
+    async fn send(&self, request: Outgoing, bearer: String) -> Result<Response, ureq::Error> {
+        let reply = http::send_authorized(
+            request.method,
+            request.url,
+            bearer,
+            request.body,
+            request.if_match,
+        )
+        .await?;
         Ok(Response {
             status: reply.status,
             body: reply.body,
@@ -183,8 +236,14 @@ pub enum ApiError {
     /// Google rejected a freshly refreshed token too.
     Unauthorized,
     /// 410 Gone: the `syncToken` (or a page token) is no longer valid; a
-    /// full pass is needed.
+    /// full pass is needed. For an event: deleted at Google.
     Gone,
+    /// 412: the event changed at Google since the etag the write was made
+    /// against. Shown to the user, never retried without the etag.
+    Conflict,
+    /// An insert's client id belongs to an event that was deleted: the id
+    /// cannot be used again.
+    IdTaken,
     /// 404: the calendar does not exist, or the account lost access to it.
     NotFound,
     /// 403 that is not throttling (no access, quota used up for the day).
@@ -219,6 +278,8 @@ impl fmt::Display for ApiError {
             ApiError::Auth(e) => write!(f, "no access token: {e}"),
             ApiError::Unauthorized => f.write_str("Google rejected a fresh access token"),
             ApiError::Gone => f.write_str("the sync token expired; a full sync is needed"),
+            ApiError::Conflict => f.write_str("the event changed at Google in the meantime"),
+            ApiError::IdTaken => f.write_str("the new event's id belongs to a deleted event"),
             ApiError::NotFound => f.write_str("calendar not found or no longer accessible"),
             ApiError::Forbidden { reason, message } => {
                 write!(f, "Google refused access ({reason}): {message}")
@@ -375,6 +436,14 @@ impl<T: Transport, C: Credentials> CalendarApi<T, C> {
         url: String,
         what: &str,
     ) -> Result<D, ApiError> {
+        let body = self.call(Request::Get(url), Repeat::Throttled).await?;
+        parse_body(&body, what)
+    }
+
+    /// Sends a request with a fresh token: a 401 renews the token once;
+    /// statuses `repeat` allows are repeated with backoff. The body of a
+    /// 2xx answer, or the error.
+    async fn call(&mut self, request: Request, repeat: Repeat) -> Result<String, ApiError> {
         let mut renew = false;
         let mut renewed = false;
         let mut retry = 0;
@@ -385,17 +454,14 @@ impl<T: Transport, C: Credentials> CalendarApi<T, C> {
                 .await
                 .map_err(ApiError::Auth)?;
             renew = false;
-            let reply = self
-                .transport
-                .get(url.clone(), token.expose().to_owned())
-                .await
-                .map_err(ApiError::Network)?;
+            let bearer = token.expose().to_owned();
+            let reply = match &request {
+                Request::Get(url) => self.transport.get(url.clone(), bearer).await,
+                Request::Send(out) => self.transport.send(out.clone(), bearer).await,
+            }
+            .map_err(ApiError::Network)?;
             match reply.status {
-                200 => {
-                    return serde_json::from_str(&reply.body).map_err(|e| {
-                        ApiError::BadResponse(format!("{what}: {}", json_position(&e)))
-                    });
-                }
+                200..=299 => return Ok(reply.body),
                 401 if !renewed => {
                     renew = true;
                     renewed = true;
@@ -405,7 +471,7 @@ impl<T: Transport, C: Credentials> CalendarApi<T, C> {
                 _ => {}
             }
             let detail = ErrorDetail::parse(&reply.body);
-            if is_throttled(reply.status, &detail.reason)
+            if repeat.allows(reply.status, &detail.reason)
                 && retry < self.retry.retries
                 && let Some(delay) = self.retry.delay(retry, reply.retry_after, unit_random())
             {
@@ -416,6 +482,7 @@ impl<T: Transport, C: Credentials> CalendarApi<T, C> {
             return Err(match reply.status {
                 410 => ApiError::Gone,
                 404 => ApiError::NotFound,
+                412 => ApiError::Conflict,
                 403 if !is_throttled(403, &detail.reason) => ApiError::Forbidden {
                     reason: detail.reason,
                     message: detail.message,
@@ -429,6 +496,41 @@ impl<T: Transport, C: Credentials> CalendarApi<T, C> {
             });
         }
     }
+}
+
+/// A request [`CalendarApi::call`] sends.
+enum Request {
+    Get(String),
+    Send(Outgoing),
+}
+
+/// Which failures a request may be repeated after.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Repeat {
+    /// Throttling and Google's own errors (5xx): a read, or a write that
+    /// is safe to send twice (an insert with the client's own id).
+    Throttled,
+    /// Only answers that mean the request was not carried out (429, rate
+    /// limits): a write that a 5xx may already have applied.
+    NotCarriedOut,
+}
+
+impl Repeat {
+    fn allows(self, status: u16, reason: &str) -> bool {
+        match self {
+            Repeat::Throttled => is_throttled(status, reason),
+            Repeat::NotCarriedOut => {
+                status == 429
+                    || (status == 403
+                        && matches!(reason, "rateLimitExceeded" | "userRateLimitExceeded"))
+            }
+        }
+    }
+}
+
+fn parse_body<D: DeserializeOwned>(body: &str, what: &str) -> Result<D, ApiError> {
+    serde_json::from_str(body)
+        .map_err(|e| ApiError::BadResponse(format!("{what}: {}", json_position(&e))))
 }
 
 /// Whether Google asked to slow down or is briefly unavailable.

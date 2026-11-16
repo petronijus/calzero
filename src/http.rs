@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use ureq::tls::{RootCerts, TlsConfig};
 
+use crate::google::Method;
+
 /// No single request to Google may take longer than this, body included:
 /// room for a large `events.list` page on a slow link, and still well
 /// inside a sync pass's lease (`store::PASS_LEASE`).
@@ -103,6 +105,49 @@ pub(crate) async fn post_form(
         let response = agent()
             .post(url)
             .send_form(form.iter().map(|(k, v)| (*k, v.as_str())))?;
+        Reply::read(response)
+    })
+    .await
+}
+
+/// Sends `method` to `url` with an `Authorization: Bearer` header, an
+/// optional JSON body and an optional `If-Match`, off the calling thread.
+/// The match on the method is exhaustive: a new method cannot fall into
+/// another's request.
+pub(crate) async fn send_authorized(
+    method: Method,
+    url: String,
+    bearer: String,
+    json: Option<String>,
+    if_match: Option<String>,
+) -> Result<Reply, ureq::Error> {
+    blocking::unblock(move || {
+        let auth = format!("Bearer {bearer}");
+        let with_body = |builder: ureq::RequestBuilder<ureq::typestate::WithBody>| {
+            let builder = builder.header("Authorization", &auth);
+            let builder = match &if_match {
+                Some(etag) => builder.header("If-Match", etag),
+                None => builder,
+            };
+            match &json {
+                Some(body) => builder
+                    .header("Content-Type", "application/json")
+                    .send(body.as_str()),
+                None => builder.send_empty(),
+            }
+        };
+        let response = match method {
+            Method::Post => with_body(agent().post(&url))?,
+            Method::Patch => with_body(agent().patch(&url))?,
+            Method::Delete => {
+                let builder = agent().delete(&url).header("Authorization", &auth);
+                let builder = match &if_match {
+                    Some(etag) => builder.header("If-Match", etag),
+                    None => builder,
+                };
+                builder.call()?
+            }
+        };
         Reply::read(response)
     })
     .await
