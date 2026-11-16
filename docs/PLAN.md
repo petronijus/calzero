@@ -387,8 +387,7 @@ The two things that can sink the project are checked before anything else.
   guests), and a change Google refused leaves no undo step.
 - [x] Selection: `X`, `N`, `B`/`Shift+N`, `Shift`/`Mod`-click, `Shift`-drag
   box, `Mod+A`. `src/view/selection.rs` + `src/ui/select.rs`, 2026-11-16;
-  a selected event is drawn filled, `Esc` lets go. The month view's
-  events are not selectable yet.
+  a selected event is drawn filled, `Esc` lets go; in the month too.
 - [x] Event panel with every field (title, time, zone, repeat, guests,
   conferencing, location, links, description, reminders, busy/free,
   visibility, colour) and the full `E`-chord set. `src/view/panel.rs` +
@@ -424,7 +423,8 @@ The two things that can sink the project are checked before anything else.
   before the write; a block flagged `unexpanded_series` asks for the
   scope instead of patching the master. `chronos::view::edit::target`;
   a generated instance is read first and its write is a conflict when
-  its time is no longer the one the user saw.
+  its time is no longer the one the user saw. A guest's copy is never
+  the way (see the live run below).
 - [x] Live run of editing, 2026-11-16, through the app by keys on
   "chronos test" (the others hidden locally): create, move and lengthen
   (`Alt+↓`, `Shift+Alt+↓`), `Ctrl+Z`, the panel's busy/free, location,
@@ -438,10 +438,27 @@ The two things that can sink the project are checked before anything else.
   series brought a deleted instance back (the moved rule now keeps
   deleted and changed instances out with `EXDATE`s at their new slots,
   checked live, and its `Ctrl+Z` restores it exactly).
-- [ ] Still to run live: a guest copy that may modify the event, telling
-  a guest by e-mail (`sendUpdates=all` to a throwaway address), a
-  Google Drive link, and whether Google keeps changed instances beyond a
-  cut series' new end.
+- [x] The rest of the live run, 2026-11-16/17, on "chronos test" with
+  the work account as the guest:
+  - A guest's change does not reach the event, even with
+    `guestsCanModify`: patching the work account's copy moved only that
+    copy, the organiser's event and everyone else kept the old time.
+    chronos therefore changes only through the organiser's copy and
+    refuses a guest's ("only the organiser can change it"); an answer
+    still goes to the guest's own copy.
+  - A guest added with "Tell the guests" on got Google's invitation
+    e-mail (checked in the inbox); with it off nobody is e-mailed.
+  - A Google Drive document attaches (`attachments`, Drive links only).
+  - Google drops the instances changed on their own when a series is
+    cut ("this and following") or moved as a whole: chronos now makes
+    their changes again on the matching instances in the same poller
+    write (`WriteOp::Series`, `carry`), and `Ctrl+Z` makes them again in
+    the whole series. Deleted instances stay out with `EXDATE`s. Checked
+    live: move all, split with a move, undo of the split, each with a
+    changed instance.
+  - Changing an instance makes a new version of its series: after
+    carrying changes the poller reads the series' version back and takes
+    it as its own, so the undo that follows is no conflict.
 
 ## Phase 3 — people
 
