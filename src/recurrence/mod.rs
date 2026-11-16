@@ -918,6 +918,122 @@ fn add_seconds(dt: DateTime, secs: i64) -> DateTime {
     }
 }
 
+// ── splitting a series ──────────────────────────────────────────────────
+
+/// An `RDATE` or `EXDATE` line split at `at`: the line with the values
+/// before it, and the one with the values from it on (`None` where no
+/// value is left). A date counts from the start of its day in `zone`, a
+/// wall-clock value in its `TZID`, else in `zone`. Any other line comes
+/// back as it is on both sides.
+pub fn split_date_line(
+    line: &str,
+    at: Timestamp,
+    zone: &TimeZone,
+) -> Result<(Option<String>, Option<String>), Error> {
+    let fail = |reason: String| Error {
+        line: line.to_owned(),
+        reason,
+    };
+    let Some((head, value)) = line.split_once(':') else {
+        return Err(fail("not a NAME:VALUE line".into()));
+    };
+    let mut params = head.split(';');
+    let name = params.next().unwrap_or_default().to_ascii_uppercase();
+    if name != "RDATE" && name != "EXDATE" {
+        return Ok((Some(line.to_owned()), Some(line.to_owned())));
+    }
+    let tzid = params
+        .filter_map(|p| p.split_once('='))
+        .find(|(k, _)| k.eq_ignore_ascii_case("TZID"))
+        .map(|(_, v)| {
+            TimeZone::get(v.trim_matches('"')).map_err(|_| fail(format!("unknown time zone `{v}`")))
+        })
+        .transpose()?;
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    for v in value.split(',').map(str::trim) {
+        let instant = match parse_date_value(v).map_err(fail)? {
+            Parsed::Date(d) => d
+                .to_zoned(zone.clone())
+                .map_err(|e| fail(e.to_string()))?
+                .timestamp(),
+            Parsed::Utc(t) => t,
+            Parsed::Local(dt) => dt
+                .to_zoned(tzid.clone().unwrap_or_else(|| zone.clone()))
+                .map_err(|e| fail(e.to_string()))?
+                .timestamp(),
+        };
+        if instant < at {
+            before.push(v);
+        } else {
+            after.push(v);
+        }
+    }
+    let join =
+        |values: Vec<&str>| (!values.is_empty()).then(|| format!("{head}:{}", values.join(",")));
+    Ok((join(before), join(after)))
+}
+
+/// An `RDATE` or `EXDATE` line with every value moved by `days` and then
+/// `minutes` on the wall clock (of its `TZID`, else `zone`; a UTC value
+/// on `zone`'s wall clock), written back in the form it had. Any other
+/// line comes back as it is.
+pub fn shift_date_line(
+    line: &str,
+    days: i64,
+    minutes: i64,
+    zone: &TimeZone,
+) -> Result<String, Error> {
+    use jiff::ToSpan;
+    let fail = |reason: String| Error {
+        line: line.to_owned(),
+        reason,
+    };
+    let Some((head, value)) = line.split_once(':') else {
+        return Err(fail("not a NAME:VALUE line".into()));
+    };
+    let mut params = head.split(';');
+    let name = params.next().unwrap_or_default().to_ascii_uppercase();
+    if (name != "RDATE" && name != "EXDATE") || (days == 0 && minutes == 0) {
+        return Ok(line.to_owned());
+    }
+    let tz = params
+        .filter_map(|p| p.split_once('='))
+        .find(|(k, _)| k.eq_ignore_ascii_case("TZID"))
+        .map(|(_, v)| {
+            TimeZone::get(v.trim_matches('"')).map_err(|_| fail(format!("unknown time zone `{v}`")))
+        })
+        .transpose()?
+        .unwrap_or_else(|| zone.clone());
+    let mut out = Vec::new();
+    for v in value.split(',').map(str::trim) {
+        let shifted = match parse_date_value(v).map_err(fail)? {
+            Parsed::Date(d) => d
+                .checked_add((days + (minutes as f64 / 1440.0).round() as i64).days())
+                .map_err(|e| fail(e.to_string()))?
+                .strftime("%Y%m%d")
+                .to_string(),
+            Parsed::Local(dt) => dt
+                .to_zoned(tz.clone())
+                .and_then(|z| z.checked_add(days.days()))
+                .and_then(|z| z.checked_add(minutes.minutes()))
+                .map_err(|e| fail(e.to_string()))?
+                .datetime()
+                .strftime("%Y%m%dT%H%M%S")
+                .to_string(),
+            Parsed::Utc(t) => t
+                .to_zoned(zone.clone())
+                .checked_add(days.days())
+                .and_then(|z| z.checked_add(minutes.minutes()))
+                .map_err(|e| fail(e.to_string()))?
+                .timestamp()
+                .strftime("%Y%m%dT%H%M%SZ")
+                .to_string(),
+        };
+        out.push(shifted);
+    }
+    Ok(format!("{head}:{}", out.join(",")))
+}
+
 // ── value parsing ───────────────────────────────────────────────────────
 
 enum Parsed {

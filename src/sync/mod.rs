@@ -52,6 +52,10 @@ pub enum Error {
     NotPolled {
         account: String,
     },
+    /// A write of two steps went half way and could not be taken back.
+    HalfDone {
+        what: String,
+    },
 }
 
 impl fmt::Display for Error {
@@ -64,6 +68,7 @@ impl fmt::Display for Error {
                 "sync: the calendar list lacks the primary calendar of {account}"
             ),
             Error::NotPolled { account } => write!(f, "{account} is not signed in here"),
+            Error::HalfDone { what } => write!(f, "{what}; the next sync shows how it is"),
         }
     }
 }
@@ -86,7 +91,7 @@ impl std::error::Error for Error {
         match self {
             Error::Api(e) => Some(e),
             Error::Store(e) => Some(e),
-            Error::ForeignList { .. } | Error::NotPolled { .. } => None,
+            Error::ForeignList { .. } | Error::NotPolled { .. } | Error::HalfDone { .. } => None,
         }
     }
 }
@@ -144,9 +149,10 @@ pub struct PassStats {
 
 impl PassStats {
     /// Whether the pass wrote to the store, so the views should read it
-    /// again. A full pass rewrites every event it lists, changed or not;
-    /// an event this version cannot read replaces the stored one with a
-    /// hidden row, which counts too.
+    /// again. An event listed unchanged (same `etag`) or older than the
+    /// stored row is not written, so a full pass over an unchanged
+    /// calendar does not count; an event this version cannot read
+    /// replaces the stored one with a hidden row, which counts.
     pub fn changed(&self) -> bool {
         self.upserted + self.deleted + self.tombstoned + self.swept > 0 || !self.rejected.is_empty()
     }

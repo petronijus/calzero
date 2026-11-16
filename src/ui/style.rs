@@ -66,8 +66,15 @@ pub fn block_fill(accent: Hsla) -> Hsla {
     Hsla { a: 0.28, ..accent }
 }
 
-/// The colour of an occurrence: its calendar's.
+/// The colour of an occurrence: its own (`colorId`), else its calendar's.
 pub fn accent(snapshot: &super::data::Snapshot, p: &Palette, o: &Occurrence) -> Hsla {
+    if let Some(own) = o
+        .color_id
+        .as_deref()
+        .and_then(chronos::view::panel::event_color)
+    {
+        return gpui_kit::rgb(own).into();
+    }
     let cal = snapshot.calendars.get(&o.cal);
     color(cal.and_then(|s| s.color), p.fallback_event)
 }

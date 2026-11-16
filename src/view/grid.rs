@@ -380,6 +380,9 @@ mod tests {
             copies: Vec::new(),
             unexpanded_series: false,
             declined: false,
+            etag: None,
+            edit: Default::default(),
+            color_id: None,
         }
     }
 

@@ -47,6 +47,9 @@ pub fn render(
         }));
 
     let months = [view.period.prev(), view.period, view.period.next()];
+    // Once per frame: with changes on their way it is a copy.
+    let shown = view.drawn_items();
+    let items: &[Occurrence] = &shown;
     let strip = div()
         .absolute()
         .left_0()
@@ -55,7 +58,7 @@ pub fn render(
         .children(
             months
                 .iter()
-                .map(|m| month_block(view, &p, m, month_h, col_w)),
+                .map(|m| month_block(view, items, &p, m, month_h, col_w)),
         );
 
     div()
@@ -68,25 +71,32 @@ pub fn render(
         .child(div().relative().flex_1().overflow_hidden().child(strip))
 }
 
-fn month_block(view: &CalendarView, p: &Palette, month: &Period, h: f32, col_w: f32) -> Div {
+fn month_block(
+    view: &CalendarView,
+    items: &[Occurrence],
+    p: &Palette,
+    month: &Period,
+    h: f32,
+    col_w: f32,
+) -> Div {
     let weeks = month.weeks();
     let row_h = h / weeks.len().max(1) as f32;
     div().h(px(h)).flex().flex_col().children(
         weeks
             .iter()
-            .map(|week| week_row(view, p, month, week, row_h, col_w)),
+            .map(|week| week_row(view, items, p, month, week, row_h, col_w)),
     )
 }
 
 fn week_row(
     view: &CalendarView,
+    items: &[Occurrence],
     p: &Palette,
     month: &Period,
     week: &[Date],
     row_h: f32,
     col_w: f32,
 ) -> Div {
-    let items = &view.snapshot.occurrences.items;
     let mw = month_week(items, week, &view.zone);
     let lines = ((row_h - DAY_NUMBER_PX - 2.0) / style::ROW_PX)
         .floor()

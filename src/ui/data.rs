@@ -52,6 +52,8 @@ pub struct CalendarRow {
     /// Google's id of the calendar, for writes.
     pub calendar_id: String,
     pub is_primary: bool,
+    /// The calendar's own zone, for an event that has none.
+    pub time_zone: Option<String>,
 }
 
 /// What the views show for a range of days.
@@ -173,6 +175,13 @@ impl Library {
         f(&store)
     }
 
+    /// Runs `f` on the store with write access, for the UI tests' setup.
+    #[cfg(test)]
+    pub fn with_store_mut<R>(&self, f: impl FnOnce(&mut Store) -> R) -> R {
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut store)
+    }
+
     /// Everything the views show from `first` to `end` (exclusive), in
     /// `zone`: the shown calendars' occurrences, declined ones only when
     /// `show_declined`. Blocking: call on the background executor.
@@ -210,6 +219,7 @@ impl Library {
                     can_write: c.entry.access_role.can_write(),
                     calendar_id: c.entry.id.clone(),
                     is_primary: c.entry.primary,
+                    time_zone: c.entry.time_zone.clone(),
                 });
             }
             let mut occurrences = occurrences(
@@ -228,6 +238,40 @@ impl Library {
                 occurrences,
             })
         })?)
+    }
+
+    /// The JSON Google sent for an event, for a duplicate. Blocking: call
+    /// on the background executor.
+    pub fn raw_event(
+        &self,
+        cal: CalendarKey,
+        id: &str,
+    ) -> Result<Option<serde_json::Value>, LoadError> {
+        let store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
+        Ok(store.raw_event(cal, id)?)
+    }
+
+    /// A series' master as Google sent it, and the original starts of
+    /// its instances that were deleted or changed on their own. Blocking:
+    /// call on the background executor.
+    pub fn series_master(
+        &self,
+        cal: CalendarKey,
+        master_id: &str,
+    ) -> Result<Option<(serde_json::Value, Vec<chronos::event::OriginalStart>)>, LoadError> {
+        let store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
+        let Some(raw) = store.raw_event(cal, master_id)? else {
+            return Ok(None);
+        };
+        let ex = store.series_exceptions(cal, master_id)?;
+        let excluded = ex
+            .changed
+            .iter()
+            .filter_map(|e| e.original_start)
+            .chain(ex.cancelled.iter().filter_map(|t| t.original_start))
+            .chain(ex.unreadable.iter().filter_map(|t| t.original_start))
+            .collect();
+        Ok(Some((raw, excluded)))
     }
 
     /// Queues a change from the sidebar for [`Library::save_changes`].

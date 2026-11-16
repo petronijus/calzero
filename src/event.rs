@@ -117,8 +117,52 @@ pub struct Event {
     /// The account's own answer, when it is among the attendees. An
     /// answer this version does not know reads as none.
     pub self_response: Option<Response>,
+    /// Who may change it and who hears of a change.
+    pub edit: EditFacts,
+    /// Its own colour (`colorId`, 1 to 11), over its calendar's.
+    pub color_id: Option<String>,
     /// The whole JSON object from the API.
     pub raw: Value,
+}
+
+/// What an edit of an event needs to know about it: whether this copy is
+/// the organiser's (`organizer.self`) or lets guests change it
+/// (`guestsCanModify`), and how many other people are invited (which
+/// decides whether "send an update?" is asked).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct EditFacts {
+    pub organizer_self: bool,
+    pub guests_can_modify: bool,
+    /// Attendees other than the calendar itself and resources (rooms).
+    pub guests: u32,
+}
+
+impl EditFacts {
+    /// Read leniently from an event's JSON: an odd value reads as absent.
+    pub fn of(raw: &Value) -> Self {
+        let flag = |v: Option<&Value>| v.and_then(Value::as_bool) == Some(true);
+        let guests = raw
+            .get("attendees")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter(|a| !flag(a.get("self")) && !flag(a.get("resource")))
+                    .count()
+            })
+            .unwrap_or(0);
+        Self {
+            organizer_self: flag(raw.get("organizer").and_then(|o| o.get("self"))),
+            guests_can_modify: flag(raw.get("guestsCanModify")),
+            guests: u32::try_from(guests).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// Whether a change of its time or details made through this copy
+    /// reaches the event (and not just this copy): the organiser's copy,
+    /// or a guest's when guests may modify it.
+    pub fn changes_reach_everyone(&self) -> bool {
+        self.organizer_self || self.guests_can_modify
+    }
 }
 
 impl Event {
@@ -209,6 +253,12 @@ impl Change {
             recurring_event_id: wire.recurring_event_id,
             original_start,
             self_response: self_response(&raw),
+            edit: EditFacts::of(&raw),
+            color_id: raw
+                .get("colorId")
+                .and_then(Value::as_str)
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned),
             raw,
         })))
     }
@@ -628,6 +678,37 @@ mod tests {
         }
         let err = parse(json!({"summary": "no id"})).unwrap_err();
         assert_eq!(err.id, None);
+    }
+
+    #[test]
+    fn edit_facts_name_the_organiser_and_count_other_guests() {
+        let facts = EditFacts::of(&json!({
+            "organizer": {"email": "me@x", "self": true},
+            "attendees": [
+                {"email": "me@x", "self": true},
+                {"email": "a@x"},
+                {"email": "room@x", "resource": true},
+                {"email": "b@x", "self": false},
+                "odd",
+            ],
+        }));
+        assert_eq!(
+            facts,
+            EditFacts {
+                organizer_self: true,
+                guests_can_modify: false,
+                guests: 3,
+            },
+            "a@x, b@x and the odd entry count; the calendar itself and the room do not"
+        );
+        assert!(facts.changes_reach_everyone());
+        let guest = EditFacts::of(&json!({"organizer": {"email": "o@x"}, "guestsCanModify": true}));
+        assert!(guest.changes_reach_everyone() && !guest.organizer_self);
+        assert_eq!(
+            EditFacts::of(&json!({"organizer": "odd"})),
+            EditFacts::default()
+        );
+        assert!(!EditFacts::default().changes_reach_everyone());
     }
 
     #[test]

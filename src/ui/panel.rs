@@ -1,0 +1,1328 @@
+//! The event panel: every field of the selected event, on the right of
+//! the grid. `Enter` (or a double click) opens it for the selected event;
+//! the `E` chords open it at one field (`E T` title, `E D` day, `E S`
+//! start, `E Q` end, `E Z` time zone, `E A` all day, `E R` repeat, `E C`
+//! calendar and colour, `E P` guests, `E J` video call, `E L` location,
+//! `E K` links, `E W` description, `E H` reminders, `E B` busy or free,
+//! `E V` visibility, `E Y`/`E N`/`E M` answer yes/no/maybe, `E E` e-mail
+//! the guests, `E O` open in Google Calendar); `Ctrl+J` joins the call.
+//!
+//! Each field goes to Google on its own when it is left or `Enter` is
+//! pressed in it, as one patch of that field (`chronos::view::panel`),
+//! through the same path as a drag (`edit.rs`): the organiser's copy,
+//! asking first for a series or guests, shown at once, `Ctrl+Z` takes it
+//! back. Adding or removing a guest always asks whether to e-mail them.
+//! `Esc` leaves a field, a second `Esc` closes the panel.
+
+use chronos::event::EventTime;
+use chronos::google::write::{SendUpdates, new_event_id};
+use chronos::sync::poller::WriteOp;
+use chronos::view::edit::{self, Target};
+use chronos::view::occurrence::Occurrence;
+use chronos::view::panel::{
+    self as fields, Details, EVENT_COLORS, Repeat, Visibility, reminders_text,
+};
+use chronos::view::selection::EventKey;
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use serde_json::{Value, json};
+
+use super::PANEL_CONTEXT;
+use super::calendar::CalendarView;
+use super::edit::{FieldEdit, Planned, Shown, title_of};
+use super::style::{self, Palette, palette};
+
+/// The panel's width.
+pub const PANEL_PX: f32 = 380.0;
+
+/// A field of the panel, as the chords name them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Title,
+    Day,
+    Start,
+    End,
+    Zone,
+    Location,
+    Guest,
+    Link,
+    Reminders,
+    Repeat,
+    Description,
+}
+
+/// A list to pick from, open under its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelList {
+    Calendar(usize),
+    Color(usize),
+    Repeat(usize),
+}
+
+/// The open panel.
+pub struct EventPanel {
+    pub key: EventKey,
+    /// Its calendar's name, as it was when the panel opened.
+    pub calendar: String,
+    /// The event's JSON (its master's for a generated instance), once read.
+    pub raw: Option<Value>,
+    pub details: Details,
+    /// Where changes go; `Err` says why it can only be looked at.
+    pub target: Result<Target, edit::Refused>,
+    pub focus: FocusHandle,
+    back: FocusHandle,
+    pub title: Entity<InputState>,
+    pub day: Entity<InputState>,
+    pub start: Entity<InputState>,
+    pub end: Entity<InputState>,
+    pub zone: Entity<InputState>,
+    pub location: Entity<InputState>,
+    pub guest: Entity<InputState>,
+    pub link: Entity<InputState>,
+    pub reminders: Entity<InputState>,
+    pub repeat: Entity<InputState>,
+    pub description: Entity<TextareaState>,
+    pub picker: Option<PanelList>,
+    /// A chord's action waiting for the JSON.
+    pub waiting: Option<PanelAction>,
+    _subscriptions: Vec<Subscription>,
+    _load: Option<Task<()>>,
+}
+
+impl CalendarView {
+    /// `Enter` on the grid: the panel of the one selected event.
+    pub(super) fn open_selected(
+        &mut self,
+        field: Option<Field>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.selection.last().cloned() else {
+            return;
+        };
+        if self.panel.as_ref().is_none_or(|p| p.key != key) {
+            self.open_panel(key, window, cx);
+        }
+        match field {
+            Some(f) => self.focus_field(f, window, cx),
+            None => {
+                if let Some(p) = &self.panel {
+                    window.focus(&p.focus, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Opens the panel for `key`, reading its JSON off the UI thread.
+    pub(super) fn open_panel(
+        &mut self,
+        key: EventKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(o) = self.shown(&key) else {
+            return;
+        };
+        let writable = |cal| self.row(cal).is_some_and(|r| r.can_write);
+        let target = edit::target(&o, writable);
+        let back = self
+            .panel
+            .take()
+            .map_or_else(|| self.current_focus(window), |p| p.back);
+        let input =
+            |cx: &mut Context<Self>, window: &mut Window, value: String, hint: &'static str| {
+                cx.new(|cx| {
+                    let mut s = InputState::new(window, cx).placeholder(hint);
+                    s.set_value(value, window, cx);
+                    s
+                })
+            };
+        let zone = self.zone.clone();
+        let (day, start, end) = match &o.time {
+            EventTime::Timed { start, end, .. } => {
+                let (s, e) = (start.to_zoned(zone.clone()), end.to_zoned(zone.clone()));
+                (
+                    s.date().to_string(),
+                    s.strftime("%H:%M").to_string(),
+                    e.strftime("%H:%M").to_string(),
+                )
+            }
+            EventTime::AllDay { start, end } => (
+                start.to_string(),
+                String::new(),
+                end.yesterday().unwrap_or(*end).to_string(),
+            ),
+        };
+        let event_zone = match &o.time {
+            EventTime::Timed { start_zone, .. } => start_zone.clone().unwrap_or_default(),
+            EventTime::AllDay { .. } => String::new(),
+        };
+        let title = input(cx, window, o.summary.clone().unwrap_or_default(), "Title");
+        let day = input(cx, window, day, "2026-11-17");
+        let start = input(cx, window, start, "09:00");
+        let end = input(cx, window, end, "10:00");
+        let zone_field = input(cx, window, event_zone, "Its calendar's zone");
+        let location = input(cx, window, String::new(), "Add a location");
+        let guest = input(cx, window, String::new(), "Add a guest: e-mail, Enter");
+        let link = input(
+            cx,
+            window,
+            String::new(),
+            "Add a Google Drive file: its link, Enter",
+        );
+        let reminders = input(cx, window, String::new(), "default · none · 10m, 1h email");
+        let repeat = input(
+            cx,
+            window,
+            String::new(),
+            "Custom rule: FREQ=WEEKLY;INTERVAL=2",
+        );
+        let description = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 10));
+        let mut subs = Vec::new();
+        for (state, field) in [
+            (&title, Field::Title),
+            (&day, Field::Day),
+            (&start, Field::Start),
+            (&end, Field::End),
+            (&zone_field, Field::Zone),
+            (&location, Field::Location),
+            (&guest, Field::Guest),
+            (&link, Field::Link),
+            (&reminders, Field::Reminders),
+            (&repeat, Field::Repeat),
+        ] {
+            subs.push(cx.subscribe_in(
+                state,
+                window,
+                move |v, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::PressEnter { .. } => {
+                        v.commit_field(field, window, cx);
+                        // Back to the panel, unless the change asks first.
+                        if let Some(p) = &v.panel
+                            && v.ask.is_none()
+                        {
+                            window.focus(&p.focus, cx);
+                        }
+                    }
+                    InputEvent::Blur => v.commit_field(field, window, cx),
+                    _ => {}
+                },
+            ));
+        }
+        subs.push(
+            cx.subscribe_in(&description, window, |v, _, e: &InputEvent, window, cx| {
+                if let InputEvent::Blur = e {
+                    v.commit_field(Field::Description, window, cx);
+                }
+            }),
+        );
+        let focus = cx.focus_handle();
+        let library = self.library.clone();
+        let (cal, id, master) = (o.cal, o.id.clone(), o.master_id.clone());
+        let load = library.map(|library| {
+            cx.spawn_in(window, async move |this, cx| {
+                let raw =
+                    cx.background_executor()
+                        .spawn(async move {
+                            library.raw_event(cal, &id).ok().flatten().or_else(|| {
+                                library.raw_event(cal, master.as_deref()?).ok().flatten()
+                            })
+                        })
+                        .await;
+                let _ = this.update_in(cx, |v, window, cx| v.panel_loaded(raw, window, cx));
+            })
+        });
+        let calendar_name = self.row(o.cal).map(|r| r.name.clone()).unwrap_or_default();
+        self.panel = Some(EventPanel {
+            key,
+            calendar: calendar_name,
+            raw: None,
+            details: Details::of(&json!({"summary": o.summary})),
+            target,
+            focus: focus.clone(),
+            back,
+            title,
+            day,
+            start,
+            end,
+            zone: zone_field,
+            location,
+            guest,
+            link,
+            reminders,
+            repeat,
+            description,
+            picker: None,
+            waiting: None,
+            _subscriptions: subs,
+            _load: load,
+        });
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// The event's JSON arrived: the fields that come from it are filled.
+    fn panel_loaded(&mut self, raw: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.panel else {
+            return;
+        };
+        let raw = raw.unwrap_or_else(|| json!({}));
+        let details = Details::of(&raw);
+        let set = |state: &Entity<InputState>,
+                   value: String,
+                   window: &mut Window,
+                   cx: &mut Context<Self>| {
+            state.update(cx, |s, cx| s.set_value(value, window, cx));
+        };
+        set(&panel.location, details.location.clone(), window, cx);
+        set(
+            &panel.reminders,
+            reminders_text(&details.reminders),
+            window,
+            cx,
+        );
+        if Repeat::of(&details.recurrence, self.today).is_none() {
+            set(&panel.repeat, details.recurrence.join("\n"), window, cx);
+        }
+        let description = details.description.clone();
+        panel
+            .description
+            .update(cx, |s, cx| s.set_value(description, window, cx));
+        panel.details = details;
+        panel.raw = Some(raw);
+        if let Some(action) = panel.waiting.take() {
+            self.panel_action(action, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Puts the keyboard in `field` (an `E` chord).
+    pub(super) fn focus_field(
+        &mut self,
+        field: Field,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = &self.panel else {
+            return;
+        };
+        let focus = |s: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>| {
+            s.update(cx, |s, cx| s.focus(window, cx));
+        };
+        match field {
+            Field::Title => focus(&p.title.clone(), window, cx),
+            Field::Day => focus(&p.day.clone(), window, cx),
+            Field::Start => focus(&p.start.clone(), window, cx),
+            Field::End => focus(&p.end.clone(), window, cx),
+            Field::Zone => focus(&p.zone.clone(), window, cx),
+            Field::Location => focus(&p.location.clone(), window, cx),
+            Field::Guest => focus(&p.guest.clone(), window, cx),
+            Field::Link => focus(&p.link.clone(), window, cx),
+            Field::Reminders => focus(&p.reminders.clone(), window, cx),
+            Field::Repeat => focus(&p.repeat.clone(), window, cx),
+            Field::Description => {
+                let d = p.description.clone();
+                d.update(cx, |s, cx| s.focus(window, cx));
+            }
+        }
+    }
+
+    /// `Esc` in the panel: out of a field, else the panel closes.
+    pub(super) fn panel_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.panel else {
+            return;
+        };
+        if p.picker.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if p.focus.is_focused(window) {
+            let back = p.back.clone();
+            self.panel = None;
+            window.focus(&back, cx);
+        } else {
+            window.focus(&p.focus.clone(), cx);
+        }
+        cx.notify();
+    }
+
+    /// A field was left or confirmed: what changed in it goes to Google.
+    fn commit_field(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &self.panel else {
+            return;
+        };
+        let Some(raw) = p.raw.clone() else {
+            return;
+        };
+        let key = p.key.clone();
+        let text = |s: &Entity<InputState>, cx: &App| s.read(cx).value().trim().to_owned();
+        let d = p.details.clone();
+        let Some(o) = self.shown(&key) else {
+            return;
+        };
+        let undo_of = |name: &str| json!({ name: raw.get(name).cloned().unwrap_or(Value::Null) });
+        let plain = |changes: Value, undo: Value| FieldEdit {
+            changes,
+            undo,
+            shown: Shown::Fields {
+                summary: None,
+                color_id: None,
+            },
+            series_rule: false,
+            asks_notify: false,
+        };
+        let edit = match field {
+            Field::Title => {
+                let t = text(&p.title, cx);
+                if t == o.summary.clone().unwrap_or_default() {
+                    return;
+                }
+                FieldEdit {
+                    shown: Shown::Fields {
+                        summary: Some(t.clone()),
+                        color_id: None,
+                    },
+                    ..plain(fields::text_change("summary", &t), undo_of("summary"))
+                }
+            }
+            Field::Location => {
+                let t = text(&p.location, cx);
+                if t == d.location {
+                    return;
+                }
+                plain(fields::text_change("location", &t), undo_of("location"))
+            }
+            Field::Description => {
+                let t = p.description.read(cx).value().trim().to_owned();
+                if t == d.description.trim() {
+                    return;
+                }
+                plain(
+                    fields::text_change("description", &t),
+                    undo_of("description"),
+                )
+            }
+            Field::Reminders => {
+                let t = text(&p.reminders, cx);
+                if t == reminders_text(&d.reminders) {
+                    return;
+                }
+                let Some(changes) = fields::reminders_from(&t) else {
+                    self.status.write_errors.insert(
+                        "event",
+                        format!("reminders `{t}` do not read: try 10m, 1h email, 1d"),
+                    );
+                    cx.notify();
+                    return;
+                };
+                plain(changes, undo_of("reminders"))
+            }
+            Field::Guest => {
+                let t = text(&p.guest, cx);
+                if t.is_empty() {
+                    return;
+                }
+                let Some(changes) = fields::guest_added(&raw, &t) else {
+                    self.status.write_errors.insert(
+                        "event",
+                        format!("`{t}` is not an e-mail address, or is invited already"),
+                    );
+                    cx.notify();
+                    return;
+                };
+                let guest = p.guest.clone();
+                guest.update(cx, |s, cx| s.set_value("", window, cx));
+                FieldEdit {
+                    asks_notify: true,
+                    ..plain(changes, undo_of("attendees"))
+                }
+            }
+            Field::Link => {
+                let t = text(&p.link, cx);
+                if t.is_empty() {
+                    return;
+                }
+                let Some(changes) = fields::link_added(&raw, &t) else {
+                    self.status.write_errors.insert(
+                        "event",
+                        if fields::is_drive_link(&t) {
+                            format!("`{t}` is attached already")
+                        } else {
+                            format!(
+                                "Google keeps only Google Drive files as links; `{t}` can go in the description (E W)"
+                            )
+                        },
+                    );
+                    cx.notify();
+                    return;
+                };
+                let link = p.link.clone();
+                link.update(cx, |s, cx| s.set_value("", window, cx));
+                plain(changes, undo_of("attachments"))
+            }
+            Field::Repeat => {
+                let t = text(&p.repeat, cx);
+                if t == d.recurrence.join("\n")
+                    || (t.is_empty() && Repeat::of(&d.recurrence, self.today).is_some())
+                {
+                    return;
+                }
+                let Some(lines) = fields::recurrence_from(&t) else {
+                    self.status
+                        .write_errors
+                        .insert("event", format!("the rule `{t}` does not read"));
+                    cx.notify();
+                    return;
+                };
+                self.repeat_edit(&o, lines, raw.clone(), window, cx);
+                return;
+            }
+            Field::Day | Field::Start | Field::End => {
+                let (day, start, end) = (text(&p.day, cx), text(&p.start, cx), text(&p.end, cx));
+                let Some(to) = fields::time_from(&day, &start, &end, &self.zone.clone(), &o.time)
+                else {
+                    self.status.write_errors.insert(
+                        "event",
+                        "the day reads as 2026-11-17, times as 09:30".into(),
+                    );
+                    cx.notify();
+                    return;
+                };
+                if to != o.time {
+                    self.change_times(vec![(key, to)], false, window, cx);
+                }
+                return;
+            }
+            Field::Zone => {
+                let t = text(&p.zone, cx);
+                let now = match &o.time {
+                    EventTime::Timed { start_zone, .. } => start_zone.clone().unwrap_or_default(),
+                    EventTime::AllDay { .. } => return,
+                };
+                if t.is_empty() || t == now {
+                    return;
+                }
+                let Some(to) = fields::in_zone(&o.time, &t) else {
+                    self.status.write_errors.insert(
+                        "event",
+                        format!("`{t}` is not a time zone (try Europe/Prague)"),
+                    );
+                    cx.notify();
+                    return;
+                };
+                self.change_times(vec![(key, to)], false, window, cx);
+                return;
+            }
+        };
+        self.change_fields(key, edit, window, cx);
+    }
+
+    /// A new repeat rule; it goes to the whole series, with the event's
+    /// zone (Google needs one for a series).
+    fn repeat_edit(
+        &mut self,
+        o: &Occurrence,
+        lines: Vec<String>,
+        raw: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let zone = self.row(o.cal).and_then(|r| r.time_zone.clone());
+        let mut changes = json!({"recurrence": lines});
+        let mut undo = json!({"recurrence": raw.get("recurrence").cloned().unwrap_or(json!([]))});
+        // A single event becoming a series needs its zone named.
+        if o.master_id.is_none() && !o.unexpanded_series {
+            let times = edit::time_changes(&o.time, zone.as_deref());
+            changes["start"] = times["start"].clone();
+            changes["end"] = times["end"].clone();
+            undo["start"] = raw.get("start").cloned().unwrap_or(Value::Null);
+            undo["end"] = raw.get("end").cloned().unwrap_or(Value::Null);
+        }
+        let edit = FieldEdit {
+            changes,
+            undo,
+            shown: Shown::Fields {
+                summary: None,
+                color_id: None,
+            },
+            series_rule: true,
+            asks_notify: false,
+        };
+        self.change_fields(EventKey::of(o), edit, window, cx);
+    }
+
+    /// The simple switches and actions of the panel (chords and buttons).
+    pub(super) fn panel_action(
+        &mut self,
+        action: PanelAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = &self.panel else {
+            return;
+        };
+        let key = p.key.clone();
+        let raw = p.raw.clone().unwrap_or_else(|| json!({}));
+        let d = p.details.clone();
+        let Some(o) = self.shown(&key) else {
+            return;
+        };
+        let undo_of = |name: &str| json!({ name: raw.get(name).cloned().unwrap_or(Value::Null) });
+        let plain = |changes: Value, undo: Value| FieldEdit {
+            changes,
+            undo,
+            shown: Shown::Fields {
+                summary: None,
+                color_id: None,
+            },
+            series_rule: false,
+            asks_notify: false,
+        };
+        let edit = match action {
+            PanelAction::Busy => plain(
+                json!({"transparency": if d.busy { "transparent" } else { "opaque" }}),
+                undo_of("transparency"),
+            ),
+            PanelAction::Visibility => plain(
+                json!({"visibility": d.visibility.next().as_str()}),
+                undo_of("visibility"),
+            ),
+            PanelAction::Meet => {
+                let changes = if d.join.is_some() || d.conference_pending {
+                    fields::meet_removed()
+                } else {
+                    match new_event_id() {
+                        Ok(id) => fields::meet_added(&id),
+                        Err(_) => return,
+                    }
+                };
+                plain(changes, undo_of("conferenceData"))
+            }
+            PanelAction::RemoveGuest(i) => {
+                let Some(g) = d.guests.get(i) else {
+                    return;
+                };
+                FieldEdit {
+                    asks_notify: true,
+                    ..plain(fields::guest_removed(&raw, &g.email), undo_of("attendees"))
+                }
+            }
+            PanelAction::RemoveLink(i) => {
+                let Some((_, url)) = d.links.get(i) else {
+                    return;
+                };
+                plain(fields::link_removed(&raw, url), undo_of("attachments"))
+            }
+            PanelAction::Color(id) => FieldEdit {
+                shown: Shown::Fields {
+                    summary: None,
+                    color_id: Some(id.clone()),
+                },
+                ..plain(json!({"colorId": id}), undo_of("colorId"))
+            },
+            PanelAction::Repeat(r) => {
+                let start = o.start(&self.zone).to_zoned(self.zone.clone()).date();
+                self.repeat_edit(&o, r.lines(start), raw, window, cx);
+                return;
+            }
+            PanelAction::AllDay => {
+                let to = match &o.time {
+                    EventTime::Timed { start, end, .. } => {
+                        let (s, e) = (
+                            start.to_zoned(self.zone.clone()),
+                            end.to_zoned(self.zone.clone()),
+                        );
+                        let last =
+                            if e.time() == jiff::civil::Time::midnight() && e.date() > s.date() {
+                                e.date().yesterday().unwrap_or(e.date())
+                            } else {
+                                e.date()
+                            };
+                        EventTime::AllDay {
+                            start: s.date(),
+                            end: last.tomorrow().unwrap_or(last),
+                        }
+                    }
+                    EventTime::AllDay { start, .. } => {
+                        let at = |h: i8| {
+                            start
+                                .at(h, 0, 0, 0)
+                                .to_zoned(self.zone.clone())
+                                .ok()
+                                .map(|z| z.timestamp())
+                        };
+                        let (Some(s), Some(e)) = (at(9), at(10)) else {
+                            return;
+                        };
+                        EventTime::Timed {
+                            start: s,
+                            end: e,
+                            start_zone: self.zone.iana_name().map(str::to_owned),
+                            end_zone: None,
+                        }
+                    }
+                };
+                self.change_times(vec![(key, to)], false, window, cx);
+                return;
+            }
+            PanelAction::Answer(response) => {
+                self.answer(&o, &raw, response, cx);
+                return;
+            }
+            PanelAction::MailGuests => {
+                let to = d.mail_to().join(",");
+                if !to.is_empty() {
+                    let subject = d.title.replace(' ', "%20");
+                    cx.open_url(&format!("mailto:{to}?subject={subject}"));
+                }
+                return;
+            }
+            PanelAction::Join => {
+                if let Some(url) = &d.join {
+                    cx.open_url(url);
+                }
+                return;
+            }
+            PanelAction::OpenWeb => {
+                if let Some(url) = &d.web {
+                    cx.open_url(url);
+                }
+                return;
+            }
+            PanelAction::MoveTo(cal) => {
+                self.move_to_calendar(&o, cal, cx);
+                return;
+            }
+        };
+        self.change_fields(key, edit, window, cx);
+    }
+
+    /// The account's answer goes to its own copy (the one it is invited
+    /// on), not the organiser's; nobody is e-mailed.
+    fn answer(
+        &mut self,
+        o: &Occurrence,
+        raw: &Value,
+        response: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(changes) = fields::answered(raw, response, None) else {
+            self.status.write_errors.insert(
+                "event",
+                format!("{} is not an invitation to answer", title_of(o)),
+            );
+            cx.notify();
+            return;
+        };
+        let since = self.next_request;
+        let back = fields::answered(
+            raw,
+            Details::of(raw).own_response().unwrap_or("needsAction"),
+            None,
+        );
+        let key = EventKey::of(o);
+        if self.send_change(
+            key.clone(),
+            o.cal,
+            o.id.clone(),
+            WriteOp::Patch {
+                etag: o.etag.clone(),
+                changes,
+            },
+            SendUpdates::None,
+            Shown::Fields {
+                summary: None,
+                color_id: None,
+            },
+            title_of(o),
+            cx,
+        ) && let Some(back) = back
+        {
+            let undo = vec![Planned {
+                key,
+                cal: o.cal,
+                event_id: o.id.clone(),
+                op: WriteOp::Patch {
+                    etag: o.etag.clone(),
+                    changes: back,
+                },
+                shown: Shown::Fields {
+                    summary: None,
+                    color_id: None,
+                },
+                title: title_of(o),
+            }];
+            self.push_undo(undo, since, SendUpdates::None);
+        }
+    }
+
+    /// The event goes to another calendar of the same account
+    /// (`events.move`; a series moves whole).
+    fn move_to_calendar(
+        &mut self,
+        o: &Occurrence,
+        destination: chronos::store::CalendarKey,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Ok(t)) = self.panel.as_ref().map(|p| p.target.clone()) else {
+            return;
+        };
+        let (Some(from), Some(to)) = (self.row(t.cal).cloned(), self.row(destination).cloned())
+        else {
+            return;
+        };
+        if from.account != to.account || !to.can_write || t.cal == destination {
+            self.status.write_errors.insert(
+                "event",
+                "an event moves only to another calendar of the same account that it can write"
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let (id, etag) = match (&t.master_id, t.unexpanded_series) {
+            (Some(master), _) => (master.clone(), None),
+            (None, _) => (t.id.clone(), t.etag.clone()),
+        };
+        self.send_change(
+            EventKey::of(o),
+            t.cal,
+            id,
+            WriteOp::Move {
+                etag,
+                destination,
+                destination_id: to.calendar_id.clone(),
+            },
+            SendUpdates::None,
+            Shown::Fields {
+                summary: None,
+                color_id: None,
+            },
+            title_of(o),
+            cx,
+        );
+    }
+
+    /// A chord that acts at once: opens the panel for the selected event
+    /// (its JSON is needed), then acts when that has arrived.
+    pub(super) fn chord_action(
+        &mut self,
+        action: PanelAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_selected(None, window, cx);
+        match self.panel.as_mut() {
+            Some(p) if p.raw.is_some() => self.panel_action(action, window, cx),
+            Some(p) => p.waiting = Some(action),
+            None => {}
+        }
+    }
+
+    /// `E C` and `E R`: a list under the row; arrows and `Enter`.
+    pub(super) fn open_list(
+        &mut self,
+        picker: PanelList,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(p) = &mut self.panel {
+            p.picker = Some(picker);
+            let focus = p.focus.clone();
+            window.focus(&focus, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn list_step(&mut self, down: bool, cx: &mut Context<Self>) {
+        let calendars = self.move_choices().len();
+        let Some(p) = &mut self.panel else {
+            return;
+        };
+        let step = |at: usize, n: usize| {
+            if down {
+                (at + 1).min(n.saturating_sub(1))
+            } else {
+                at.saturating_sub(1)
+            }
+        };
+        p.picker = match p.picker {
+            Some(PanelList::Calendar(at)) if !down && at == 0 => Some(PanelList::Calendar(0)),
+            Some(PanelList::Calendar(at)) if down && at + 1 >= calendars => {
+                Some(PanelList::Color(0))
+            }
+            Some(PanelList::Calendar(at)) => Some(PanelList::Calendar(step(at, calendars))),
+            Some(PanelList::Color(0)) if !down && calendars > 0 => {
+                Some(PanelList::Calendar(calendars - 1))
+            }
+            Some(PanelList::Color(at)) => Some(PanelList::Color(step(at, EVENT_COLORS.len() + 1))),
+            Some(PanelList::Repeat(at)) => Some(PanelList::Repeat(step(at, Repeat::ALL.len()))),
+            None => None,
+        };
+        cx.notify();
+    }
+
+    pub(super) fn list_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.panel.as_mut().and_then(|p| p.picker.take()) else {
+            return;
+        };
+        let action = match picker {
+            PanelList::Calendar(at) => match self.move_choices().get(at) {
+                Some(cal) => PanelAction::MoveTo(*cal),
+                None => return,
+            },
+            // The first choice is the calendar's own colour.
+            PanelList::Color(0) => PanelAction::Color(None),
+            PanelList::Color(at) => {
+                PanelAction::Color(EVENT_COLORS.get(at - 1).map(|c| c.0.to_owned()))
+            }
+            PanelList::Repeat(at) => {
+                PanelAction::Repeat(Repeat::ALL[at.min(Repeat::ALL.len() - 1)])
+            }
+        };
+        self.panel_action(action, window, cx);
+    }
+
+    /// The calendars the event can move to: the account's others it may
+    /// write.
+    pub(super) fn move_choices(&self) -> Vec<chronos::store::CalendarKey> {
+        let Some(Ok(t)) = self.panel.as_ref().map(|p| p.target.as_ref()) else {
+            return Vec::new();
+        };
+        let Some(account) = self.row(t.cal).map(|r| r.account.clone()) else {
+            return Vec::new();
+        };
+        self.snapshot
+            .rows
+            .iter()
+            .filter(|r| r.account == account && r.can_write && r.key != t.cal)
+            .map(|r| r.key)
+            .collect()
+    }
+}
+
+/// What a chord or a button in the panel does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PanelAction {
+    Busy,
+    Visibility,
+    Meet,
+    AllDay,
+    RemoveGuest(usize),
+    RemoveLink(usize),
+    Color(Option<String>),
+    Repeat(Repeat),
+    MoveTo(chronos::store::CalendarKey),
+    Answer(&'static str),
+    MailGuests,
+    Join,
+    OpenWeb,
+}
+
+/// The panel, on the right of the grid.
+pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<AnyElement> {
+    let panel = view.panel.as_ref()?;
+    let p = palette();
+    let d = &panel.details;
+    let o = view.shown(&panel.key);
+    let read_only = panel.target.as_ref().err().map(|why| why.message());
+    let row = |label: &'static str, keys: &'static str| {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().w(px(84.0)).text_color(p.muted).child(label))
+            .child(div().flex_1())
+            .child(div().text_size(px(10.0)).text_color(p.faint).child(keys))
+    };
+    let field = |label: &'static str, keys: &'static str, el: AnyElement| {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(row(label, keys))
+            .child(el)
+    };
+    let calendar = o
+        .as_ref()
+        .and_then(|o| view.row(o.cal))
+        .map_or_else(|| panel.calendar.clone(), |r| r.name.clone());
+    let color_name = d
+        .color
+        .as_deref()
+        .and_then(|c| EVENT_COLORS.iter().find(|x| x.0 == c))
+        .map_or("Calendar's colour", |c| c.1);
+    let start_date = o
+        .as_ref()
+        .map(|o| o.start(&view.zone).to_zoned(view.zone.clone()).date())
+        .unwrap_or(view.today);
+    let repeat_label = match Repeat::of(&d.recurrence, start_date) {
+        Some(r) => r.label(start_date),
+        None if d.recurrence.is_empty() => Repeat::Never.label(start_date),
+        None => "Custom".into(),
+    };
+    let all_day = o
+        .as_ref()
+        .is_some_and(|o| matches!(o.time, EventTime::AllDay { .. }));
+    let mut col = div()
+        .id("event-panel")
+        .key_context(PANEL_CONTEXT)
+        .track_focus(&panel.focus)
+        .absolute()
+        .top(px(style::TOOLBAR_PX))
+        .right_0()
+        .bottom_0()
+        .w(px(PANEL_PX))
+        .p_3()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .overflow_y_scroll()
+        .bg(p.background)
+        .border_l_1()
+        .border_color(p.border)
+        .occlude()
+        .text_size(px(12.0))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|v, _, w, cx| {
+                if let Some(p) = &v.panel {
+                    w.focus(&p.focus.clone(), cx);
+                }
+            }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Event"))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .text_color(p.muted)
+                        .text_size(px(10.0))
+                        .child("Esc closes"),
+                ),
+        )
+        .when_some(read_only, |e, why| {
+            e.child(
+                div()
+                    .text_color(p.warning)
+                    .child(format!("Read only: {why}")),
+            )
+        })
+        .child(field(
+            "Title",
+            "E T",
+            Input::new(&panel.title).into_any_element(),
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(row("Calendar", "E C"))
+                .child(chip(
+                    &p,
+                    format!("{calendar} · {color_name}"),
+                    cx,
+                    |v, w, cx| v.open_list(PanelList::Calendar(0), w, cx),
+                ))
+                .when_some(
+                    match panel.picker {
+                        Some(PanelList::Calendar(at)) => Some((at, None)),
+                        Some(PanelList::Color(at)) => Some((usize::MAX, Some(at))),
+                        _ => None,
+                    },
+                    |e, (cal_at, color_at)| {
+                        let choices = view.move_choices();
+                        e.child(list(
+                            &p,
+                            choices
+                                .iter()
+                                .map(|k| {
+                                    format!(
+                                        "Move to {}",
+                                        view.row(*k).map(|r| r.name.clone()).unwrap_or_default()
+                                    )
+                                })
+                                .chain(
+                                    std::iter::once("Calendar's colour".to_owned())
+                                        .chain(EVENT_COLORS.iter().map(|c| c.1.to_owned())),
+                                )
+                                .collect(),
+                            if cal_at == usize::MAX {
+                                choices.len() + color_at.unwrap_or(0)
+                            } else {
+                                cal_at
+                            },
+                        ))
+                    },
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(row("When", "E D · E S · E Q · E A"))
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(div().flex_1().child(Input::new(&panel.day)))
+                        .when(!all_day, |e| {
+                            e.child(div().w(px(64.0)).child(Input::new(&panel.start)))
+                                .child(div().w(px(64.0)).child(Input::new(&panel.end)))
+                        })
+                        .when(all_day, |e| {
+                            e.child(div().flex_1().child(Input::new(&panel.end)))
+                        }),
+                )
+                .child(chip(
+                    &p,
+                    if all_day {
+                        "All day · make it timed".into()
+                    } else {
+                        "Make it all day".into()
+                    },
+                    cx,
+                    |v, w, cx| v.panel_action(PanelAction::AllDay, w, cx),
+                )),
+        )
+        .when(!all_day, |e| {
+            e.child(field(
+                "Time zone",
+                "E Z",
+                Input::new(&panel.zone).into_any_element(),
+            ))
+        })
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(row("Repeat", "E R"))
+                .child(chip(&p, repeat_label, cx, |v, w, cx| {
+                    v.open_list(PanelList::Repeat(0), w, cx)
+                }))
+                .when_some(
+                    match panel.picker {
+                        Some(PanelList::Repeat(at)) => Some(at),
+                        _ => None,
+                    },
+                    |e, at| {
+                        e.child(list(
+                            &p,
+                            Repeat::ALL.iter().map(|r| r.label(start_date)).collect(),
+                            at,
+                        ))
+                    },
+                )
+                .child(Input::new(&panel.repeat)),
+        );
+    // Guests and the account's own answer.
+    let mut guests = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(row("Guests", "E P · E Y/N/M · E E"));
+    for (i, g) in d.guests.iter().enumerate() {
+        let who = match &g.name {
+            Some(n) => format!("{n} <{}>", g.email),
+            None => g.email.clone(),
+        };
+        let tag = match (g.organizer, g.is_self, g.optional) {
+            (true, _, _) => " · organiser",
+            (_, true, _) => " · you",
+            (_, _, true) => " · optional",
+            _ => "",
+        };
+        guests = guests.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .child(format!("{who}{tag}")),
+                )
+                .child(div().text_color(p.muted).child(g.response.clone()))
+                .when(!g.is_self && !g.organizer, |e| {
+                    e.child(chip(&p, "×".into(), cx, move |v, w, cx| {
+                        v.panel_action(PanelAction::RemoveGuest(i), w, cx)
+                    }))
+                }),
+        );
+    }
+    guests = guests.child(Input::new(&panel.guest));
+    if d.own_response().is_some() {
+        guests = guests.child(
+            div()
+                .flex()
+                .gap_1()
+                .child(div().text_color(p.muted).child("Going?"))
+                .child(chip(&p, "Yes".into(), cx, |v, w, cx| {
+                    v.panel_action(PanelAction::Answer("accepted"), w, cx)
+                }))
+                .child(chip(&p, "No".into(), cx, |v, w, cx| {
+                    v.panel_action(PanelAction::Answer("declined"), w, cx)
+                }))
+                .child(chip(&p, "Maybe".into(), cx, |v, w, cx| {
+                    v.panel_action(PanelAction::Answer("tentative"), w, cx)
+                })),
+        );
+    }
+    col = col.child(guests);
+    let call = match (&d.join, d.conference_pending) {
+        (Some(url), _) => format!("Join {url} · Ctrl+J"),
+        (None, true) => "Google Meet is being set up".into(),
+        (None, false) => "Add Google Meet".into(),
+    };
+    col = col
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(row("Video call", "E J"))
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(chip(&p, call, cx, |v, w, cx| {
+                            let has = v.panel.as_ref().is_some_and(|p| p.details.join.is_some());
+                            v.panel_action(
+                                if has {
+                                    PanelAction::Join
+                                } else {
+                                    PanelAction::Meet
+                                },
+                                w,
+                                cx,
+                            )
+                        }))
+                        .when(d.join.is_some(), |e| {
+                            e.child(chip(&p, "Remove".into(), cx, |v, w, cx| {
+                                v.panel_action(PanelAction::Meet, w, cx)
+                            }))
+                        }),
+                ),
+        )
+        .child(field(
+            "Location",
+            "E L",
+            Input::new(&panel.location).into_any_element(),
+        ));
+    let mut links = div().flex().flex_col().gap_1().child(row("Links", "E K"));
+    for (i, (title, url)) in d.links.iter().enumerate() {
+        let url = url.clone();
+        links = links.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(chip(&p, title.clone(), cx, move |_, _, cx| {
+                    cx.open_url(&url)
+                }))
+                .child(div().flex_1())
+                .child(chip(&p, "×".into(), cx, move |v, w, cx| {
+                    v.panel_action(PanelAction::RemoveLink(i), w, cx)
+                })),
+        );
+    }
+    col = col
+        .child(links.child(Input::new(&panel.link)))
+        .child(field(
+            "Description",
+            "E W",
+            Textarea::new(&panel.description).into_any_element(),
+        ))
+        .child(field(
+            "Reminders",
+            "E H",
+            Input::new(&panel.reminders).into_any_element(),
+        ))
+        .child(
+            div()
+                .flex()
+                .gap_1()
+                .child(chip(
+                    &p,
+                    if d.busy {
+                        "Busy · E B".into()
+                    } else {
+                        "Free · E B".into()
+                    },
+                    cx,
+                    |v, w, cx| v.panel_action(PanelAction::Busy, w, cx),
+                ))
+                .child(chip(
+                    &p,
+                    format!(
+                        "Visibility: {} · E V",
+                        match d.visibility {
+                            Visibility::Default => "default",
+                            Visibility::Public => "public",
+                            Visibility::Private => "private",
+                        }
+                    ),
+                    cx,
+                    |v, w, cx| v.panel_action(PanelAction::Visibility, w, cx),
+                ))
+                .when(d.web.is_some(), |e| {
+                    e.child(chip(&p, "Google Calendar · E O".into(), cx, |v, w, cx| {
+                        v.panel_action(PanelAction::OpenWeb, w, cx)
+                    }))
+                }),
+        );
+    Some(col.into_any_element())
+}
+
+/// A small clickable label.
+fn chip(
+    p: &Palette,
+    label: String,
+    cx: &mut Context<CalendarView>,
+    on_click: impl Fn(&mut CalendarView, &mut Window, &mut Context<CalendarView>) + 'static,
+) -> Div {
+    div()
+        .px_2()
+        .py(px(2.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(p.border)
+        .cursor_pointer()
+        .hover(|e| e.bg(p.hover))
+        .overflow_hidden()
+        .child(label)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |v, _, w, cx| {
+                cx.stop_propagation();
+                on_click(v, w, cx);
+            }),
+        )
+}
+
+/// A list with the row `at` highlighted.
+fn list(p: &Palette, items: Vec<String>, at: usize) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .border_1()
+        .border_color(p.border)
+        .rounded(px(4.0))
+        .children(items.into_iter().enumerate().map(|(i, label)| {
+            div()
+                .px_2()
+                .py(px(2.0))
+                .when(i == at, |e| e.bg(p.selection))
+                .child(label)
+        }))
+}

@@ -3,8 +3,8 @@
 //!
 //! Times snap to [`SNAP_MINUTES`] on the wall clock of the view's zone. A
 //! click makes a [`DEFAULT_MINUTES`] event from the slot clicked; a drag
-//! spans the slots it covered, across days too; a click in the all-day lane
-//! makes an all-day event. `C` makes one at the next free quarter hour
+//! follows the mouse to the nearest boundary ([`Snap`]), across days too;
+//! a click in the all-day lane makes an all-day event. `C` makes one at the next free quarter hour
 //! today, or at 09:00 on the period's first day when today is not shown.
 
 use jiff::civil::{Date, Time};
@@ -70,15 +70,91 @@ pub fn at_click(day: Date, minute: i64, zone: &TimeZone) -> Option<DraftTime> {
     Some(DraftTime::Timed { start, end })
 }
 
-/// A drag from slot `a` to slot `b` (either order, across days): from the
-/// earlier slot's start to the later slot's end.
-pub fn from_drag(a: (Date, i64), b: (Date, i64), zone: &TimeZone) -> Option<DraftTime> {
-    let (first, last) = if a <= b { (a, b) } else { (b, a) };
-    let start = wall(first.0, first.1, zone)?;
-    let end = wall(last.0, last.1 + SNAP_MINUTES, zone)?;
-    // Across a fall-back hour the later slot can come out earlier.
+/// How finely a drag follows the mouse: [`SNAP_MINUTES`] by default, an
+/// hour with `Alt`, five minutes with `Ctrl+Alt`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Snap {
+    Fine,
+    Quarter,
+    Hour,
+}
+
+impl Snap {
+    pub fn from_modifiers(alt: bool, control: bool) -> Self {
+        match (alt, control) {
+            (true, true) => Snap::Fine,
+            (true, false) => Snap::Hour,
+            _ => Snap::Quarter,
+        }
+    }
+
+    pub fn minutes(self) -> i64 {
+        match self {
+            Snap::Fine => 5,
+            Snap::Quarter => SNAP_MINUTES,
+            Snap::Hour => 60,
+        }
+    }
+}
+
+/// The wall-clock minute of the day at `y_px` from the top of a day
+/// column, unsnapped (0 to 1440).
+pub fn exact_minute_at(y_px: f32, hour_px: f32) -> f64 {
+    if !hour_px.is_finite() || hour_px <= 0.0 || !y_px.is_finite() {
+        return 0.0;
+    }
+    (f64::from(y_px) / f64::from(hour_px) * 60.0).clamp(0.0, DAY_MINUTES as f64)
+}
+
+/// A click on `day` at the exact `minute`: the slot it falls in, a
+/// [`DEFAULT_MINUTES`] event; with [`Snap::Hour`] the hour, an hour long.
+pub fn at_click_snapped(day: Date, minute: f64, snap: Snap, zone: &TimeZone) -> Option<DraftTime> {
+    if snap != Snap::Hour {
+        let slot = (minute.floor() as i64).div_euclid(SNAP_MINUTES) * SNAP_MINUTES;
+        return at_click(day, slot, zone);
+    }
+    let hour = ((minute.floor() as i64) / 60 * 60).clamp(0, DAY_MINUTES - 60);
+    let start = wall(day, hour, zone)?;
+    let end = start.checked_add(1.hour()).ok()?;
+    Some(DraftTime::Timed { start, end })
+}
+
+/// A drag from the exact point pressed to the exact point the mouse is
+/// at (either direction, across days). The pressed slot's edge stays put
+/// (its start dragging down, its end dragging up) and the other edge goes
+/// to the `snap` boundary nearest the mouse, so every step of the mouse
+/// past a boundary shows; the event is one step long at least.
+pub fn drag_range(
+    press: (Date, f64),
+    mouse: (Date, f64),
+    snap: Snap,
+    zone: &TimeZone,
+) -> Option<DraftTime> {
+    let step = snap.minutes();
+    let days = press.0.until(mouse.0).ok()?.get_days();
+    let p = press.1;
+    let q = f64::from(days) * DAY_MINUTES as f64 + mouse.1;
+    let floor = |m: f64| (m / step as f64).floor() as i64 * step;
+    let ceil = |m: f64| (m / step as f64).ceil() as i64 * step;
+    let round = |m: f64| (m / step as f64).round() as i64 * step;
+    let (start, end) = if q >= p {
+        let start = floor(p);
+        (start, round(q).max(start + step))
+    } else {
+        let end = ceil(p).max(floor(p) + step);
+        (round(q).min(end - step), end)
+    };
+    let at = |m: i64| {
+        wall(
+            press.0.checked_add(m.div_euclid(DAY_MINUTES).days()).ok()?,
+            m.rem_euclid(DAY_MINUTES),
+            zone,
+        )
+    };
+    let (start, end) = (at(start)?, at(end)?);
+    // Across a fall-back hour the end can come out earlier.
     let end = if end <= start {
-        start.checked_add(SNAP_MINUTES.minutes()).ok()?
+        start.checked_add(step.minutes()).ok()?
     } else {
         end
     };
@@ -291,34 +367,71 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_spans_its_slots_in_either_direction_and_across_days() {
+    fn a_drag_follows_the_mouse_to_the_nearest_boundary() {
         let z = prague();
-        let d = from_drag(
-            (date(2026, 11, 17), 10 * 60),
-            (date(2026, 11, 17), 9 * 60),
-            &z,
-        )
-        .unwrap();
+        let day = date(2026, 11, 17);
+        let q = Snap::Quarter;
+        let drag = |from: f64, to: (Date, f64), snap| {
+            times(&drag_range((day, from), to, snap, &z).unwrap())
+        };
+        // Down from 10:05: the pressed slot's start stays, the end follows.
+        assert_eq!(
+            drag(605.0, (day, 612.0), q),
+            ("2026-11-17 10:00".into(), "2026-11-17 10:15".into()),
+            "one step at least"
+        );
+        assert_eq!(
+            drag(605.0, (day, 638.0), q),
+            ("2026-11-17 10:00".into(), "2026-11-17 10:45".into())
+        );
+        // Up from 10:05: the pressed slot's end stays.
+        assert_eq!(
+            drag(605.0, (day, 548.0), q),
+            ("2026-11-17 09:15".into(), "2026-11-17 10:15".into())
+        );
+        // Across midnight.
+        assert_eq!(
+            drag(1320.0, (date(2026, 11, 18), 62.0), q),
+            ("2026-11-17 22:00".into(), "2026-11-18 01:00".into())
+        );
+        // Up into the day before.
+        assert_eq!(
+            drag(60.0, (date(2026, 11, 16), 1380.0), q),
+            ("2026-11-16 23:00".into(), "2026-11-17 01:15".into())
+        );
+        // To the bottom of the day: midnight.
+        assert_eq!(drag(1400.0, (day, 1440.0), q).1, "2026-11-18 00:00");
+        // Alt: hours; Ctrl+Alt: five minutes.
+        assert_eq!(
+            drag(605.0, (day, 700.0), Snap::Hour),
+            ("2026-11-17 10:00".into(), "2026-11-17 12:00".into())
+        );
+        assert_eq!(
+            drag(605.0, (day, 627.0), Snap::Fine),
+            ("2026-11-17 10:05".into(), "2026-11-17 10:25".into())
+        );
+        assert_eq!(Snap::from_modifiers(true, true), Snap::Fine);
+        assert_eq!(Snap::from_modifiers(true, false), Snap::Hour);
+        assert_eq!(Snap::from_modifiers(false, true), Snap::Quarter);
+    }
+
+    #[test]
+    fn a_click_takes_its_slot_or_with_alt_its_hour() {
+        let z = prague();
+        let day = date(2026, 11, 17);
+        let d = at_click_snapped(day, 607.5, Snap::Quarter, &z).unwrap();
         assert_eq!(
             times(&d),
-            ("2026-11-17 09:00".into(), "2026-11-17 10:15".into())
+            ("2026-11-17 10:00".into(), "2026-11-17 10:30".into())
         );
-        let d = from_drag((date(2026, 11, 17), 22 * 60), (date(2026, 11, 18), 60), &z).unwrap();
+        let d = at_click_snapped(day, 637.0, Snap::Hour, &z).unwrap();
         assert_eq!(
             times(&d),
-            ("2026-11-17 22:00".into(), "2026-11-18 01:15".into())
+            ("2026-11-17 10:00".into(), "2026-11-17 11:00".into())
         );
-        let d = from_drag(
-            (date(2026, 11, 17), 23 * 60 + 45),
-            (date(2026, 11, 17), 23 * 60 + 45),
-            &z,
-        )
-        .unwrap();
-        assert_eq!(
-            times(&d).1,
-            "2026-11-18 00:00",
-            "the last slot ends at midnight"
-        );
+        assert_eq!(exact_minute_at(48.0 * 9.5, 48.0), 570.0);
+        assert_eq!(exact_minute_at(-5.0, 48.0), 0.0);
+        assert_eq!(exact_minute_at(1e9, 48.0), 1440.0);
     }
 
     #[test]
@@ -382,7 +495,13 @@ mod tests {
     #[test]
     fn a_draft_is_drawn_on_each_day_it_covers() {
         let z = prague();
-        let d = from_drag((date(2026, 11, 17), 22 * 60), (date(2026, 11, 18), 60), &z).unwrap();
+        let d = drag_range(
+            (date(2026, 11, 17), 1320.0),
+            (date(2026, 11, 18), 75.0),
+            Snap::Quarter,
+            &z,
+        )
+        .unwrap();
         assert_eq!(
             minutes_on(&d, date(2026, 11, 17), &z),
             Some((22 * 60, DAY_MINUTES))

@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::event::{EventTime, OriginalStart, Response, Status};
+use crate::event::{EditFacts, EventTime, OriginalStart, Response, Status};
 use crate::series::{self, instances_between};
 use crate::store::{self, CalendarKey, SeriesExceptions, Store, StoredCalendar, StoredEvent};
 
@@ -48,6 +48,13 @@ pub struct Occurrence {
     /// The account declined it (on the shown copy; a merge prefers a copy
     /// that is not declined).
     pub declined: bool,
+    /// The shown copy's version, for `If-Match`; `None` for an instance
+    /// the series generates (it has none of its own until it is changed).
+    pub etag: Option<String>,
+    /// Who may change the shown copy (a generated instance: its master's).
+    pub edit: EditFacts,
+    /// Its own colour (`colorId`), over its calendar's.
+    pub color_id: Option<String>,
 }
 
 /// Another calendar's copy of an occurrence, with what an edit of that
@@ -65,6 +72,8 @@ pub struct Copy {
     pub time: EventTime,
     pub unexpanded_series: bool,
     pub declined: bool,
+    pub etag: Option<String>,
+    pub edit: EditFacts,
 }
 
 impl Occurrence {
@@ -81,6 +90,9 @@ impl Occurrence {
             copies: Vec::new(),
             unexpanded_series: false,
             declined: e.self_response == Some(Response::Declined),
+            etag: e.etag,
+            edit: e.edit,
+            color_id: e.color_id,
         }
     }
 
@@ -156,6 +168,9 @@ pub fn occurrences(
                 copies: Vec::new(),
                 unexpanded_series: false,
                 declined: master.self_response == Some(Response::Declined),
+                etag: None,
+                edit: master.edit,
+                color_id: master.color_id.clone(),
             })),
             Err(error) => {
                 if overlaps(&master.time, from, to, zone)
@@ -229,6 +244,8 @@ fn merge_copies(mut items: Vec<Occurrence>, rank: &HashMap<CalendarKey, usize>) 
                     time: o.time,
                     unexpanded_series: o.unexpanded_series,
                     declined: o.declined,
+                    etag: o.etag,
+                    edit: o.edit,
                 });
                 continue;
             }

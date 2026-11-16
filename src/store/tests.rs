@@ -1032,3 +1032,114 @@ fn a_written_event_shows_at_once_and_follows_google_after() {
         Err(Error::UnknownCalendar(_))
     ));
 }
+
+#[test]
+fn an_unchanged_or_older_version_leaves_the_stored_event_alone() {
+    let (mut s, cal) = store();
+    let version = |summary: &str, etag: &str, updated: &str| {
+        let mut e = timed(
+            "a",
+            "2026-11-16T09:00:00+01:00",
+            "2026-11-16T10:00:00+01:00",
+        );
+        e["summary"] = json!(summary);
+        e["etag"] = json!(etag);
+        e["updated"] = json!(updated);
+        e["start"]["timeZone"] = json!("Europe/Prague");
+        e
+    };
+    let first = version("first", "\"1\"", "2026-11-16T08:00:00.000Z");
+    assert_eq!(sync(&mut s, cal, vec![first.clone()], "t1").upserted, 1);
+
+    // A full pass listing it unchanged writes nothing and sweeps nothing.
+    let pass = s.begin_full_sync(cal).unwrap();
+    assert_eq!(s.apply(&pass, vec![first.clone()]).unwrap().upserted, 0);
+    assert_eq!(s.finish_sync(pass, "t2").unwrap(), 0);
+    assert_eq!(ids(&week(&s)), ["a"]);
+
+    // The user's write lands while a pass listed the older version.
+    let pass = s.begin_full_sync(cal).unwrap();
+    s.put_written(cal, version("written", "\"2\"", "2026-11-16T08:05:00.000Z"))
+        .unwrap();
+    assert_eq!(s.apply(&pass, vec![first]).unwrap().upserted, 0);
+    assert_eq!(s.finish_sync(pass, "t3").unwrap(), 0, "not swept");
+    assert_eq!(week(&s)[0].summary.as_deref(), Some("written"));
+
+    // A newer version replaces it.
+    let newer = version("newer", "\"3\"", "2026-11-16T08:10:00.000Z");
+    assert_eq!(sync(&mut s, cal, vec![newer.clone()], "t4").upserted, 1);
+    assert_eq!(week(&s)[0].summary.as_deref(), Some("newer"));
+
+    // Times that hang on the calendar's zone are read again every time.
+    let mut bare = newer;
+    bare["start"] = json!({"dateTime": "2026-11-16T09:00:00"});
+    bare["end"] = json!({"dateTime": "2026-11-16T10:00:00"});
+    bare["etag"] = json!("\"4\"");
+    bare["updated"] = json!("2026-11-16T08:20:00.000Z");
+    assert_eq!(sync(&mut s, cal, vec![bare.clone()], "t5").upserted, 1);
+    assert_eq!(sync(&mut s, cal, vec![bare], "t6").upserted, 1);
+}
+
+#[test]
+fn version_4_derives_edit_facts_from_stored_events() {
+    let dir = std::env::temp_dir().join(format!("chronos-v3-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("chronos.sqlite3");
+    {
+        let conn = Connection::open(&path).unwrap();
+        for m in &schema::MIGRATIONS[..3] {
+            conn.execute_batch(m).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO accounts (email, added_utc) VALUES ('{ACCOUNT}', 0);
+             INSERT INTO calendars (account, id, summary, access_role, is_primary, hidden,
+                 selected, raw, list_order)
+             VALUES ('{ACCOUNT}', 'c', 'c', 'owner', 1, 0, 1, '{{}}', 0);"
+        ))
+        .unwrap();
+        let insert = |id: &str, raw: &str| {
+            conn.execute(
+                "INSERT INTO events (cal, id, status, kind, start_utc, end_utc, raw, sync_generation)
+                 VALUES (1, ?1, 'confirmed', 'timed', 0, 60, ?2, 0)",
+                [id, raw],
+            )
+            .unwrap();
+        };
+        insert(
+            "mine",
+            r#"{"organizer":{"self":true},"colorId":"5","attendees":[{"self":true},{"email":"a"},{"email":"r","resource":true},"x"]}"#,
+        );
+        insert(
+            "guest",
+            r#"{"organizer":{"email":"o"},"guestsCanModify":true}"#,
+        );
+        insert(
+            "odd",
+            r#"{"organizer":"o","attendees":"nope","guestsCanModify":"yes"}"#,
+        );
+        insert("none", r#"{}"#);
+    }
+    let s = Store::open(&path).unwrap();
+    let facts: Vec<(String, bool, bool, u32, Option<String>)> = s
+        .conn
+        .prepare(
+            "SELECT id, organizer_self, guests_can_modify, guests, color_id FROM events ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        facts,
+        [
+            ("guest".into(), false, true, 0, None),
+            ("mine".into(), true, false, 2, Some("5".into())),
+            ("none".into(), false, false, 0, None),
+            ("odd".into(), false, false, 0, None),
+        ]
+    );
+    drop(s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

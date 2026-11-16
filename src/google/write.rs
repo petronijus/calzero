@@ -153,7 +153,9 @@ impl<T: Transport, C: Credentials> CalendarApi<T, C> {
         }
     }
 
-    /// Changes the fields in `changes` of the event at version `etag`.
+    /// Changes the fields in `changes` of the event at version `etag`. A
+    /// change of the video call or of the attached links says so in the
+    /// query, or Google ignores it.
     pub async fn patch(
         &mut self,
         calendar_id: &str,
@@ -162,7 +164,15 @@ impl<T: Transport, C: Credentials> CalendarApi<T, C> {
         changes: &Value,
         send: SendUpdates,
     ) -> Result<Value, ApiError> {
-        let query = query_string(&[("sendUpdates", Some(send.as_str()))]);
+        let has = |key: &str| changes.get(key).is_some();
+        let query = query_string(&[
+            ("sendUpdates", Some(send.as_str())),
+            (
+                "conferenceDataVersion",
+                has("conferenceData").then_some("1"),
+            ),
+            ("supportsAttachments", has("attachments").then_some("true")),
+        ]);
         let url = format!(
             "{API_BASE}/calendars/{}/events/{}?{query}",
             path_segment(calendar_id),
@@ -332,6 +342,31 @@ mod tests {
 
     const CAL: &str = "c_test@group.calendar.google.com";
     const ID: &str = "abcdefghij0123456789uv";
+
+    #[test]
+    fn a_change_of_the_call_or_the_links_says_so_in_the_query() {
+        let google = Scripted::new(vec![(200, json!({"id": ID})), (200, json!({"id": ID}))]);
+        let mut api = api(&google);
+        let v = Etag("\"1\"".into());
+        block_on(api.patch(
+            CAL,
+            ID,
+            &v,
+            &json!({"conferenceData": null}),
+            SendUpdates::None,
+        ))
+        .unwrap();
+        block_on(api.patch(CAL, ID, &v, &json!({"summary": "x"}), SendUpdates::All)).unwrap();
+        let sent = google.sent.lock().unwrap();
+        assert!(
+            sent[0].url.contains("conferenceDataVersion=1"),
+            "{}",
+            sent[0].url
+        );
+        assert!(!sent[0].url.contains("supportsAttachments"));
+        assert!(!sent[1].url.contains("conferenceDataVersion"));
+        assert!(sent[1].url.contains("sendUpdates=all"));
+    }
 
     #[test]
     fn event_ids_are_base32hex_and_valid() {

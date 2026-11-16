@@ -3,10 +3,16 @@
 //! (`chronos::view`), the data comes from [`data`].
 
 mod accounts;
+mod ask;
 mod calendar;
+mod clip;
 mod create;
 mod data;
+mod drag;
+mod edit;
 mod month;
+mod panel;
+mod select;
 mod sidebar;
 mod style;
 mod time_grid;
@@ -29,6 +35,11 @@ pub const LIST_CONTEXT: &str = "CalendarList";
 pub const GO_TO_CONTEXT: &str = "GoToDate";
 /// The key context of a new event's panel (its title field).
 pub const NEW_EVENT_CONTEXT: &str = "NewEvent";
+/// The question a change asks first (`ask.rs`).
+pub const ASK_CONTEXT: &str = "EditAsk";
+/// The event panel (`panel.rs`); its chords work when no field of it has
+/// the keyboard.
+pub const PANEL_CONTEXT: &str = "EventPanel";
 /// The key context of the time zones dialog.
 pub const ZONES_CONTEXT: &str = "TimeZones";
 /// The key context of the zone search (and the zone label field).
@@ -109,6 +120,56 @@ actions!(
         DraftDayShorter,
         DraftDayLonger,
         DraftToggleAllDay,
+        ToggleHoveredEvent,
+        SelectNextEvent,
+        SelectPreviousEvent,
+        SelectAllEvents,
+        DeleteEvents,
+        DeleteEventsAtOnce,
+        Undo,
+        EventsEarlier,
+        EventsLater,
+        EventsShorter,
+        EventsLonger,
+        EventsDayEarlier,
+        EventsDayLater,
+        AskThis,
+        AskFollowing,
+        AskAll,
+        AskNotify,
+        AskConfirm,
+        AskCancel,
+        DuplicateEvents,
+        CopyEvents,
+        CutEvents,
+        PasteEvents,
+        OpenEvent,
+        PanelEscape,
+        PanelUp,
+        PanelDown,
+        PanelEnter,
+        JoinCall,
+        EditTitle,
+        EditDay,
+        EditStart,
+        EditEnd,
+        EditZone,
+        EditAllDay,
+        EditRepeat,
+        EditCalendar,
+        EditGuests,
+        EditCall,
+        EditLocation,
+        EditLinks,
+        EditDescription,
+        EditReminders,
+        EditBusy,
+        EditVisibility,
+        AnswerYes,
+        AnswerNo,
+        AnswerMaybe,
+        MailGuests,
+        OpenInGoogle,
         Quit,
     ]
 );
@@ -121,6 +182,9 @@ fn key_bindings() -> Vec<KeyBinding> {
     let grid_or_list = Some("CalendarGrid || CalendarList");
     let accounts = Some(ACCOUNTS_CONTEXT);
     let zones = Some(ZONES_CONTEXT);
+    let ask = Some(ASK_CONTEXT);
+    // The panel's own keys, never while one of its fields takes text.
+    let panel_keys = Some("EventPanel && !Input");
     vec![
         KeyBinding::new("1", ShowDay, grid),
         KeyBinding::new("d", ShowDay, grid),
@@ -209,6 +273,81 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", ClosePicker, Some(ZONE_PICKER_CONTEXT)),
         // New events.
         KeyBinding::new("c", CreateEvent, grid),
+        KeyBinding::new("x", ToggleHoveredEvent, grid),
+        KeyBinding::new("n", SelectNextEvent, grid),
+        KeyBinding::new("b", SelectPreviousEvent, grid),
+        KeyBinding::new("shift-n", SelectPreviousEvent, grid),
+        KeyBinding::new("ctrl-a", SelectAllEvents, grid),
+        KeyBinding::new("delete", DeleteEvents, grid),
+        KeyBinding::new("backspace", DeleteEvents, grid),
+        KeyBinding::new("ctrl-delete", DeleteEventsAtOnce, grid),
+        KeyBinding::new("ctrl-backspace", DeleteEventsAtOnce, grid),
+        KeyBinding::new("ctrl-z", Undo, grid),
+        KeyBinding::new("ctrl-d", DuplicateEvents, grid),
+        KeyBinding::new("ctrl-c", CopyEvents, grid),
+        KeyBinding::new("ctrl-x", CutEvents, grid),
+        KeyBinding::new("ctrl-v", PasteEvents, grid),
+        KeyBinding::new("enter", OpenEvent, grid),
+        KeyBinding::new("e t", EditTitle, grid),
+        KeyBinding::new("e t", EditTitle, panel_keys),
+        KeyBinding::new("e d", EditDay, grid),
+        KeyBinding::new("e d", EditDay, panel_keys),
+        KeyBinding::new("e s", EditStart, grid),
+        KeyBinding::new("e s", EditStart, panel_keys),
+        KeyBinding::new("e q", EditEnd, grid),
+        KeyBinding::new("e q", EditEnd, panel_keys),
+        KeyBinding::new("e z", EditZone, grid),
+        KeyBinding::new("e z", EditZone, panel_keys),
+        KeyBinding::new("e a", EditAllDay, grid),
+        KeyBinding::new("e a", EditAllDay, panel_keys),
+        KeyBinding::new("e r", EditRepeat, grid),
+        KeyBinding::new("e r", EditRepeat, panel_keys),
+        KeyBinding::new("e c", EditCalendar, grid),
+        KeyBinding::new("e c", EditCalendar, panel_keys),
+        KeyBinding::new("e p", EditGuests, grid),
+        KeyBinding::new("e p", EditGuests, panel_keys),
+        KeyBinding::new("e j", EditCall, grid),
+        KeyBinding::new("e j", EditCall, panel_keys),
+        KeyBinding::new("e l", EditLocation, grid),
+        KeyBinding::new("e l", EditLocation, panel_keys),
+        KeyBinding::new("e k", EditLinks, grid),
+        KeyBinding::new("e k", EditLinks, panel_keys),
+        KeyBinding::new("e w", EditDescription, grid),
+        KeyBinding::new("e w", EditDescription, panel_keys),
+        KeyBinding::new("e h", EditReminders, grid),
+        KeyBinding::new("e h", EditReminders, panel_keys),
+        KeyBinding::new("e b", EditBusy, grid),
+        KeyBinding::new("e b", EditBusy, panel_keys),
+        KeyBinding::new("e v", EditVisibility, grid),
+        KeyBinding::new("e v", EditVisibility, panel_keys),
+        KeyBinding::new("e y", AnswerYes, grid),
+        KeyBinding::new("e y", AnswerYes, panel_keys),
+        KeyBinding::new("e n", AnswerNo, grid),
+        KeyBinding::new("e n", AnswerNo, panel_keys),
+        KeyBinding::new("e m", AnswerMaybe, grid),
+        KeyBinding::new("e m", AnswerMaybe, panel_keys),
+        KeyBinding::new("e e", MailGuests, grid),
+        KeyBinding::new("e e", MailGuests, panel_keys),
+        KeyBinding::new("e o", OpenInGoogle, grid),
+        KeyBinding::new("e o", OpenInGoogle, panel_keys),
+        KeyBinding::new("escape", PanelEscape, Some(PANEL_CONTEXT)),
+        KeyBinding::new("up", PanelUp, panel_keys),
+        KeyBinding::new("down", PanelDown, panel_keys),
+        KeyBinding::new("enter", PanelEnter, panel_keys),
+        KeyBinding::new("ctrl-j", JoinCall, grid),
+        KeyBinding::new("ctrl-j", JoinCall, panel_keys),
+        KeyBinding::new("alt-up", EventsEarlier, grid),
+        KeyBinding::new("alt-down", EventsLater, grid),
+        KeyBinding::new("shift-alt-up", EventsShorter, grid),
+        KeyBinding::new("shift-alt-down", EventsLonger, grid),
+        KeyBinding::new("alt-left", EventsDayEarlier, grid),
+        KeyBinding::new("alt-right", EventsDayLater, grid),
+        KeyBinding::new("t", AskThis, ask),
+        KeyBinding::new("f", AskFollowing, ask),
+        KeyBinding::new("a", AskAll, ask),
+        KeyBinding::new("s", AskNotify, ask),
+        KeyBinding::new("enter", AskConfirm, ask),
+        KeyBinding::new("escape", AskCancel, ask),
         KeyBinding::new("escape", CancelDraft, Some(NEW_EVENT_CONTEXT)),
         // The draft's time, from its title field: keys the field leaves
         // free (it takes Alt/Ctrl+←/→ for words).

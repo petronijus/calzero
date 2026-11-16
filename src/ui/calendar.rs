@@ -18,6 +18,7 @@ use chronos::view::list::{move_within_account, step_selection};
 use chronos::view::pan::Pan;
 use chronos::view::period::{Period, ViewKind};
 use chronos::view::prefs::Prefs;
+use chronos::view::selection::{EventKey, Selection};
 use chronos::view::zones::Zones;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -26,10 +27,15 @@ use jiff::Timestamp;
 use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
 
+use super::ask::{Ask, Scope};
 use super::create::{Adjust, CreateDrag, DAY, Draft, Pending};
 use super::data::{
     self, AccountOps, CalendarChange, Command, GoogleAccounts, Library, Poller, Snapshot,
 };
+use super::drag::EventDrag;
+use super::edit::{Change, Deleting, UndoStep};
+use super::panel::{EventPanel, Field, PanelAction, PanelList};
+use super::select::BoxDrag;
 use super::style::{self, palette};
 use super::zones::{Picker, PickerMode};
 use super::*;
@@ -120,6 +126,32 @@ pub struct CalendarView {
     pub(super) load_seq: u64,
     /// A press-and-drag on the grid that will become a new event.
     pub(super) create_drag: Option<CreateDrag>,
+    /// The selected events (see `select.rs`).
+    pub(super) selection: Selection,
+    /// The event under the mouse, for `X`.
+    pub(super) hovered: Option<EventKey>,
+    /// A `Shift`-drag box selecting events, and the selection it began
+    /// with.
+    pub(super) box_drag: Option<BoxDrag>,
+    pub(super) box_base: Selection,
+    /// Changes sent to Google, drawn until a load has them (`edit.rs`).
+    pub(super) changes: Vec<Change>,
+    /// What `Ctrl+Z` sends back, newest last.
+    pub(super) undo: Vec<UndoStep>,
+    /// Deletes waiting out their undo window.
+    pub(super) deleting: Vec<Deleting>,
+    pub(super) next_delete: u64,
+    /// The question a change asks first (`ask.rs`).
+    pub(super) ask: Option<Ask>,
+    /// A press on an event that may become a drag (`drag.rs`).
+    pub(super) event_drag: Option<EventDrag>,
+    /// The event panel, while it is open (`panel.rs`).
+    pub(super) panel: Option<EventPanel>,
+    /// The events `Ctrl+C`/`Ctrl+X` kept (`clip.rs`).
+    pub(super) clipboard: Vec<chronos::view::occurrence::Occurrence>,
+    /// The day and exact minute under the mouse on the grid, for `Ctrl+V`.
+    pub(super) cursor: Option<(Date, f64)>,
+    pub(super) _series_tasks: Vec<Task<()>>,
     /// Where each day column was last drawn, to read a click's time.
     pub(super) column_bounds:
         Rc<std::cell::RefCell<std::collections::HashMap<Date, Bounds<Pixels>>>>,
@@ -148,6 +180,9 @@ pub(super) struct Status {
     pub problems: BTreeMap<Option<String>, String>,
     /// The store could not be read.
     pub error: Option<String>,
+    /// What just happened, with how to take it back ("Deleted … · Ctrl+Z
+    /// undoes"); cleared by the next one.
+    pub notice: Option<String>,
     /// Settings that could not be stored, by kind ("view", "calendars");
     /// each is cleared by the next save of its kind that works. A load
     /// does not clear them.
@@ -258,6 +293,20 @@ impl CalendarView {
             next_request: 0,
             load_seq: 0,
             create_drag: None,
+            selection: Selection::default(),
+            hovered: None,
+            box_drag: None,
+            box_base: Selection::default(),
+            changes: Vec::new(),
+            undo: Vec::new(),
+            deleting: Vec::new(),
+            next_delete: 0,
+            ask: None,
+            event_drag: None,
+            clipboard: Vec::new(),
+            panel: None,
+            cursor: None,
+            _series_tasks: Vec::new(),
             column_bounds: Rc::default(),
             library: None,
             commands: None,
@@ -420,9 +469,15 @@ impl CalendarView {
                     Ok(snapshot) => {
                         v.snapshot = Rc::new(snapshot);
                         v.status.error = None;
-                        // New events this load already shows.
+                        // New events and changes this load already shows.
                         v.pending
                             .retain(|p| p.shown_by_load.is_none_or(|by| seq < by));
+                        v.changes
+                            .retain(|c| c.shown_by_load.is_none_or(|by| seq < by));
+                        // Selected events that are gone are no longer selected.
+                        let mut selection = v.selection.clone();
+                        selection.retain_in(&v.shown_items());
+                        v.selection = selection;
                     }
                     Err(e) => v.status.error = Some(format!("cannot read the local store: {e}")),
                 }
@@ -779,7 +834,14 @@ impl CalendarView {
         } else {
             0.0
         };
-        (f32::from(window.viewport_size().width) - sidebar).max(1.0)
+        // The event panel takes the right of the window: the days fit
+        // beside it.
+        let panel = if self.panel.is_some() {
+            super::panel::PANEL_PX
+        } else {
+            0.0
+        };
+        (f32::from(window.viewport_size().width) - sidebar - panel).max(1.0)
     }
 
     /// The pixel length of one period along the pan axis: the days' width
@@ -874,6 +936,16 @@ impl CalendarView {
                 )
             })
             .child(div().flex_1())
+            .when_some(self.status.notice.clone(), |e, notice| {
+                e.child(
+                    div()
+                        .debug_selector(|| "notice".into())
+                        .mr_3()
+                        .text_size(px(12.0))
+                        .text_color(p.foreground)
+                        .child(notice),
+                )
+            })
             .child(
                 div()
                     .text_size(px(12.0))
@@ -973,20 +1045,41 @@ fn drag_watch(cx: &mut Context<CalendarView>) -> impl IntoElement {
         |_, _, _| {},
         move |_, _, window, _| {
             let on_up = view.clone();
-            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
-                    let _ = on_up.update(cx, |v, cx| v.create_release(window, cx));
+                    let _ = on_up.update(cx, |v, cx| {
+                        v.create_release(window, cx);
+                        // Ctrl alone commits at once; Ctrl+Alt is the fine snap.
+                        let instant = e.modifiers.control && !e.modifiers.alt;
+                        v.event_drag_release(instant, window, cx);
+                    });
                 }
             });
             let on_move = view.clone();
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && e.pressed_button.is_none() {
-                    let _ = on_move.update(cx, |v, cx| {
-                        if v.create_drag.take().is_some() {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let _ = on_move.update(cx, |v, cx| {
+                    v.cursor = v.minute_at_point(e.position);
+                    if e.pressed_button.is_none() {
+                        // The button went up outside the window.
+                        if v.create_drag.take().is_some()
+                            | v.box_drag.take().is_some()
+                            | v.event_drag.take().is_some()
+                        {
                             cx.notify();
                         }
-                    });
-                }
+                    } else if e.pressed_button == Some(MouseButton::Left) && v.event_drag.is_some()
+                    {
+                        v.event_drag_to(e, cx);
+                    } else if e.pressed_button == Some(MouseButton::Left)
+                        && (v.box_drag.is_some()
+                            || matches!(v.create_drag, Some(CreateDrag::Timed { .. })))
+                    {
+                        v.grid_drag(e, cx);
+                    }
+                });
             });
         },
     )
@@ -1026,6 +1119,8 @@ impl Render for CalendarView {
         let zones = super::zones::dialog(self, cx);
         let picker = super::zones::picker(self, cx);
         let draft = super::create::panel(self, cx);
+        let ask = self.ask_panel(cx);
+        let event_panel = super::panel::render(self, cx);
         div()
             .relative()
             .on_action(cx.listener(|v, _: &ShowDay, _, cx| v.show(ViewKind::Days(1), cx)))
@@ -1071,7 +1166,109 @@ impl Render for CalendarView {
             .on_action(
                 cx.listener(|v, _: &TravelToZone, w, cx| v.open_picker(PickerMode::Travel, w, cx)),
             )
-            .on_action(cx.listener(|v, _: &TravelBack, _, cx| v.travel_back(cx)))
+            .on_action(cx.listener(|v, _: &TravelBack, _, cx| v.escape_grid(cx)))
+            .on_action(cx.listener(|v, _: &ToggleHoveredEvent, _, cx| v.toggle_hovered(cx)))
+            .on_action(cx.listener(|v, _: &SelectNextEvent, _, cx| v.step_selection(true, cx)))
+            .on_action(cx.listener(|v, _: &SelectPreviousEvent, _, cx| v.step_selection(false, cx)))
+            .on_action(cx.listener(|v, _: &SelectAllEvents, _, cx| v.select_all(cx)))
+            .on_action(cx.listener(|v, _: &DeleteEvents, w, cx| v.delete_selected(false, w, cx)))
+            .on_action(
+                cx.listener(|v, _: &DeleteEventsAtOnce, w, cx| v.delete_selected(true, w, cx)),
+            )
+            .on_action(cx.listener(|v, _: &Undo, w, cx| v.undo(w, cx)))
+            .on_action(cx.listener(|v, _: &DuplicateEvents, _, cx| v.duplicate_selected(cx)))
+            .on_action(cx.listener(|v, _: &CopyEvents, _, cx| v.copy_selected(cx)))
+            .on_action(cx.listener(|v, _: &CutEvents, w, cx| v.cut_selected(w, cx)))
+            .on_action(cx.listener(|v, _: &PasteEvents, _, cx| v.paste(cx)))
+            .on_action(cx.listener(|v, _: &OpenEvent, w, cx| v.open_selected(None, w, cx)))
+            .on_action(cx.listener(|v, _: &PanelEscape, w, cx| v.panel_escape(w, cx)))
+            .on_action(cx.listener(|v, _: &PanelUp, _, cx| v.list_step(false, cx)))
+            .on_action(cx.listener(|v, _: &PanelDown, _, cx| v.list_step(true, cx)))
+            .on_action(cx.listener(|v, _: &PanelEnter, w, cx| v.list_pick(w, cx)))
+            .on_action(
+                cx.listener(|v, _: &JoinCall, w, cx| v.chord_action(PanelAction::Join, w, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &EditTitle, w, cx| v.open_selected(Some(Field::Title), w, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &EditDay, w, cx| v.open_selected(Some(Field::Day), w, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &EditStart, w, cx| v.open_selected(Some(Field::Start), w, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &EditEnd, w, cx| v.open_selected(Some(Field::End), w, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &EditZone, w, cx| v.open_selected(Some(Field::Zone), w, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &EditAllDay, w, cx| v.chord_action(PanelAction::AllDay, w, cx)),
+            )
+            .on_action(cx.listener(|v, _: &EditRepeat, w, cx| {
+                v.open_selected(None, w, cx);
+                v.open_list(PanelList::Repeat(0), w, cx);
+            }))
+            .on_action(cx.listener(|v, _: &EditCalendar, w, cx| {
+                v.open_selected(None, w, cx);
+                v.open_list(PanelList::Calendar(0), w, cx);
+            }))
+            .on_action(
+                cx.listener(|v, _: &EditGuests, w, cx| v.open_selected(Some(Field::Guest), w, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &EditCall, w, cx| v.chord_action(PanelAction::Meet, w, cx)),
+            )
+            .on_action(cx.listener(|v, _: &EditLocation, w, cx| {
+                v.open_selected(Some(Field::Location), w, cx)
+            }))
+            .on_action(
+                cx.listener(|v, _: &EditLinks, w, cx| v.open_selected(Some(Field::Link), w, cx)),
+            )
+            .on_action(cx.listener(|v, _: &EditDescription, w, cx| {
+                v.open_selected(Some(Field::Description), w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &EditReminders, w, cx| {
+                v.open_selected(Some(Field::Reminders), w, cx)
+            }))
+            .on_action(
+                cx.listener(|v, _: &EditBusy, w, cx| v.chord_action(PanelAction::Busy, w, cx)),
+            )
+            .on_action(cx.listener(|v, _: &EditVisibility, w, cx| {
+                v.chord_action(PanelAction::Visibility, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &AnswerYes, w, cx| {
+                v.chord_action(PanelAction::Answer("accepted"), w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &AnswerNo, w, cx| {
+                v.chord_action(PanelAction::Answer("declined"), w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &AnswerMaybe, w, cx| {
+                v.chord_action(PanelAction::Answer("tentative"), w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &MailGuests, w, cx| {
+                v.chord_action(PanelAction::MailGuests, w, cx)
+            }))
+            .on_action(
+                cx.listener(|v, _: &OpenInGoogle, w, cx| {
+                    v.chord_action(PanelAction::OpenWeb, w, cx)
+                }),
+            )
+            .on_action(cx.listener(|v, _: &EventsEarlier, w, cx| v.nudge(-15, false, w, cx)))
+            .on_action(cx.listener(|v, _: &EventsLater, w, cx| v.nudge(15, false, w, cx)))
+            .on_action(cx.listener(|v, _: &EventsShorter, w, cx| v.nudge(-15, true, w, cx)))
+            .on_action(cx.listener(|v, _: &EventsLonger, w, cx| v.nudge(15, true, w, cx)))
+            .on_action(
+                cx.listener(|v, _: &EventsDayEarlier, w, cx| v.nudge(-24 * 60, false, w, cx)),
+            )
+            .on_action(cx.listener(|v, _: &EventsDayLater, w, cx| v.nudge(24 * 60, false, w, cx)))
+            .on_action(cx.listener(|v, _: &AskThis, _, cx| v.ask_scope(Scope::This, cx)))
+            .on_action(cx.listener(|v, _: &AskFollowing, _, cx| v.ask_scope(Scope::Following, cx)))
+            .on_action(cx.listener(|v, _: &AskAll, _, cx| v.ask_scope(Scope::All, cx)))
+            .on_action(cx.listener(|v, _: &AskNotify, _, cx| v.ask_toggle_notify(cx)))
+            .on_action(cx.listener(|v, _: &AskConfirm, w, cx| v.ask_confirm(w, cx)))
+            .on_action(cx.listener(|v, _: &AskCancel, w, cx| v.ask_cancel(w, cx)))
             .on_action(cx.listener(|v, _: &OpenTimeZones, w, cx| v.open_zones(w, cx)))
             .on_action(cx.listener(|v, _: &ZonesUp, _, cx| v.zones_step(false, cx)))
             .on_action(cx.listener(|v, _: &ZonesDown, _, cx| v.zones_step(true, cx)))
@@ -1178,6 +1375,8 @@ impl Render for CalendarView {
             .children(accounts)
             .children(zones)
             .children(picker)
+            .children(event_panel)
             .children(draft)
+            .children(ask)
     }
 }

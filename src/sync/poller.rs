@@ -22,8 +22,9 @@ use futures_lite::future;
 
 use super::schedule::{AccountState, Activity, PollConfig, Schedule, Target, Work};
 use super::{CalendarList, Error, PassOutcome, sync_calendar, sync_calendar_list};
-use crate::google::write::SendUpdates;
-use crate::google::{CalendarApi, Credentials, Transport};
+use crate::event::EventTime;
+use crate::google::write::{Etag, SendUpdates};
+use crate::google::{ApiError, CalendarApi, Credentials, Transport};
 use crate::store::{CalendarKey, Store};
 use serde_json::Value;
 
@@ -46,28 +47,82 @@ pub enum Command<T, C> {
     ForgetAccount {
         email: String,
     },
-    /// Creates an event the user made (see [`Insert`]); answered with
+    /// Carries out a write the user made (see [`Write`]); answered with
     /// [`Update::Written`]. Sent here so the write uses the account's
-    /// credentials and lands in the store between two sync steps.
-    Insert(Insert),
+    /// credentials and lands in the store between two sync steps, in the
+    /// order the user made them.
+    Write(Box<Write>),
     Activity(Activity),
     /// Polls at once: the user asked for a refresh, a push notification
     /// named a calendar, or the network came back.
     PollNow(Target),
 }
 
-/// A new event to create at Google.
+/// A write to one event at Google.
 #[derive(Debug, Clone)]
-pub struct Insert {
+pub struct Write {
     /// The app's number for the write, echoed in [`Update::Written`].
     pub request: u64,
     pub account: String,
     pub calendar: CalendarKey,
     pub calendar_id: String,
-    /// The client-chosen id ([`crate::google::write::new_event_id`]).
+    /// The event's id: a client-chosen one for an insert
+    /// ([`crate::google::write::new_event_id`]), an instance's
+    /// (`<master>_<start>`) for a change to one instance of a series.
     pub event_id: String,
-    pub body: Value,
+    pub op: WriteOp,
     pub send: SendUpdates,
+    /// The time the user saw the event at. A generated instance has no
+    /// version of its own to send `If-Match` with: Google's is read first,
+    /// and when its time is not this one (changed elsewhere since), the
+    /// write is a conflict instead of going over that change.
+    pub seen: Option<EventTime>,
+}
+
+/// What a [`Write`] does.
+#[derive(Debug, Clone)]
+pub enum WriteOp {
+    /// Creates the event `body`.
+    Insert { body: Value },
+    /// Changes the fields in `changes` of the version the user saw
+    /// (`etag`; `None` for an instance the series generates, which has no
+    /// version of its own until it is read, or for an event this poller
+    /// created: the version its insert made).
+    Patch {
+        etag: Option<String>,
+        changes: Value,
+    },
+    /// Deletes the version the user saw; `gone` is what the store keeps
+    /// in its place until the next poll (a cancellation: the row goes,
+    /// or a cancelled instance stays as a tombstone).
+    Delete { etag: Option<String>, gone: Value },
+    /// Moves the version the user saw to the calendar `destination`
+    /// (Google's id `destination_id`); the organiser becomes that
+    /// calendar. The store keeps it there and no longer here.
+    Move {
+        etag: Option<String>,
+        destination: CalendarKey,
+        destination_id: String,
+    },
+    /// "This and following": the series `master_id` takes
+    /// `master_changes` (its rule ends before the occurrence), then the
+    /// new series `body` is created under `event_id`. The new series goes
+    /// only when the master took the change; when it then fails, the
+    /// master gets `restore` back, so the series is whole either way.
+    Split {
+        master_id: String,
+        master_etag: Option<String>,
+        master_changes: Value,
+        restore: Value,
+        body: Value,
+    },
+    /// Takes a split back: deletes the new series `event_id`, then gives
+    /// the master `restore` (only when the delete went through).
+    Join {
+        master_id: String,
+        master_etag: Option<String>,
+        restore: Value,
+    },
 }
 
 /// What the poller tells the app.
@@ -109,10 +164,23 @@ pub enum Update {
     },
 }
 
+/// One own write of an event: the version it started from, and the one
+/// Google answered with.
+type VersionEdge = (Option<String>, String);
+
 pub struct Poller<T, C> {
     store: Store,
     schedule: Schedule,
     apis: HashMap<String, CalendarApi<T, C>>,
+    /// The versions this poller's own writes made of each event: the etag
+    /// a write was based on, and the one Google answered with. A user who
+    /// changes an event twice before the first answer arrives sends the
+    /// second change based on the version they saw; it goes out based on
+    /// the version the first change made, so it is no conflict, while a
+    /// change made elsewhere still is.
+    /// Every edge is a write that went through with `If-Match` (or an
+    /// insert), so following them never skips a change made elsewhere.
+    own_versions: HashMap<(CalendarKey, String), Vec<VersionEdge>>,
 }
 
 impl<T: Transport, C: Credentials> Poller<T, C> {
@@ -121,6 +189,7 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
             store,
             schedule: Schedule::new(config, activity),
             apis: HashMap::new(),
+            own_versions: HashMap::new(),
         }
     }
 
@@ -223,9 +292,9 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
                 )
                 .await?;
             }
-            Command::Insert(insert) => {
-                let request = insert.request;
-                let result = self.insert(insert).await;
+            Command::Write(write) => {
+                let request = write.request;
+                let result = self.write(*write).await;
                 send(updates, Update::Written { request, result }).await?;
             }
             Command::Activity(activity) => self.schedule.set_activity(activity),
@@ -234,48 +303,257 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
         Ok(())
     }
 
-    /// Sends an insert with the account's API and stores Google's answer.
-    /// A lost answer (network, 5xx) is sent once more: the client id makes
-    /// that safe, and it settles whether the event exists. Whatever the
-    /// outcome, the calendar is polled at once, so an event Google has
-    /// shows up even when its answer or the store write failed.
-    async fn insert(&mut self, insert: Insert) -> Result<(), Error> {
-        let Some(api) = self.apis.get_mut(&insert.account) else {
+    /// Sends a write with the account's API and stores Google's answer.
+    /// Whatever the outcome, the calendar is polled at once, so the store
+    /// follows Google even when an answer or the store write failed.
+    ///
+    /// An insert whose answer was lost (network, 5xx) is sent once more:
+    /// the client id makes that safe, and it settles whether the event
+    /// exists. Changes and deletes are not repeated after a lost answer
+    /// (the API repeats only what Google did not carry out); they send
+    /// `If-Match` with the version the user saw, and a 412 comes back as
+    /// a conflict, never sent again without it.
+    async fn write(&mut self, write: Write) -> Result<(), Error> {
+        if !self.apis.contains_key(&write.account) {
             return Err(Error::NotPolled {
-                account: insert.account,
+                account: write.account,
             });
-        };
-        let mut attempt = 0;
-        let event = loop {
-            attempt += 1;
-            match api
-                .insert(
-                    &insert.calendar_id,
-                    &insert.event_id,
-                    &insert.body,
-                    insert.send,
-                )
-                .await
-            {
-                Ok(event) => break Ok(event),
-                Err(e) if attempt == 1 && answer_lost(&e) => continue,
-                Err(e) => break Err(Error::Api(e)),
-            }
-        };
+        }
+        let (cal, id) = (write.calendar, write.event_id.clone());
+        let mut stored: Vec<(CalendarKey, Value)> = Vec::new();
+        let result = self.carry_out(&write, &mut stored).await;
         self.schedule.poll_now(
             &Target::Calendar {
-                account: insert.account.clone(),
-                key: insert.calendar,
+                account: write.account.clone(),
+                key: cal,
             },
             Instant::now(),
         );
-        // Created at Google: a store that could not keep it now gets it
-        // from the poll just asked for.
-        if let Ok(event) = event {
-            let _ = self.store.put_written(insert.calendar, event);
-            return Ok(());
+        if let WriteOp::Move { destination, .. } = &write.op {
+            self.schedule.poll_now(
+                &Target::Calendar {
+                    account: write.account.clone(),
+                    key: *destination,
+                },
+                Instant::now(),
+            );
         }
-        event.map(|_| ())
+        // Done at Google: a store that cannot keep an answer now gets it
+        // from the poll just asked for.
+        for (at, event) in stored {
+            let _ = self.store.put_written(at, event);
+        }
+        let _ = id;
+        result
+    }
+
+    /// The writes of `write` at Google; what the store should keep of
+    /// their answers goes to `stored`, even when a later step fails.
+    async fn carry_out(
+        &mut self,
+        write: &Write,
+        stored: &mut Vec<(CalendarKey, Value)>,
+    ) -> Result<(), Error> {
+        let (cal, id, send) = (write.calendar, write.event_id.as_str(), write.send);
+        let calendar_id = write.calendar_id.as_str();
+        match &write.op {
+            WriteOp::Insert { body } => {
+                let event = self.insert_once(write, id, body).await?;
+                stored.push((cal, event));
+            }
+            WriteOp::Patch { etag, changes } => {
+                let event = self
+                    .patch_seen(write, id, etag.clone(), write.seen.as_ref(), changes)
+                    .await?;
+                stored.push((cal, event));
+            }
+            WriteOp::Delete { etag, gone } => {
+                let v = self
+                    .version_for(write, id, etag.clone(), write.seen.as_ref())
+                    .await?;
+                self.api(write)?
+                    .delete(calendar_id, id, &v, send)
+                    .await
+                    .map_err(Error::Api)?;
+                stored.push((cal, gone.clone()));
+            }
+            WriteOp::Move {
+                etag,
+                destination,
+                destination_id,
+            } => {
+                let v = self
+                    .version_for(write, id, etag.clone(), write.seen.as_ref())
+                    .await?;
+                let event = self
+                    .api(write)?
+                    .move_event(calendar_id, id, &v, destination_id, send)
+                    .await
+                    .map_err(Error::Api)?;
+                if let Some(to) = Etag::of(&event) {
+                    self.record(*destination, id, &[etag.clone(), Some(v.0)], to.0);
+                }
+                // Gone from here; Google's version is there.
+                stored.push((cal, serde_json::json!({"id": id, "status": "cancelled"})));
+                stored.push((*destination, event));
+            }
+            WriteOp::Split {
+                master_id,
+                master_etag,
+                master_changes,
+                restore,
+                body,
+            } => {
+                let cut = self
+                    .patch_seen(write, master_id, master_etag.clone(), None, master_changes)
+                    .await?;
+                let cut_version = Etag::of(&cut).map(|e| e.0);
+                stored.push((cal, cut));
+                match self.insert_once(write, id, body).await {
+                    Ok(event) => stored.push((cal, event)),
+                    Err(error) => {
+                        // The series must not stay cut short: whole again.
+                        let back = self
+                            .patch_seen(write, master_id, cut_version, None, restore)
+                            .await;
+                        return match back {
+                            Ok(event) => {
+                                stored.push((cal, event));
+                                Err(error)
+                            }
+                            Err(_) => Err(Error::HalfDone {
+                                what: format!(
+                                    "the series ends before this event, but its rest could not be created ({error})"
+                                ),
+                            }),
+                        };
+                    }
+                }
+            }
+            WriteOp::Join {
+                master_id,
+                master_etag,
+                restore,
+            } => {
+                let v = self.version_for(write, id, None, None).await?;
+                self.api(write)?
+                    .delete(calendar_id, id, &v, send)
+                    .await
+                    .map_err(Error::Api)?;
+                stored.push((cal, serde_json::json!({"id": id, "status": "cancelled"})));
+                match self
+                    .patch_seen(write, master_id, master_etag.clone(), None, restore)
+                    .await
+                {
+                    Ok(event) => stored.push((cal, event)),
+                    Err(error) => {
+                        return Err(Error::HalfDone {
+                            what: format!(
+                                "the later series is gone, but the earlier one could not be made whole again ({error})"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn api(&mut self, write: &Write) -> Result<&mut CalendarApi<T, C>, Error> {
+        self.apis
+            .get_mut(&write.account)
+            .ok_or_else(|| Error::NotPolled {
+                account: write.account.clone(),
+            })
+    }
+
+    /// Creates `body` under `id`; a lost answer is sent once more (the
+    /// client id makes that safe).
+    async fn insert_once(&mut self, write: &Write, id: &str, body: &Value) -> Result<Value, Error> {
+        let (cal, send) = (write.calendar, write.send);
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            match self
+                .api(write)?
+                .insert(&write.calendar_id, id, body, send)
+                .await
+            {
+                Ok(event) => {
+                    // Undoing it later deletes this version.
+                    if let Some(to) = Etag::of(&event) {
+                        self.record(cal, id, &[None], to.0);
+                    }
+                    return Ok(event);
+                }
+                Err(e) if attempt == 1 && answer_lost(&e) => continue,
+                Err(e) => return Err(Error::Api(e)),
+            }
+        }
+    }
+
+    /// Patches `id` at the version the user saw (`etag`, else read and
+    /// checked against `seen`).
+    async fn patch_seen(
+        &mut self,
+        write: &Write,
+        id: &str,
+        etag: Option<String>,
+        seen: Option<&EventTime>,
+        changes: &Value,
+    ) -> Result<Value, Error> {
+        let v = self.version_for(write, id, etag.clone(), seen).await?;
+        let event = self
+            .api(write)?
+            .patch(&write.calendar_id, id, &v, changes, write.send)
+            .await
+            .map_err(Error::Api)?;
+        if let Some(to) = Etag::of(&event) {
+            self.record(write.calendar, id, &[etag, Some(v.0)], to.0);
+        }
+        Ok(event)
+    }
+
+    /// The version to send `If-Match` with: the one the user saw, past
+    /// this poller's own later writes; for a generated instance (none of
+    /// its own yet) Google's, when it is still at the time `seen`.
+    async fn version_for(
+        &mut self,
+        write: &Write,
+        id: &str,
+        etag: Option<String>,
+        seen: Option<&EventTime>,
+    ) -> Result<Etag, Error> {
+        let current = self.current(write.calendar, id, etag);
+        let calendar_id = write.calendar_id.clone();
+        version(self.api(write)?, &calendar_id, id, current, seen).await
+    }
+
+    /// `etag` past the poller's own writes that started from it.
+    fn current(&self, cal: CalendarKey, id: &str, etag: Option<String>) -> Option<String> {
+        let Some(edges) = self.own_versions.get(&(cal, id.to_owned())) else {
+            return etag;
+        };
+        let mut etag = etag;
+        // Each edge at most once: a cycle cannot loop.
+        for _ in 0..edges.len() {
+            match edges.iter().rev().find(|(from, _)| *from == etag) {
+                Some((_, to)) if etag.as_deref() != Some(to.as_str()) => etag = Some(to.clone()),
+                _ => break,
+            }
+        }
+        etag
+    }
+
+    /// The write on `id` that started from each of `from` made `to`.
+    fn record(&mut self, cal: CalendarKey, id: &str, from: &[Option<String>], to: String) {
+        let edges = self.own_versions.entry((cal, id.to_owned())).or_default();
+        for f in from {
+            if f.as_deref() != Some(to.as_str()) {
+                edges.retain(|(old, _)| old != f);
+                edges.push((f.clone(), to.clone()));
+            }
+        }
     }
 
     /// The account's calendars the store already has, so polling starts
@@ -366,6 +644,42 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
 /// retry moving is not news).
 fn same_state(before: Option<&AccountState>, after: &AccountState) -> bool {
     before.is_some_and(|before| std::mem::discriminant(before) == std::mem::discriminant(after))
+}
+
+/// The version to send `If-Match` with: `known`, or for a generated
+/// instance (no version of its own yet) the one Google has now, when the
+/// instance is still at the time the user saw (`seen`); one changed
+/// elsewhere since is a conflict.
+async fn version<T: Transport, C: Credentials>(
+    api: &mut CalendarApi<T, C>,
+    calendar_id: &str,
+    event_id: &str,
+    known: Option<String>,
+    seen: Option<&EventTime>,
+) -> Result<Etag, Error> {
+    if let Some(etag) = known {
+        return Ok(Etag(etag));
+    }
+    let event = api
+        .event(calendar_id, event_id)
+        .await?
+        .filter(|e| e["status"] != "cancelled")
+        .ok_or(Error::Api(ApiError::NotFound))?;
+    if let Some(seen) = seen {
+        let now = match crate::event::Change::from_google(event.clone(), None) {
+            Ok(crate::event::Change::Upsert(e)) => Some(e.time),
+            _ => None,
+        };
+        let instants = |t: &EventTime| match t {
+            EventTime::Timed { start, end, .. } => (Some((*start, *end)), None),
+            EventTime::AllDay { start, end } => (None, Some((*start, *end))),
+        };
+        if now.as_ref().map(instants) != Some(instants(seen)) {
+            return Err(Error::Api(ApiError::Conflict));
+        }
+    }
+    Etag::of(&event)
+        .ok_or_else(|| Error::Api(ApiError::BadResponse("an event without an etag".into())))
 }
 
 /// Whether a write may have been carried out although no answer said so.
@@ -695,17 +1009,20 @@ mod tests {
             .cloned()
             .unwrap();
         let insert = |request, account: &str| {
-            Command::Insert(Insert {
+            Command::Write(Box::new(Write {
                 request,
                 account: account.into(),
                 calendar,
                 calendar_id: entry.id.clone(),
                 event_id: "abcdefghij".into(),
-                body: serde_json::json!({"summary": "new",
+                op: WriteOp::Insert {
+                    body: serde_json::json!({"summary": "new",
                     "start": {"dateTime": "2026-11-17T09:00:00+01:00"},
                     "end": {"dateTime": "2026-11-17T09:30:00+01:00"}}),
+                },
                 send: SendUpdates::None,
-            })
+                seen: None,
+            }))
         };
         commands.send_blocking(insert(7, ACCOUNT)).unwrap();
         assert!(matches!(
@@ -758,17 +1075,20 @@ mod tests {
         };
         let (calendar, entry) = list.calendars[0].clone();
         commands
-            .send_blocking(Command::Insert(Insert {
+            .send_blocking(Command::Write(Box::new(Write {
                 request: 1,
                 account: ACCOUNT.into(),
                 calendar,
                 calendar_id: entry.id.clone(),
                 event_id: "abcdefghij".into(),
-                body: serde_json::json!({"summary": "x",
+                op: WriteOp::Insert {
+                    body: serde_json::json!({"summary": "x",
                     "start": {"dateTime": "2026-11-17T09:00:00+01:00"},
                     "end": {"dateTime": "2026-11-17T09:30:00+01:00"}}),
+                },
                 send: SendUpdates::None,
-            }))
+                seen: None,
+            })))
             .unwrap();
         assert!(matches!(
             next(&updates),
@@ -782,6 +1102,274 @@ mod tests {
         assert_eq!(sent[0].body, sent[1].body);
         // The calendar is polled at once after the write.
         assert!(matches!(next(&updates), Update::Pass { .. }));
+        stop(commands, handle);
+    }
+
+    #[test]
+    fn changes_send_the_version_seen_and_follow_their_own_versions() {
+        let google = FakeGoogle::new(|r| match r.path.as_str() {
+            "/users/me/calendarList" => ok(calendar_list(&[ACCOUNT])),
+            path if path.ends_with("/events") => ok(last_page(
+                vec![timed(
+                    "a",
+                    "2026-11-16T09:00:00+01:00",
+                    "2026-11-16T10:00:00+01:00",
+                )],
+                "s1",
+            )),
+            // A generated instance, read for its version.
+            path if path.ends_with("/events/s_20261117T080000Z") => {
+                let mut e = timed(
+                    "s_20261117T080000Z",
+                    "2026-11-17T09:00:00+01:00",
+                    "2026-11-17T10:00:00+01:00",
+                );
+                e["etag"] = "\"i1\"".into();
+                ok(e)
+            }
+            other => panic!("unexpected request {other}"),
+        });
+        let mut version = 1;
+        google.answer_writes(move |w| match (w.method.as_str(), w.if_match.as_deref()) {
+            (_, Some("\"elsewhere\"")) => status(412, "conditionNotMet"),
+            ("PATCH", Some(_)) => {
+                version += 1;
+                let mut e: serde_json::Value =
+                    serde_json::from_str(w.body.as_deref().unwrap()).unwrap();
+                e["id"] = "a".into();
+                e["status"] = "confirmed".into();
+                e["etag"] = format!("\"{version}\"").into();
+                e["start"] = serde_json::json!({"dateTime": "2026-11-16T11:00:00+01:00"});
+                e["end"] = serde_json::json!({"dateTime": "2026-11-16T12:00:00+01:00"});
+                ok(e)
+            }
+            ("DELETE", Some(_)) => ok(serde_json::json!({})),
+            other => panic!("unexpected write {other:?}"),
+        });
+        let (commands, updates, handle) = start();
+        add(&commands, &google, FakeCredentials::default());
+        let first = take(&updates, 3);
+        let Update::CalendarList { list, .. } = &first[1] else {
+            panic!("expected the calendar list");
+        };
+        let (calendar, entry) = list.calendars[0].clone();
+        let write = |request, event_id: &str, op| {
+            Command::Write(Box::new(Write {
+                request,
+                account: ACCOUNT.into(),
+                calendar,
+                calendar_id: entry.id.clone(),
+                event_id: event_id.into(),
+                op,
+                send: SendUpdates::None,
+                seen: None,
+            }))
+        };
+        let patch = |etag: Option<&str>| WriteOp::Patch {
+            etag: etag.map(str::to_owned),
+            changes: serde_json::json!({"summary": "moved"}),
+        };
+        let if_match = |n: usize| google.sent.lock().unwrap()[n].if_match.clone();
+
+        // Two changes made on the version the user saw ("1"): the second
+        // goes out on the version the first one made.
+        commands
+            .send_blocking(write(1, "a", patch(Some("\"1\""))))
+            .unwrap();
+        commands
+            .send_blocking(write(2, "a", patch(Some("\"1\""))))
+            .unwrap();
+        for request in [1, 2] {
+            let Update::Written { request: r, result } = written(&updates) else {
+                unreachable!()
+            };
+            assert_eq!((r, result.is_ok()), (request, true));
+        }
+        assert_eq!(if_match(0).as_deref(), Some("\"1\""));
+        assert_eq!(if_match(1).as_deref(), Some("\"2\""));
+
+        // A version changed elsewhere is a conflict, not sent again.
+        commands
+            .send_blocking(write(3, "a", patch(Some("\"elsewhere\""))))
+            .unwrap();
+        assert!(matches!(
+            written(&updates),
+            Update::Written {
+                request: 3,
+                result: Err(Error::Api(ApiError::Conflict))
+            }
+        ));
+        assert_eq!(google.sent.lock().unwrap().len(), 3);
+
+        // A generated instance: its version is read first.
+        commands
+            .send_blocking(write(4, "s_20261117T080000Z", patch(None)))
+            .unwrap();
+        assert!(matches!(
+            written(&updates),
+            Update::Written {
+                request: 4,
+                result: Ok(())
+            }
+        ));
+        assert_eq!(if_match(3).as_deref(), Some("\"i1\""));
+
+        // A delete of what the user saw goes out on the newest own version.
+        commands
+            .send_blocking(write(
+                5,
+                "a",
+                WriteOp::Delete {
+                    etag: Some("\"1\"".into()),
+                    gone: serde_json::json!({"id": "a", "status": "cancelled"}),
+                },
+            ))
+            .unwrap();
+        assert!(matches!(
+            written(&updates),
+            Update::Written {
+                request: 5,
+                result: Ok(())
+            }
+        ));
+        assert_eq!(if_match(4).as_deref(), Some("\"3\""));
+        assert!(
+            google
+                .sent
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|w| w.url.contains("sendUpdates=none")),
+            "every write says whom to tell"
+        );
+        stop(commands, handle);
+    }
+
+    #[test]
+    fn a_split_creates_the_rest_only_after_the_cut_and_undoes_the_cut_when_it_cannot() {
+        let google = FakeGoogle::new(|r| match r.path.as_str() {
+            "/users/me/calendarList" => ok(calendar_list(&[ACCOUNT])),
+            path if path.ends_with("/events") => ok(last_page(vec![], "s1")),
+            // The instance was moved elsewhere to 10:00 since the user saw it.
+            path if path.ends_with("/events/m_20261117T080000Z") => ok(timed(
+                "m_20261117T080000Z",
+                "2026-11-17T10:00:00+01:00",
+                "2026-11-17T11:00:00+01:00",
+            )),
+            other => panic!("unexpected request {other}"),
+        });
+        google.answer_writes(|w| match (w.method.as_str(), w.if_match.as_deref()) {
+            ("PATCH", Some("\"stale\"")) => status(412, "conditionNotMet"),
+            ("PATCH", Some("\"m1\"")) => ok(serde_json::json!({"id": "m", "etag": "\"m2\"",
+                "status": "confirmed", "recurrence": ["RRULE:FREQ=DAILY;UNTIL=20261116T225959Z"],
+                "start": {"dateTime": "2026-11-01T09:00:00+01:00"},
+                "end": {"dateTime": "2026-11-01T10:00:00+01:00"}})),
+            ("PATCH", Some("\"m2\"")) => ok(serde_json::json!({"id": "m", "etag": "\"m3\"",
+                "status": "confirmed", "recurrence": ["RRULE:FREQ=DAILY"],
+                "start": {"dateTime": "2026-11-01T09:00:00+01:00"},
+                "end": {"dateTime": "2026-11-01T10:00:00+01:00"}})),
+            ("POST", None) => status(400, "invalid"),
+            other => panic!("unexpected write {other:?}"),
+        });
+        let (commands, updates, handle) = start();
+        add(&commands, &google, FakeCredentials::default());
+        let first = take(&updates, 3);
+        let Update::CalendarList { list, .. } = &first[1] else {
+            panic!("expected the calendar list");
+        };
+        let (calendar, entry) = list.calendars[0].clone();
+        let split = |request, master_etag: &str| {
+            Command::Write(Box::new(Write {
+                request,
+                account: ACCOUNT.into(),
+                calendar,
+                calendar_id: entry.id.clone(),
+                event_id: "abcdefghij".into(),
+                op: WriteOp::Split {
+                    master_id: "m".into(),
+                    master_etag: Some(master_etag.into()),
+                    master_changes: serde_json::json!({"recurrence": ["RRULE:FREQ=DAILY;UNTIL=20261116T225959Z"]}),
+                    restore: serde_json::json!({"recurrence": ["RRULE:FREQ=DAILY"]}),
+                    body: serde_json::json!({"summary": "rest"}),
+                },
+                send: SendUpdates::None,
+                seen: None,
+            }))
+        };
+        let sent = || google.sent.lock().unwrap().clone();
+
+        // The master changed elsewhere: a conflict, and no new series.
+        commands.send_blocking(split(1, "\"stale\"")).unwrap();
+        assert!(matches!(
+            written(&updates),
+            Update::Written {
+                request: 1,
+                result: Err(Error::Api(ApiError::Conflict))
+            }
+        ));
+        assert_eq!(sent().len(), 1);
+
+        // The rest cannot be created: the master is made whole again, on
+        // the version the cut made.
+        commands.send_blocking(split(2, "\"m1\"")).unwrap();
+        assert!(matches!(
+            written(&updates),
+            Update::Written {
+                request: 2,
+                result: Err(Error::Api(_))
+            }
+        ));
+        let sent_now = sent();
+        assert_eq!(sent_now.len(), 4);
+        assert_eq!(sent_now[2].method.as_str(), "POST");
+        assert_eq!(sent_now[3].if_match.as_deref(), Some("\"m2\""));
+        assert!(
+            sent_now[3]
+                .body
+                .as_deref()
+                .unwrap()
+                .contains("FREQ=DAILY\"")
+        );
+
+        // An instance changed elsewhere since the user saw it at 09:00.
+        let seen = |h: i8| {
+            let at = |h: i8| {
+                jiff::civil::date(2026, 11, 17)
+                    .at(h, 0, 0, 0)
+                    .to_zoned(jiff::tz::TimeZone::get("Europe/Prague").unwrap())
+                    .unwrap()
+                    .timestamp()
+            };
+            EventTime::Timed {
+                start: at(h),
+                end: at(h + 1),
+                start_zone: None,
+                end_zone: None,
+            }
+        };
+        commands
+            .send_blocking(Command::Write(Box::new(Write {
+                request: 3,
+                account: ACCOUNT.into(),
+                calendar,
+                calendar_id: entry.id.clone(),
+                event_id: "m_20261117T080000Z".into(),
+                op: WriteOp::Patch {
+                    etag: None,
+                    changes: serde_json::json!({"summary": "x"}),
+                },
+                send: SendUpdates::None,
+                seen: Some(seen(9)),
+            })))
+            .unwrap();
+        assert!(matches!(
+            written(&updates),
+            Update::Written {
+                request: 3,
+                result: Err(Error::Api(ApiError::Conflict))
+            }
+        ));
+        assert_eq!(sent().len(), 4, "nothing written over it");
         stop(commands, handle);
     }
 

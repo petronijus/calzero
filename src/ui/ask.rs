@@ -1,0 +1,910 @@
+//! The question a change asks before it goes to Google: for an occurrence
+//! of a series, which instances it changes (this event, this and the
+//! following ones, all of them), and for an event with guests, whether
+//! they are told by e-mail. Asked every time; `Enter` takes the choice,
+//! `Esc` drops the change. `T`, `F` and `A` pick the instances, `S`
+//! switches the e-mail. A change made with `Ctrl` held skips the question
+//! (this event, nobody told).
+//!
+//! "All events" moves the series' master by the same amount as the
+//! instance (and gives it the instance's new length); "this and
+//! following" ends the series before the instance and starts a new one
+//! there with the rest (`chronos::view::edit::cut_series`). Both read the
+//! master's stored version first, off the UI thread, and send `If-Match`
+//! with it.
+
+use chronos::event::{EventTime, OriginalStart};
+use chronos::google::write::{SendUpdates, new_event_id};
+use chronos::sync::poller::WriteOp;
+use chronos::view::edit::{self, CutError, Target};
+use chronos::view::occurrence::Occurrence;
+use chronos::view::selection::EventKey;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use serde_json::{Value, json};
+
+use super::ASK_CONTEXT;
+use super::calendar::CalendarView;
+use super::edit::{FieldEdit, Planned, Shown, title_of};
+use super::style::{self, palette};
+use super::widgets;
+
+/// Which instances of a series a change touches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    This,
+    Following,
+    All,
+}
+
+/// The change waiting for the answer.
+pub enum Asked {
+    Times(Vec<(EventKey, Occurrence, Target, EventTime)>),
+    Delete(Vec<(EventKey, Occurrence, Target)>),
+    /// A field from the event panel.
+    Fields(Vec<(EventKey, Occurrence, Target)>, Box<FieldEdit>),
+    /// Taking back a change the guests were told of.
+    Undo(Vec<Planned>),
+}
+
+/// The open question.
+pub struct Ask {
+    pub asked: Asked,
+    /// Some target is an occurrence of a series.
+    pub recurring: bool,
+    /// Some target has other guests.
+    pub guests: bool,
+    pub scope: Scope,
+    /// The change has one scope only (a series' rule: all of it); only
+    /// whom to tell is asked.
+    pub forced: Option<Scope>,
+    /// Tell the guests by e-mail.
+    pub notify: bool,
+    pub focus: FocusHandle,
+    back: FocusHandle,
+}
+
+impl CalendarView {
+    pub(super) fn ask_times(
+        &mut self,
+        plan: Vec<(EventKey, Occurrence, Target, EventTime)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let targets: Vec<&Target> = plan.iter().map(|(_, _, t, _)| t).collect();
+        self.open_ask(Asked::Times(plan.clone()), &targets, window, cx);
+    }
+
+    pub(super) fn ask_delete(
+        &mut self,
+        plan: Vec<(EventKey, Occurrence, Target)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let targets: Vec<&Target> = plan.iter().map(|(_, _, t)| t).collect();
+        self.open_ask(Asked::Delete(plan.clone()), &targets, window, cx);
+    }
+
+    pub(super) fn ask_fields(
+        &mut self,
+        plan: Vec<(EventKey, Occurrence, Target)>,
+        edit: FieldEdit,
+        rule_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let targets: Vec<&Target> = plan.iter().map(|(_, _, t)| t).collect();
+        let asks_notify = edit.asks_notify;
+        self.open_ask(
+            Asked::Fields(plan.clone(), Box::new(edit)),
+            &targets,
+            window,
+            cx,
+        );
+        if let Some(ask) = &mut self.ask {
+            // Guests coming or going: whether to e-mail them is asked.
+            ask.guests |= asks_notify;
+            if rule_only {
+                ask.recurring = false;
+                ask.forced = Some(Scope::All);
+            }
+        }
+    }
+
+    /// `Ctrl+Z` of a change the guests were e-mailed about: whether they
+    /// are told of its undoing (off unless chosen).
+    pub(super) fn ask_undo(
+        &mut self,
+        writes: Vec<Planned>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        let back = self.focus_to_return(window, cx);
+        window.focus(&focus, cx);
+        self.ask = Some(Ask {
+            asked: Asked::Undo(writes),
+            recurring: false,
+            guests: true,
+            scope: Scope::This,
+            forced: Some(Scope::This),
+            notify: false,
+            focus,
+            back,
+        });
+        cx.notify();
+    }
+
+    /// Where the keyboard goes back to after the question: the event panel
+    /// when it was there, else as [`Self::current_focus`] says.
+    fn focus_to_return(&self, window: &Window, cx: &App) -> FocusHandle {
+        match &self.panel {
+            Some(p) if p.focus.contains_focused(window, cx) => p.focus.clone(),
+            _ => self.current_focus(window),
+        }
+    }
+
+    fn open_ask(
+        &mut self,
+        asked: Asked,
+        targets: &[&Target],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        let back = self.focus_to_return(window, cx);
+        window.focus(&focus, cx);
+        // A series shown by its master alone has no single instance to
+        // change: only the whole of it.
+        let whole = targets.iter().any(|t| t.unexpanded_series);
+        self.ask = Some(Ask {
+            asked,
+            recurring: !whole && targets.iter().any(|t| t.is_recurring()),
+            guests: targets.iter().any(|t| t.edit.guests > 0),
+            scope: Scope::This,
+            forced: whole.then_some(Scope::All),
+            notify: false,
+            focus,
+            back,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn ask_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        if let Some(ask) = &mut self.ask
+            && ask.recurring
+        {
+            ask.scope = scope;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn ask_toggle_notify(&mut self, cx: &mut Context<Self>) {
+        if let Some(ask) = &mut self.ask
+            && ask.guests
+        {
+            ask.notify = !ask.notify;
+            cx.notify();
+        }
+    }
+
+    /// `Esc`: the change is dropped; nothing was sent.
+    pub(super) fn ask_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ask) = self.ask.take() {
+            window.focus(&ask.back, cx);
+            cx.notify();
+        }
+    }
+
+    /// `Enter`: the change goes as chosen.
+    pub(super) fn ask_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ask) = self.ask.take() else {
+            return;
+        };
+        window.focus(&ask.back, cx);
+        let send = if ask.notify {
+            SendUpdates::All
+        } else {
+            SendUpdates::None
+        };
+        match (ask.asked, ask.forced.unwrap_or(ask.scope)) {
+            (Asked::Times(plan), Scope::This) => self.commit_times(plan, send, cx),
+            (Asked::Delete(plan), Scope::This) => self.delete_later(plan, send, cx),
+            (Asked::Fields(plan, edit), Scope::This) => self.commit_fields(plan, *edit, send, cx),
+            (Asked::Fields(plan, edit), scope) => self.series_fields(plan, *edit, scope, send, cx),
+            (Asked::Undo(writes), _) => self.send_back(writes, send, cx),
+            (asked, scope) => self.series_change(asked, scope, send, cx),
+        }
+        cx.notify();
+    }
+
+    /// "This and following" or "all": reads the masters off the UI
+    /// thread, then sends what each change makes of its series. Targets
+    /// that are not in a series change alone.
+    fn series_change(
+        &mut self,
+        asked: Asked,
+        scope: Scope,
+        send: SendUpdates,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let (alone, series): (Vec<Item>, Vec<Item>) = match asked {
+            Asked::Times(plan) => plan
+                .into_iter()
+                .map(|(k, o, t, to)| Item {
+                    key: k,
+                    o,
+                    t,
+                    to: Some(to),
+                })
+                .partition(|i| !i.t.is_recurring()),
+            Asked::Delete(plan) => plan
+                .into_iter()
+                .map(|(k, o, t)| Item {
+                    key: k,
+                    o,
+                    t,
+                    to: None,
+                })
+                .partition(|i| !i.t.is_recurring()),
+            Asked::Fields(plan, edit) => {
+                self.series_fields(plan, *edit, scope, send, cx);
+                return;
+            }
+            Asked::Undo(writes) => {
+                self.send_back(writes, send, cx);
+                return;
+            }
+        };
+        let (times, deletes): (Vec<Item>, Vec<Item>) =
+            alone.into_iter().partition(|i| i.to.is_some());
+        self.commit_times(
+            times
+                .into_iter()
+                .map(|i| (i.key, i.o, i.t, i.to.unwrap_or_else(|| unreachable!())))
+                .collect(),
+            send,
+            cx,
+        );
+        self.delete_later(
+            deletes.into_iter().map(|i| (i.key, i.o, i.t)).collect(),
+            send,
+            cx,
+        );
+        if series.is_empty() {
+            return;
+        }
+        let wanted: Vec<(chronos::store::CalendarKey, String)> =
+            series.iter().map(|i| (i.t.cal, master_id(&i.t))).collect();
+        let task = cx.spawn(async move |this, cx| {
+            let masters = cx
+                .background_executor()
+                .spawn(async move {
+                    wanted
+                        .into_iter()
+                        .map(|(cal, id)| library.series_master(cal, &id).ok().flatten())
+                        .collect::<Vec<Option<(Value, Vec<OriginalStart>)>>>()
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                for (item, master) in series.into_iter().zip(masters) {
+                    v.series_item(item, master, scope, send, cx);
+                }
+                cx.notify();
+            });
+        });
+        self._series_tasks.push(task);
+    }
+
+    /// One occurrence's change to its whole series, or to the rest of it.
+    fn series_item(
+        &mut self,
+        i: Item,
+        master: Option<(Value, Vec<OriginalStart>)>,
+        scope: Scope,
+        send: SendUpdates,
+        cx: &mut Context<Self>,
+    ) {
+        let title = title_of(&i.o);
+        let zone_name = self.row(i.t.cal).and_then(|r| r.time_zone.clone());
+        let zone = zone_name
+            .as_deref()
+            .and_then(|z| jiff::tz::TimeZone::get(z).ok())
+            .unwrap_or_else(|| self.zone.clone());
+        let fail = |v: &mut Self, why: &str| {
+            v.status
+                .write_errors
+                .insert("event", format!("{title} was not changed: {why}"));
+        };
+        let Some((master, excluded)) = master.filter(|(m, _)| m["status"] != "cancelled") else {
+            fail(
+                self,
+                "its series is not stored here yet; try again after the next sync",
+            );
+            return;
+        };
+        let master_id = master_id(&i.t);
+        let etag = master
+            .get("etag")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let Some(master_time) = edit::time_of(&master, zone_name.as_deref()) else {
+            fail(self, "its series could not be read");
+            return;
+        };
+        let recurrence: Vec<String> = master
+            .get("recurrence")
+            .and_then(Value::as_array)
+            .map(|l| {
+                l.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let lands = i.to.clone().unwrap_or_else(|| i.o.time.clone());
+        let cut = match (scope, i.t.original_start) {
+            (Scope::Following, Some(at)) => {
+                match edit::cut_series(&recurrence, &master_time, at, &lands, &excluded, &zone) {
+                    Ok(cut) => Some(cut),
+                    // From the first instance on is the whole series.
+                    Err(CutError::AtFirst) => None,
+                    Err(CutError::Unsupported(why)) => {
+                        fail(self, &format!("its repeat rule cannot be split ({why})"));
+                        return;
+                    }
+                }
+            }
+            _ => None,
+        };
+        let key = i.key.clone();
+        let master_write = |op: WriteOp, shown: Shown| Planned {
+            key: key.clone(),
+            cal: i.t.cal,
+            event_id: master_id.clone(),
+            op,
+            shown,
+            title: title.clone(),
+        };
+        match (i.to, cut) {
+            // The rest of the series moves: the master ends before this
+            // instance, a new series goes on from its new time.
+            (Some(to), Some(cut)) => {
+                let Ok(new_id) = new_event_id() else {
+                    fail(self, "no event id could be made");
+                    return;
+                };
+                let body = edit::following_body(&master, cut.following, &to, zone_name.as_deref());
+                let (write, undo) = split(
+                    &i.key,
+                    i.t.cal,
+                    &master_id,
+                    etag,
+                    cut.master,
+                    recurrence,
+                    new_id,
+                    body,
+                    (Shown::Time(to), Shown::Time(i.o.time.clone())),
+                    &title,
+                );
+                self.send_planned(vec![write], send, Some(vec![undo]), cx);
+            }
+            // The whole series moves by as much as this instance did and
+            // takes its new length.
+            (Some(to), None) => {
+                let Some(moved) = shifted_like(&master_time, &i.o.time, &to, &zone) else {
+                    fail(self, "its new time is out of range");
+                    return;
+                };
+                // On another day the rule's days move too.
+                let from = match i.o.time {
+                    EventTime::Timed { start, .. } => OriginalStart::Timed(start),
+                    EventTime::AllDay { start, .. } => OriginalStart::AllDay(start),
+                };
+                let (by, days, month_changes) = edit::instance_moved(from, &to, &zone);
+                let rule = match edit::shift_recurrence(&recurrence, by, days, month_changes, &zone)
+                {
+                    Ok(rule) => rule,
+                    Err(CutError::Unsupported(why)) => {
+                        fail(
+                            self,
+                            &format!("its repeat rule cannot move with it ({why})"),
+                        );
+                        return;
+                    }
+                    Err(CutError::AtFirst) => recurrence.clone(),
+                };
+                // Its deleted and changed instances stay out at their new
+                // slots.
+                let mut rule = rule;
+                rule.extend(edit::exdates_moved(&excluded, by, &zone));
+                let mut changes = edit::time_changes(&moved, zone_name.as_deref());
+                let mut back = edit::time_changes(&master_time, zone_name.as_deref());
+                if rule != recurrence {
+                    changes["recurrence"] = json!(rule);
+                    back["recurrence"] = json!(recurrence);
+                }
+                let write = master_write(
+                    WriteOp::Patch {
+                        etag: etag.clone(),
+                        changes,
+                    },
+                    Shown::Time(to),
+                );
+                let undo = master_write(
+                    WriteOp::Patch {
+                        etag,
+                        changes: back,
+                    },
+                    Shown::Time(i.o.time.clone()),
+                );
+                self.send_planned(vec![write], send, Some(vec![undo]), cx);
+            }
+            // The series ends before this instance.
+            (None, Some(cut)) => {
+                let write = master_write(
+                    WriteOp::Patch {
+                        etag,
+                        changes: json!({"recurrence": cut.master}),
+                    },
+                    Shown::Removed,
+                );
+                self.hold_deletes(vec![write], send, cx);
+            }
+            // The whole series goes.
+            (None, None) => {
+                let write = master_write(
+                    WriteOp::Delete {
+                        etag,
+                        gone: json!({"id": master_id, "status": "cancelled"}),
+                    },
+                    Shown::Removed,
+                );
+                self.hold_deletes(vec![write], send, cx);
+            }
+        }
+    }
+
+    /// A panel field changed on occurrences of series: their masters are
+    /// read off the UI thread, then each change goes to the whole series
+    /// or, cut at the occurrence, to a new series of the rest. Targets
+    /// not in a series change alone.
+    pub(super) fn series_fields(
+        &mut self,
+        plan: Vec<(EventKey, Occurrence, Target)>,
+        edit: FieldEdit,
+        scope: Scope,
+        send: SendUpdates,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let (alone, series): (Vec<_>, Vec<_>) =
+            plan.into_iter().partition(|(_, _, t)| !t.is_recurring());
+        if !alone.is_empty() {
+            self.commit_fields(alone, edit.clone(), send, cx);
+        }
+        if series.is_empty() {
+            return;
+        }
+        let wanted: Vec<(chronos::store::CalendarKey, String)> = series
+            .iter()
+            .map(|(_, _, t)| (t.cal, master_id(t)))
+            .collect();
+        let task = cx.spawn(async move |this, cx| {
+            let masters = cx
+                .background_executor()
+                .spawn(async move {
+                    wanted
+                        .into_iter()
+                        .map(|(cal, id)| library.series_master(cal, &id).ok().flatten())
+                        .collect::<Vec<Option<(Value, Vec<OriginalStart>)>>>()
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                for ((key, o, t), master) in series.into_iter().zip(masters) {
+                    v.series_fields_item(key, o, t, master, &edit, scope, send, cx);
+                }
+                cx.notify();
+            });
+        });
+        self._series_tasks.push(task);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn series_fields_item(
+        &mut self,
+        key: EventKey,
+        o: Occurrence,
+        t: Target,
+        master: Option<(Value, Vec<OriginalStart>)>,
+        edit: &FieldEdit,
+        scope: Scope,
+        send: SendUpdates,
+        cx: &mut Context<Self>,
+    ) {
+        let title = title_of(&o);
+        let zone_name = self.row(t.cal).and_then(|r| r.time_zone.clone());
+        let zone = zone_name
+            .as_deref()
+            .and_then(|z| jiff::tz::TimeZone::get(z).ok())
+            .unwrap_or_else(|| self.zone.clone());
+        let Some((master, excluded)) = master.filter(|(m, _)| m["status"] != "cancelled") else {
+            self.status.write_errors.insert(
+                "event",
+                format!("{title} was not changed: its series is not stored here yet; try again after the next sync"),
+            );
+            return;
+        };
+        let master_id = master_id(&t);
+        let etag = master
+            .get("etag")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let recurrence: Vec<String> = master
+            .get("recurrence")
+            .and_then(Value::as_array)
+            .map(|l| {
+                l.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let master_time = edit::time_of(&master, zone_name.as_deref());
+        let cut = match (scope, t.original_start, &master_time) {
+            (Scope::Following, Some(at), Some(first)) => {
+                match edit::cut_series(&recurrence, first, at, &o.time, &excluded, &zone) {
+                    Ok(cut) => Some(cut),
+                    Err(CutError::AtFirst) => None,
+                    Err(CutError::Unsupported(why)) => {
+                        self.status.write_errors.insert(
+                            "event",
+                            format!(
+                                "{title} was not changed: its repeat rule cannot be split ({why})"
+                            ),
+                        );
+                        return;
+                    }
+                }
+            }
+            _ => None,
+        };
+        let on_master = |op: WriteOp, shown: Shown| Planned {
+            key: key.clone(),
+            cal: t.cal,
+            event_id: master_id.clone(),
+            op,
+            shown,
+            title: title.clone(),
+        };
+        // The fields as the master has them now, to send back.
+        let was = |changes: &Value| -> Value {
+            let mut back = serde_json::Map::new();
+            if let Some(fields) = changes.as_object() {
+                for k in fields.keys() {
+                    back.insert(k.clone(), master.get(k).cloned().unwrap_or(Value::Null));
+                }
+            }
+            Value::Object(back)
+        };
+        match cut {
+            None => {
+                let write = on_master(
+                    WriteOp::Patch {
+                        etag: etag.clone(),
+                        changes: edit.changes.clone(),
+                    },
+                    edit.shown.clone(),
+                );
+                let undo = on_master(
+                    WriteOp::Patch {
+                        etag,
+                        changes: was(&edit.changes),
+                    },
+                    Shown::Fields {
+                        summary: o.summary.clone(),
+                        color_id: Some(o.color_id.clone()),
+                    },
+                );
+                self.send_planned(vec![write], send, Some(vec![undo]), cx);
+            }
+            Some(cut) => {
+                let Ok(new_id) = new_event_id() else {
+                    return;
+                };
+                let mut body =
+                    edit::following_body(&master, cut.following, &o.time, zone_name.as_deref());
+                if let (Some(out), Some(changes)) = (body.as_object_mut(), edit.changes.as_object())
+                {
+                    for (k, v) in changes {
+                        if v.is_null() {
+                            out.remove(k);
+                        } else {
+                            out.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+                let (write, undo) = split(
+                    &key,
+                    t.cal,
+                    &master_id,
+                    etag,
+                    cut.master,
+                    recurrence,
+                    new_id,
+                    body,
+                    (
+                        edit.shown.clone(),
+                        Shown::Fields {
+                            summary: o.summary.clone(),
+                            color_id: Some(o.color_id.clone()),
+                        },
+                    ),
+                    &title,
+                );
+                self.send_planned(vec![write], send, Some(vec![undo]), cx);
+            }
+        }
+    }
+
+    /// Sends prepared writes now; `undo` takes them back with `Ctrl+Z`.
+    pub(super) fn send_planned(
+        &mut self,
+        writes: Vec<Planned>,
+        send: SendUpdates,
+        undo: Option<Vec<Planned>>,
+        cx: &mut Context<Self>,
+    ) {
+        let since = self.next_request;
+        let mut all_sent = true;
+        for w in writes {
+            all_sent &=
+                self.send_change(w.key, w.cal, w.event_id, w.op, send, w.shown, w.title, cx);
+        }
+        if all_sent && let Some(undo) = undo {
+            self.push_undo(undo, since, send);
+        }
+    }
+
+    /// The question, over the grid.
+    pub(super) fn ask_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ask = self.ask.as_ref()?;
+        let p = palette();
+        let count = match &ask.asked {
+            Asked::Times(plan) => plan.len(),
+            Asked::Delete(plan) | Asked::Fields(plan, _) => plan.len(),
+            Asked::Undo(writes) => writes.len().min(1),
+        };
+        let verb = match ask.asked {
+            Asked::Times(_) | Asked::Fields(..) => "Change",
+            Asked::Delete(_) => "Delete",
+            Asked::Undo(_) => "Undo",
+        };
+        let what = if count == 1 {
+            match &ask.asked {
+                Asked::Times(plan) => title_of(&plan[0].1),
+                Asked::Delete(plan) | Asked::Fields(plan, _) => title_of(&plan[0].1),
+                Asked::Undo(writes) => writes[0].title.clone(),
+            }
+        } else {
+            format!("{count} events")
+        };
+        let choice = |id: &'static str, label: &'static str, key: &'static str, on: bool| {
+            div()
+                .debug_selector(move || id.to_owned())
+                .flex()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(px(4.0))
+                .when(on, |e| e.bg(p.selection))
+                .child(div().w(px(14.0)).child(if on { "●" } else { "○" }))
+                .child(div().flex_1().child(label))
+                .child(div().text_color(p.muted).child(key))
+        };
+        let mut panel = div()
+            .key_context(ASK_CONTEXT)
+            .track_focus(&ask.focus)
+            .w(px(380.0))
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .bg(p.background)
+            .border_1()
+            .border_color(p.border)
+            .rounded(px(8.0))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("{verb} {what}")),
+            );
+        if ask.forced == Some(Scope::All) && !matches!(ask.asked, Asked::Fields(..)) {
+            panel = panel.child(
+                div()
+                    .text_color(p.muted)
+                    .child("It repeats by a rule chronos cannot show instance by instance: this changes every event of it."),
+            );
+        }
+        if ask.recurring {
+            panel = panel
+                .child(div().text_color(p.muted).child("It repeats. Which events?"))
+                .child(
+                    choice("ask-this", "This event", "T", ask.scope == Scope::This).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|v, _, _, cx| v.ask_scope(Scope::This, cx)),
+                    ),
+                )
+                .child(
+                    choice(
+                        "ask-following",
+                        "This and following events",
+                        "F",
+                        ask.scope == Scope::Following,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|v, _, _, cx| v.ask_scope(Scope::Following, cx)),
+                    ),
+                )
+                .child(
+                    choice("ask-all", "All events", "A", ask.scope == Scope::All).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|v, _, _, cx| v.ask_scope(Scope::All, cx)),
+                    ),
+                );
+        }
+        if ask.guests {
+            panel = panel.child(
+                choice("ask-notify", "Tell the guests by e-mail", "S", ask.notify).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|v, _, _, cx| v.ask_toggle_notify(cx)),
+                ),
+            );
+        }
+        panel = panel.child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(widgets::button(
+                    "ask-cancel",
+                    "Cancel",
+                    "Esc",
+                    &p,
+                    cx,
+                    |v, w, cx| v.ask_cancel(w, cx),
+                ))
+                .child(widgets::button(
+                    "ask-confirm",
+                    verb,
+                    "Enter",
+                    &p,
+                    cx,
+                    |v, w, cx| v.ask_confirm(w, cx),
+                )),
+        );
+        // Over everything: the grid takes no press while it asks.
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .pt(px(style::TOOLBAR_PX + 40.0))
+                .flex()
+                .justify_center()
+                .items_start()
+                .occlude()
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+}
+
+/// "This and following" as one write (the master is cut, then the rest
+/// is created, or the master is made whole again), and the write that
+/// takes it back. `shown`: the occurrence after, and before.
+#[allow(clippy::too_many_arguments)]
+fn split(
+    key: &EventKey,
+    cal: chronos::store::CalendarKey,
+    master_id: &str,
+    master_etag: Option<String>,
+    cut: Vec<String>,
+    whole: Vec<String>,
+    new_id: String,
+    body: Value,
+    shown: (Shown, Shown),
+    title: &str,
+) -> (Planned, Planned) {
+    let write = Planned {
+        key: key.clone(),
+        cal,
+        event_id: new_id.clone(),
+        op: WriteOp::Split {
+            master_id: master_id.to_owned(),
+            master_etag: master_etag.clone(),
+            master_changes: json!({"recurrence": cut}),
+            restore: json!({"recurrence": whole}),
+            body,
+        },
+        shown: shown.0,
+        title: title.to_owned(),
+    };
+    let undo = Planned {
+        key: key.clone(),
+        cal,
+        event_id: new_id,
+        op: WriteOp::Join {
+            master_id: master_id.to_owned(),
+            master_etag,
+            restore: json!({"recurrence": whole}),
+        },
+        shown: shown.1,
+        title: title.to_owned(),
+    };
+    (write, undo)
+}
+
+/// One occurrence in a series change.
+struct Item {
+    key: EventKey,
+    o: Occurrence,
+    t: Target,
+    /// Its new time; `None` for a delete.
+    to: Option<EventTime>,
+}
+
+/// The id of the series a target belongs to (a master shown alone is its
+/// own series).
+fn master_id(t: &Target) -> String {
+    t.master_id.clone().unwrap_or_else(|| t.id.clone())
+}
+
+/// `master` moved on the wall clock of `zone` by as much as an instance
+/// went from `old` to `new`, and given the new length.
+fn shifted_like(
+    master: &EventTime,
+    old: &EventTime,
+    new: &EventTime,
+    zone: &jiff::tz::TimeZone,
+) -> Option<EventTime> {
+    let by = match (old, new) {
+        (EventTime::Timed { start: o, .. }, EventTime::Timed { start: n, .. }) => {
+            edit::WallShift::between(*o, *n, zone)
+        }
+        (EventTime::AllDay { start: o, .. }, EventTime::AllDay { start: n, .. }) => {
+            edit::WallShift::between_days(*o, *n)
+        }
+        _ => return None,
+    };
+    match (edit::shifted(master, by, zone)?, new) {
+        (
+            EventTime::Timed {
+                start,
+                start_zone,
+                end_zone,
+                ..
+            },
+            EventTime::Timed {
+                start: n, end: ne, ..
+            },
+        ) => Some(EventTime::Timed {
+            start,
+            end: start.checked_add(ne.duration_since(*n)).ok()?,
+            start_zone,
+            end_zone,
+        }),
+        (EventTime::AllDay { start, .. }, EventTime::AllDay { start: n, end: ne }) => {
+            Some(EventTime::AllDay {
+                start,
+                end: start.checked_add(n.until(*ne).ok()?).ok()?,
+            })
+        }
+        _ => None,
+    }
+}

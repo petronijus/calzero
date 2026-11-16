@@ -17,10 +17,15 @@ use jiff::civil::Date;
 use super::calendar::{CalendarView, SCROLL_SETTLE};
 use super::create::{Ghost, LaneGhost};
 use super::style::{self, Palette, palette};
+use chronos::view::edit::Grip;
+use chronos::view::selection::EventKey;
 
 /// Everything a column needs to draw its blocks.
 struct Ctx<'a> {
     view: &'a CalendarView,
+    /// What is drawn ([`CalendarView::shown_items`]); blocks and bars
+    /// index into it.
+    items: &'a [Occurrence],
     p: &'a Palette,
     hour_px: f32,
     col_w: f32,
@@ -71,7 +76,8 @@ pub fn render(
     let days: Vec<Date> = periods.iter().flat_map(|q| q.days()).collect();
     let strip_left = -(period_px + view.pan.offset());
     let strip_w = col_w * days.len() as f32;
-    let items = &view.snapshot.occurrences.items;
+    let shown = view.drawn_items();
+    let items: &[Occurrence] = &shown;
     let min_span = (style::MIN_BLOCK_PX / hour_px * 60.0).ceil() as i64;
     let columns = day_columns(items, &days, &view.zone, min_span);
     // The lane is fitted per period, so a busy neighbour off screen never
@@ -79,7 +85,7 @@ pub fn render(
     let parts: Vec<LanePart> = periods
         .iter()
         .enumerate()
-        .map(|(k, q)| lane_part(view, &q.days(), k * n))
+        .map(|(k, q)| lane_part(view, items, &q.days(), k * n))
         .collect();
     let lane_lines = parts[1].lines;
     let collapsed = view.prefs.density.lane == Lane::Collapsed;
@@ -96,6 +102,7 @@ pub fn render(
     let lane_h = (lane_lines + ghost_line).max(1) as f32 * style::ROW_PX + 4.0;
     let c = Ctx {
         view,
+        items,
         p: &p,
         hour_px,
         col_w,
@@ -166,11 +173,7 @@ pub fn render(
                         }))
                 }))
                 .children(lane_ghosts.iter().map(|(d, list)| {
-                    let LaneGhost {
-                        calendar,
-                        title,
-                        draft,
-                    } = &list[list.len() - 1];
+                    let LaneGhost { calendar, title } = &list[list.len() - 1];
                     let accent = style::color(
                         c.view
                             .snapshot
@@ -191,7 +194,7 @@ pub fn render(
                         .border_1()
                         .border_color(accent)
                         .bg(style::block_fill(accent))
-                        .opacity(if *draft { 0.9 } else { 0.55 })
+                        .opacity(0.9)
                         .line_height(px(style::ROW_PX - 2.0))
                         .child(if title.is_empty() {
                             "(no title)".to_owned()
@@ -199,12 +202,15 @@ pub fn render(
                             title.clone()
                         })
                 }))
-                .children(parts.iter().flat_map(|part| {
-                    part.bars
-                        .iter()
-                        .filter(|b| b.row < part.shown_rows)
-                        .map(|b| lane_bar(&c, b, &items[b.item]))
-                }))
+                .children({
+                    let mut bars = Vec::new();
+                    for part in &parts {
+                        for b in part.bars.iter().filter(|b| b.row < part.shown_rows) {
+                            bars.push(lane_bar(&c, b, &items[b.item], cx));
+                        }
+                    }
+                    bars
+                })
                 .children(
                     parts
                         .iter()
@@ -290,8 +296,12 @@ struct LanePart {
     lines: usize,
 }
 
-fn lane_part(view: &CalendarView, days: &[Date], first_column: usize) -> LanePart {
-    let items = &view.snapshot.occurrences.items;
+fn lane_part(
+    view: &CalendarView,
+    items: &[Occurrence],
+    days: &[Date],
+    first_column: usize,
+) -> LanePart {
     let (mut lane_bars, rows) = bars(items, days, &view.zone, |o| in_all_day_lane(&o.time));
     let (shown_rows, more, lines) = match view.prefs.density.lane {
         Lane::Collapsed => {
@@ -388,13 +398,9 @@ fn day_column(
         )
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |v, e: &MouseDownEvent, _, cx| v.grid_press(d, e.position, cx)),
+            cx.listener(move |v, e: &MouseDownEvent, w, cx| v.grid_press(d, e, w, cx)),
         )
-        .on_mouse_move(cx.listener(move |v, e: &MouseMoveEvent, _, cx| {
-            if e.pressed_button == Some(MouseButton::Left) {
-                v.grid_drag(d, e.position, cx)
-            }
-        }))
+        .on_mouse_move(cx.listener(|v, _: &MouseMoveEvent, _, cx| v.event_hover(None, cx)))
         .flex_none()
         .w(px(c.col_w))
         .h_full()
@@ -412,13 +418,35 @@ fn day_column(
                 .bg(c.p.hour_line),
         );
     }
-    let items = &c.view.snapshot.occurrences.items;
-    col = col.children(blocks.iter().map(|b| block(c, b, &items[b.item])));
+    let items = c.items;
+    col = col.children(blocks.iter().map(|b| block(c, b, &items[b.item], cx)));
     col = col.children(
         ghosts
             .iter()
             .map(|g| super::create::ghost_block(c.view, g, c.hour_px, c.p)),
     );
+    if let Some(b) = &c.view.box_drag {
+        let (first, last) = if b.anchor.0 <= b.current.0 {
+            (b.anchor.0, b.current.0)
+        } else {
+            (b.current.0, b.anchor.0)
+        };
+        if first <= d && d <= last {
+            let per_min = c.hour_px / 60.0;
+            let (low, high) = (b.anchor.1.min(b.current.1), b.anchor.1.max(b.current.1));
+            col = col.child(
+                div()
+                    .absolute()
+                    .top(px(low as f32 * per_min))
+                    .h(px(((high - low) as f32 * per_min).max(1.0)))
+                    .left_0()
+                    .right_0()
+                    .bg(c.p.selection)
+                    .border_1()
+                    .border_color(c.p.muted),
+            );
+        }
+    }
     if d == c.view.today {
         let now = c.view.now.to_zoned(c.view.zone.clone());
         let minute = f32::from(now.hour()) * 60.0 + f32::from(now.minute());
@@ -457,10 +485,66 @@ fn time_range(c: &Ctx, o: &Occurrence) -> String {
     }
 }
 
-fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence) -> Div {
+/// The press, hover and selected look every event element shares.
+fn selectable(e: Div, c: &Ctx, o: &Occurrence, cx: &mut Context<CalendarView>) -> (Div, bool) {
+    let key = EventKey::of(o);
+    let selected = c.view.selection.contains(o);
+    let (press, hover) = (key.clone(), key);
+    let e = e
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |v, ev: &MouseDownEvent, w, cx| {
+                v.event_press(press.clone(), ev, w, cx);
+                v.start_event_drag(press.clone(), Grip::Move, ev);
+                cx.stop_propagation();
+            }),
+        )
+        // The empty grid around it clears this (`event_hover(.., false)`).
+        .on_mouse_move(
+            cx.listener(move |v, _: &MouseMoveEvent, _, cx| v.event_hover(Some(&hover), cx)),
+        );
+    (e, selected)
+}
+
+/// A grip along an edge of an event's block.
+fn edge(o: &Occurrence, grip: Grip, cx: &mut Context<CalendarView>) -> Div {
+    let key = EventKey::of(o);
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .h(px(5.0))
+        .cursor(CursorStyle::ResizeUpDown)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |v, ev: &MouseDownEvent, w, cx| {
+                v.event_press(key.clone(), ev, w, cx);
+                v.start_event_drag(key.clone(), grip, ev);
+                cx.stop_propagation();
+            }),
+        )
+}
+
+/// The fill of an event: its calendar's colour, solid when selected.
+fn event_fill(accent: Hsla, selected: bool) -> Hsla {
+    if selected {
+        Hsla { a: 0.85, ..accent }
+    } else {
+        style::block_fill(accent)
+    }
+}
+
+fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence, cx: &mut Context<CalendarView>) -> Div {
     let px_per_min = c.hour_px / 60.0;
     let height = ((b.end - b.start) as f32 * px_per_min).max(style::MIN_BLOCK_PX) - 2.0;
     let accent = style::accent(&c.view.snapshot, c.p, o);
+    let (outer, selected) = selectable(div(), c, o, cx);
+    let text = if selected {
+        c.p.background
+    } else {
+        c.p.foreground
+    };
+    let quiet = if selected { c.p.background } else { c.p.muted };
     let two_lines = height >= 2.0 * style::LINE_PX + 2.0;
     // A part of an event that goes on across midnight has square corners
     // where it is cut.
@@ -468,7 +552,7 @@ fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence) -> Div {
         if b.from_previous_day { 0.0 } else { 4.0 },
         if b.into_next_day { 0.0 } else { 4.0 },
     );
-    div()
+    outer
         .absolute()
         // A click on an event is the event's, never a new one.
         .occlude()
@@ -488,28 +572,37 @@ fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence) -> Div {
                 .rounded_br(px(bottom_r))
                 .border_l_2()
                 .border_color(accent)
-                .bg(style::block_fill(accent))
+                .bg(event_fill(accent, selected))
+                .text_color(text)
                 .line_height(px(style::LINE_PX))
                 .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
                 .when(o.declined, |e| e.opacity(0.45).line_through())
                 .when(two_lines, |e| {
                     e.child(div().font_weight(FontWeight::MEDIUM).child(style::title(o)))
-                        .child(div().text_color(c.p.muted).child(time_range(c, o)))
+                        .child(div().text_color(quiet).child(time_range(c, o)))
                 })
                 .when(!two_lines, |e| {
                     e.flex()
                         .gap_1()
                         .child(div().font_weight(FontWeight::MEDIUM).child(style::title(o)))
-                        .child(div().text_color(c.p.muted).child(time_range(c, o)))
+                        .child(div().text_color(quiet).child(time_range(c, o)))
                 }),
         )
+        // Its edges move its start and end; the body moves it.
+        .when(height >= 12.0 && !b.from_previous_day, |e| {
+            e.child(edge(o, Grip::Start, cx).top_0())
+        })
+        .when(height >= 12.0 && !b.into_next_day, |e| {
+            e.child(edge(o, Grip::End, cx).bottom_0())
+        })
 }
 
-fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence) -> Div {
+fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence, cx: &mut Context<CalendarView>) -> Div {
     let accent = style::accent(&c.view.snapshot, c.p, o);
     let left = b.first as f32 * c.col_w + 2.0;
     let width = (b.end - b.first) as f32 * c.col_w - 4.0;
-    div()
+    let (outer, selected) = selectable(div(), c, o, cx);
+    outer
         .absolute()
         .occlude()
         .top(px(2.0 + b.row as f32 * style::ROW_PX))
@@ -519,7 +612,8 @@ fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence) -> Div {
         .px_1()
         .overflow_hidden()
         .rounded(px(4.0))
-        .bg(style::block_fill(accent))
+        .bg(event_fill(accent, selected))
+        .when(selected, |e| e.text_color(c.p.background))
         .border_l_2()
         .border_color(accent)
         .line_height(px(style::ROW_PX - 2.0))

@@ -153,7 +153,39 @@ CREATE UNIQUE INDEX calendar_prefs_one_default ON calendar_prefs (is_default)
     WHERE is_default = 1;
 "#;
 
-pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3];
+/// Version 4: what an edit needs to know of each event (see
+/// `crate::event::EditFacts`): whether the copy is the organiser's,
+/// whether guests may change it, and how many other people are invited;
+/// and the event's own colour (`colorId`). Derived from the stored `raw`
+/// of the events already there, as V3 did.
+const V4: &str = r#"
+ALTER TABLE events ADD COLUMN organizer_self INTEGER NOT NULL DEFAULT 0
+    CHECK (organizer_self IN (0, 1));
+ALTER TABLE events ADD COLUMN guests_can_modify INTEGER NOT NULL DEFAULT 0
+    CHECK (guests_can_modify IN (0, 1));
+ALTER TABLE events ADD COLUMN guests INTEGER NOT NULL DEFAULT 0 CHECK (guests >= 0);
+ALTER TABLE events ADD COLUMN color_id TEXT;
+-- Which version of chronos's reading made the derived columns (0: one
+-- before this column); a row from an older one is read again.
+ALTER TABLE events ADD COLUMN derived INTEGER NOT NULL DEFAULT 0;
+
+UPDATE events SET
+    organizer_self = coalesce(json_extract(raw, '$.organizer.self') IS 1, 0),
+    guests_can_modify = coalesce(json_extract(raw, '$.guestsCanModify') IS 1, 0),
+    color_id = CASE WHEN json_type(raw, '$.colorId') = 'text'
+        AND json_extract(raw, '$.colorId') != '' THEN json_extract(raw, '$.colorId') END,
+    guests = (
+        SELECT count(*)
+        FROM json_each(events.raw, '$.attendees') AS a
+        WHERE json_type(events.raw, '$.attendees') = 'array'
+          AND NOT (a.type = 'object'
+                   AND (json_extract(events.raw, a.fullkey || '.self') IS 1
+                        OR json_extract(events.raw, a.fullkey || '.resource') IS 1))
+    )
+WHERE kind IN ('timed', 'all_day') AND json_valid(raw);
+"#;
+
+pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
 
 /// The version a database has after every migration ran.
 pub const LATEST: u32 = MIGRATIONS.len() as u32;

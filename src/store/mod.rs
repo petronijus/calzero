@@ -51,7 +51,9 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde_json::Value;
 
 use crate::calendar::{AccessRole, CalendarEntry};
-use crate::event::{Change, EventTime, OriginalStart, ParseError, Response, Status, day_bounds};
+use crate::event::{
+    Change, EditFacts, EventTime, OriginalStart, ParseError, Response, Status, day_bounds,
+};
 
 pub use schema::LATEST as SCHEMA_VERSION;
 
@@ -127,6 +129,10 @@ pub struct StoredEvent {
     pub original_start: Option<OriginalStart>,
     /// The account's own answer, when it is invited.
     pub self_response: Option<Response>,
+    /// Who may change it and who hears of a change.
+    pub edit: EditFacts,
+    /// Its own colour, over its calendar's.
+    pub color_id: Option<String>,
 }
 
 /// A cancelled instance of a recurring series.
@@ -984,6 +990,8 @@ struct EventRow<'a> {
     original_start_date: Option<String>,
     parse_error: Option<String>,
     self_response: Option<&'a str>,
+    edit: EditFacts,
+    color_id: Option<&'a str>,
     raw: &'a str,
 }
 
@@ -993,9 +1001,10 @@ impl EventRow<'_> {
             "INSERT OR REPLACE INTO events (cal, id, status, etag, updated, ical_uid, summary,
                  kind, start_utc, end_utc, start_zone, end_zone, start_date, end_date,
                  recurrence, recurring_event_id, original_start_utc, original_start_date,
-                 parse_error, raw, sync_generation, self_response)
+                 parse_error, raw, sync_generation, self_response, organizer_self,
+                 guests_can_modify, guests, color_id, derived)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                 ?17, ?18, ?19, ?20, ?21, ?22)",
+                 ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
         )?;
         stmt.execute(params![
             pass.cal.0,
@@ -1020,6 +1029,11 @@ impl EventRow<'_> {
             self.raw,
             pass.generation,
             self.self_response,
+            self.edit.organizer_self,
+            self.edit.guests_can_modify,
+            self.edit.guests,
+            self.color_id,
+            DERIVED,
         ])?;
         Ok(())
     }
@@ -1031,6 +1045,54 @@ fn original_start_columns(o: Option<OriginalStart>) -> (Option<i64>, Option<Stri
         Some(OriginalStart::AllDay(d)) => (None, Some(d.to_string())),
         None => (None, None),
     }
+}
+
+/// The version of how chronos reads an event into its columns; a row
+/// stored by another is read again from its JSON by the next pass that
+/// lists it. Raise it when the reading changes.
+const DERIVED: i64 = 1;
+
+/// Whether the stored row of an event stays as it is against an incoming
+/// version: the same version (same `etag`, and the row was read without
+/// error), or an older one (`updated` before the stored row's). An older
+/// version arrives when a page listed before the user's write is stored
+/// after it; keeping the newer row keeps the write on screen, and the
+/// next pass brings whatever Google has since. A full pass re-listing an
+/// unchanged calendar so writes nothing, and the views need not re-read.
+fn keeps_stored(
+    tx: &Transaction<'_>,
+    cal: CalendarKey,
+    id: &str,
+    etag: Option<&str>,
+    updated: Option<&str>,
+) -> rusqlite::Result<bool> {
+    let stored: Option<(Option<String>, Option<String>, bool)> = tx
+        .prepare_cached(
+            "SELECT etag, updated,
+                 parse_error IS NOT NULL OR derived != ?3
+                     OR (kind = 'timed' AND start_zone IS NULL)
+             FROM events WHERE cal = ?1 AND id = ?2",
+        )?
+        .query_row(params![cal.0, id, DERIVED], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()?;
+    let Some((stored_etag, stored_updated, read_again)) = stored else {
+        return Ok(false);
+    };
+    // A row this version reads otherwise, or one whose times hang on its
+    // calendar's zone (which may have changed), is read again.
+    if read_again {
+        return Ok(false);
+    }
+    if etag.is_some() && etag == stored_etag.as_deref() {
+        return Ok(true);
+    }
+    let instant = |s: Option<&str>| s.and_then(|s| s.parse::<Timestamp>().ok());
+    Ok(matches!(
+        (instant(stored_updated.as_deref()), instant(updated)),
+        (Some(stored), Some(incoming)) if stored > incoming
+    ))
 }
 
 fn apply_one(
@@ -1053,6 +1115,8 @@ fn apply_one(
                 summary: e.summary.as_deref(),
                 recurring_event_id: e.recurring_event_id.as_deref(),
                 self_response: e.self_response.map(Response::as_str),
+                edit: e.edit,
+                color_id: e.color_id.as_deref(),
                 raw: &raw_text,
                 ..EventRow::default()
             };
@@ -1080,8 +1144,16 @@ fn apply_one(
             }
             (row.original_start_utc, row.original_start_date) =
                 original_start_columns(e.original_start);
-            row.replace(tx, pass)?;
-            report.upserted += 1;
+            if keeps_stored(tx, pass.cal, &e.id, row.etag, row.updated)? {
+                // Still listed: a full pass must not sweep it.
+                tx.prepare_cached(
+                    "UPDATE events SET sync_generation = ?3 WHERE cal = ?1 AND id = ?2",
+                )?
+                .execute(params![pass.cal.0, e.id, pass.generation])?;
+            } else {
+                row.replace(tx, pass)?;
+                report.upserted += 1;
+            }
         }
         Ok(Change::Cancel(c)) => {
             // What the store already knows about the event: an incremental
@@ -1160,7 +1232,8 @@ fn apply_one(
 const EVENT_COLUMNS: &str = "e.cal, e.id, e.status, e.etag, e.ical_uid, e.summary, e.kind, \
      e.start_utc, e.end_utc, e.start_zone, e.end_zone, e.start_date, e.end_date, \
      e.recurrence, e.recurring_event_id, e.original_start_utc, e.original_start_date, \
-     c.time_zone, e.self_response";
+     c.time_zone, e.self_response, e.organizer_self, e.guests_can_modify, e.guests, \
+     e.color_id";
 
 fn read_event(r: &Row<'_>) -> rusqlite::Result<StoredEvent> {
     let status: String = r.get(2)?;
@@ -1204,6 +1277,12 @@ fn read_event(r: &Row<'_>) -> rusqlite::Result<StoredEvent> {
             .get::<_, Option<String>>(18)?
             .as_deref()
             .and_then(Response::parse),
+        edit: EditFacts {
+            organizer_self: r.get(19)?,
+            guests_can_modify: r.get(20)?,
+            guests: r.get(21)?,
+        },
+        color_id: r.get(22)?,
     })
 }
 

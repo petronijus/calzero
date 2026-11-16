@@ -2,25 +2,34 @@
 //! all-day lane) opens a draft with a title field; `Enter` sends it, `Esc`
 //! drops it. Where it goes and what Google gets is `chronos::view::create`.
 //!
-//! The write goes through the poller (`Command::Insert`), which owns the
-//! account's credentials and the store. Until Google answers, the event is
-//! drawn faded where it will be; when Google refuses, it disappears and the
-//! toolbar says why (the visible rollback). Nobody is e-mailed: a new event
+//! The write goes through the poller (`Command::Write`), which owns the
+//! account's credentials and the store. From `Enter` on, the event is
+//! drawn as it will be (laid out with the others, see
+//! [`CalendarView::shown_items`]); when Google refuses, it disappears and
+//! the toolbar says why (the visible rollback). Nobody is e-mailed: a new event
 //! has no guests yet, and the insert says `sendUpdates=none`.
 
+use chronos::event::{EventTime, Status};
 use chronos::google::write::{SendUpdates, new_event_id};
 use chronos::store::CalendarKey;
-use chronos::sync::poller::Insert;
+use chronos::sync::poller::{Write, WriteOp};
 use chronos::sync::{self};
-use chronos::view::create::{self, Candidate, DraftTime, at_key, default_calendar, minutes_on};
+use chronos::view::create::{
+    self, Candidate, DraftTime, Snap, at_key, default_calendar, minutes_on,
+};
+use chronos::view::occurrence::Occurrence;
+use chronos::view::selection::EventKey;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::civil::Date;
+use std::borrow::Cow;
 
 use super::NEW_EVENT_CONTEXT;
 use super::calendar::CalendarView;
 use super::data::Command;
+use super::edit::{Planned, Shown};
+use super::select::BoxDrag;
 use super::style::{self, Palette, palette};
 use super::widgets;
 
@@ -52,11 +61,52 @@ pub struct Draft {
 pub struct Pending {
     pub request: u64,
     pub calendar: CalendarKey,
-    pub time: DraftTime,
+    /// The id it was sent under, so a load that has it hides this one.
+    pub event_id: String,
+    pub time: EventTime,
     pub title: String,
     /// Google has it: it goes when the load with this number (started
     /// after the answer) has the event, so it never blinks out between.
     pub shown_by_load: Option<u64>,
+}
+
+/// A draft's time as an event's.
+pub fn event_time(time: &DraftTime) -> EventTime {
+    match time {
+        DraftTime::Timed { start, end } => EventTime::Timed {
+            start: start.timestamp(),
+            end: end.timestamp(),
+            start_zone: start.time_zone().iana_name().map(str::to_owned),
+            end_zone: end.time_zone().iana_name().map(str::to_owned),
+        },
+        DraftTime::AllDay { start, end } => EventTime::AllDay {
+            start: *start,
+            end: *end,
+        },
+    }
+}
+
+impl Pending {
+    /// The event as it will come back from Google.
+    fn occurrence(&self) -> Occurrence {
+        let time = self.time.clone();
+        Occurrence {
+            cal: self.calendar,
+            id: self.event_id.clone(),
+            master_id: None,
+            original_start: None,
+            status: Status::Confirmed,
+            summary: (!self.title.is_empty()).then(|| self.title.clone()),
+            time,
+            ical_uid: None,
+            copies: Vec::new(),
+            unexpanded_series: false,
+            declined: false,
+            etag: None,
+            edit: Default::default(),
+            color_id: None,
+        }
+    }
 }
 
 impl CalendarView {
@@ -169,21 +219,61 @@ impl CalendarView {
     }
 
     /// `Enter` in the draft: sends it to Google through the poller and
-    /// shows it faded until the answer.
+    /// shows it at once, as it will be.
     pub(super) fn submit_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(draft) = self.draft.take() else {
             return;
         };
         window.focus(&draft.back, cx);
         let title = draft.input.read(cx).value().trim().to_owned();
-        let Some(row) = self.snapshot.rows.iter().find(|r| r.key == draft.calendar) else {
+        let body = create::to_google(&draft.time, &title);
+        let shown = title.clone();
+        let since = self.next_request;
+        if let Some(id) = self.send_insert(draft.calendar, body, event_time(&draft.time), title, cx)
+        {
+            // `Ctrl+Z` deletes it again.
+            let undo = vec![Planned {
+                key: EventKey {
+                    cal: draft.calendar,
+                    id: id.clone(),
+                },
+                cal: draft.calendar,
+                event_id: id.clone(),
+                op: WriteOp::Delete {
+                    etag: None,
+                    gone: serde_json::json!({"id": id, "status": "cancelled"}),
+                },
+                shown: Shown::Removed,
+                title: if shown.is_empty() {
+                    "the new event".into()
+                } else {
+                    format!("“{shown}”")
+                },
+            }];
+            self.push_undo(undo, since, SendUpdates::None);
+        }
+    }
+
+    /// Creates the event `body` on `calendar` under a new id, drawn at
+    /// `time` at once; nobody is told (a new event has no guests, and a
+    /// copy never invites anyone). The new id, or `None` when nothing was
+    /// sent (the toolbar says why).
+    pub(super) fn send_insert(
+        &mut self,
+        calendar: CalendarKey,
+        body: serde_json::Value,
+        time: EventTime,
+        title: String,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let Some(row) = self.snapshot.rows.iter().find(|r| r.key == calendar) else {
             self.status.write_errors.insert(
                 "event",
                 "the new event's calendar is gone (its account signed out); nothing was created"
                     .into(),
             );
             cx.notify();
-            return;
+            return None;
         };
         let event_id = match new_event_id() {
             Ok(id) => id,
@@ -192,51 +282,56 @@ impl CalendarView {
                     .write_errors
                     .insert("event", format!("cannot make an event id: {e}"));
                 cx.notify();
-                return;
+                return None;
             }
         };
         self.next_request += 1;
         let request = self.next_request;
-        let insert = Insert {
+        let insert = Write {
             request,
             account: row.account.clone(),
             calendar: row.key,
             calendar_id: row.calendar_id.clone(),
-            event_id,
-            body: create::to_google(&draft.time, &title),
-            // A new event has no guests; nobody is told anything.
+            event_id: event_id.clone(),
+            op: WriteOp::Insert { body },
             send: SendUpdates::None,
+            seen: None,
         };
         let sent = self
             .commands
             .as_ref()
-            .is_some_and(|c| c.try_send(Command::Insert(insert)).is_ok());
+            .is_some_and(|c| c.try_send(Command::Write(Box::new(insert))).is_ok());
         if !sent {
             self.status.write_errors.insert(
                 "event",
                 "the sync is not running; nothing was created".into(),
             );
             cx.notify();
-            return;
+            return None;
         }
         self.pending.push(Pending {
             request,
-            calendar: draft.calendar,
-            time: draft.time,
+            calendar,
+            event_id: event_id.clone(),
+            time,
             title,
             shown_by_load: None,
         });
         cx.notify();
+        Some(event_id)
     }
 
     /// Google answered write `request`: the event is in the store (reload
-    /// shows it), or the faded one goes and the toolbar says why.
+    /// shows it), or the shown one goes and the toolbar says why.
     pub(super) fn written(
         &mut self,
         request: u64,
         result: Result<(), sync::Error>,
         cx: &mut Context<Self>,
     ) {
+        if self.change_written(request, &result, cx) {
+            return;
+        }
         let Some(at) = self.pending.iter().position(|p| p.request == request) else {
             return;
         };
@@ -247,6 +342,7 @@ impl CalendarView {
                 self.pending[at].shown_by_load = Some(self.load_seq + 1);
             }
             Err(e) => {
+                self.forget_undo(request);
                 let pending = self.pending.remove(at);
                 let message = failed_message(&pending.title, &e.to_string(), e.outcome_unknown());
                 self.status.write_errors.insert("event", message);
@@ -272,58 +368,99 @@ impl CalendarView {
         cx.notify();
     }
 
-    /// The slot under `position` in `day`'s column: the minute, snapped.
-    fn slot_at(&self, day: Date, position: Point<Pixels>) -> Option<(Date, i64)> {
+    /// The exact minute under `position` in `day`'s column.
+    fn minute_under(&self, day: Date, position: Point<Pixels>) -> Option<(Date, f64)> {
         let bounds = *self.column_bounds.borrow().get(&day)?;
         let y = f32::from(position.y - bounds.origin.y);
-        Some((day, create::minute_at(y, self.last_hour_px)))
+        Some((day, create::exact_minute_at(y, self.last_hour_px)))
     }
 
     /// A press on an empty part of `day`'s column starts a new event
-    /// there (blocks take their own clicks).
+    /// there (blocks, the shown events included, take their own clicks).
     pub(super) fn grid_press(
         &mut self,
         day: Date,
-        position: Point<Pixels>,
+        e: &MouseDownEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.draft.is_some() {
             return;
         }
-        let Some(slot) = self.slot_at(day, position) else {
+        let Some(at) = self.minute_under(day, e.position) else {
             return;
         };
-        // A press on an event still being saved is not a new one.
-        let on_pending = self.pending.iter().any(|p| {
-            minutes_on(&p.time, day, &self.zone)
-                .is_some_and(|(from, to)| (from..to).contains(&slot.1))
-        });
-        if on_pending {
+        window.focus(&self.grid_focus(), cx);
+        if e.modifiers.shift {
+            // A box selecting events, not a new one.
+            self.box_base = self.selection.clone();
+            self.box_drag = Some(BoxDrag {
+                anchor: at,
+                current: at,
+                adds: e.modifiers.control,
+            });
+            self.box_to(at, cx);
             return;
         }
+        if !self.selection.is_empty() {
+            // The first click on empty grid lets go of the selection.
+            self.selection.clear();
+        }
         self.create_drag = Some(CreateDrag::Timed {
-            anchor: slot,
-            current: slot,
+            anchor: at,
+            current: at,
+            pressed_y: e.position.y,
+            moved: false,
+            snap: snap_of(&e.modifiers),
         });
         cx.notify();
     }
 
-    /// The pressed mouse moved over `day`'s column: the new event follows.
-    pub(super) fn grid_drag(&mut self, day: Date, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(slot) = self.slot_at(day, position) else {
+    /// The day column under `position` and the exact minute there.
+    pub(super) fn minute_at_point(&self, position: Point<Pixels>) -> Option<(Date, f64)> {
+        let day = self
+            .column_bounds
+            .borrow()
+            .iter()
+            .find(|(_, b)| b.origin.x <= position.x && position.x < b.origin.x + b.size.width)
+            .map(|(d, _)| *d)?;
+        self.minute_under(day, position)
+    }
+
+    /// The pressed mouse moved anywhere in the window (over events too):
+    /// the new event or the box follows it, once it moved a few pixels
+    /// (less is still a click).
+    pub(super) fn grid_drag(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(at) = self.minute_at_point(e.position) else {
             return;
         };
-        if let Some(CreateDrag::Timed { current, .. }) = &mut self.create_drag
-            && *current != slot
+        if self.box_drag.is_some() {
+            self.box_to(at, cx);
+            return;
+        }
+        let new_snap = snap_of(&e.modifiers);
+        if let Some(CreateDrag::Timed {
+            anchor,
+            current,
+            pressed_y,
+            moved,
+            snap,
+        }) = &mut self.create_drag
         {
-            *current = slot;
-            cx.notify();
+            let before = (*current, *moved, *snap);
+            *current = at;
+            *snap = new_snap;
+            *moved |= at.0 != anchor.0 || (e.position.y - *pressed_y).abs() >= px(CLICK_SLOP_PX);
+            if before != (*current, *moved, *snap) {
+                cx.notify();
+            }
         }
     }
 
     /// A press on `day` in the all-day lane starts an all-day event.
     pub(super) fn lane_press(&mut self, day: Date, cx: &mut Context<Self>) {
         if self.draft.is_none() {
+            self.selection.clear();
             self.create_drag = Some(CreateDrag::AllDay {
                 anchor: day,
                 current: day,
@@ -344,6 +481,9 @@ impl CalendarView {
     /// The mouse was let go: the pressed slot (or the dragged range)
     /// becomes a draft to name.
     pub(super) fn create_release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.box_drag.take().is_some() {
+            cx.notify();
+        }
         let Some(drag) = self.create_drag.take() else {
             return;
         };
@@ -353,20 +493,91 @@ impl CalendarView {
         cx.notify();
     }
 
-    /// The all-day drafts (being dragged, named or sent) that cover `day`,
-    /// drawn below the lane's bars.
-    pub(super) fn lane_ghosts_on(&self, day: Date, cx: &App) -> Vec<LaneGhost> {
-        let covers = |t: &DraftTime| matches!(t, DraftTime::AllDay { start, end } if *start <= day && day < *end);
-        let mut out: Vec<LaneGhost> = self
+    /// The events to draw: the loaded ones as the changes on their way
+    /// make them (moved, gone, or waiting out a delete's undo window),
+    /// and the new ones not loaded yet, as Google will have them.
+    /// Borrowed when nothing is on its way.
+    pub(super) fn shown_items(&self) -> Cow<'_, [Occurrence]> {
+        let loaded = &self.snapshot.occurrences.items;
+        let waiting: Vec<&Pending> = self
             .pending
             .iter()
-            .filter(|p| covers(&p.time))
-            .map(|p| LaneGhost {
-                calendar: p.calendar,
-                title: p.title.clone(),
-                draft: false,
+            .filter(|p| {
+                !loaded
+                    .iter()
+                    .any(|o| o.cal == p.calendar && o.id == p.event_id)
             })
             .collect();
+        if waiting.is_empty() && self.changes.is_empty() && self.deleting.is_empty() {
+            return Cow::Borrowed(loaded);
+        }
+        let held = |o: &Occurrence| {
+            self.deleting
+                .iter()
+                .flat_map(|d| &d.writes)
+                .any(|w| w.key.is(o))
+        };
+        let mut items: Vec<Occurrence> = loaded
+            .iter()
+            .filter(|o| !held(o))
+            .filter_map(|o| {
+                // The latest change of it wins.
+                match self
+                    .changes
+                    .iter()
+                    .rev()
+                    .find(|c| c.key.is(o))
+                    .map(|c| &c.to)
+                {
+                    Some(Shown::Removed) => None,
+                    Some(Shown::Time(t)) => Some(Occurrence {
+                        time: t.clone(),
+                        ..o.clone()
+                    }),
+                    Some(Shown::Fields { summary, color_id }) => Some(Occurrence {
+                        summary: summary.clone().or_else(|| o.summary.clone()),
+                        color_id: color_id.clone().unwrap_or_else(|| o.color_id.clone()),
+                        ..o.clone()
+                    }),
+                    None => Some(o.clone()),
+                }
+            })
+            .collect();
+        items.extend(waiting.into_iter().map(Pending::occurrence));
+        Cow::Owned(items)
+    }
+
+    /// [`Self::shown_items`] with a drag in progress drawn where it puts
+    /// its events (an `Alt`-drag: copies there, the originals stay).
+    pub(super) fn drawn_items(&self) -> Cow<'_, [Occurrence]> {
+        let items = self.shown_items();
+        let preview = self.drag_preview(&items);
+        if preview.is_empty() {
+            return items;
+        }
+        let copies = self.event_drag.as_ref().is_some_and(|d| d.copies);
+        let mut items = items.into_owned();
+        for (key, time) in preview {
+            let Some(at) = items.iter().position(|o| key.is(o)) else {
+                continue;
+            };
+            if copies {
+                let mut copy = items[at].clone();
+                copy.id.push_str("#copy");
+                copy.time = time;
+                items.push(copy);
+            } else {
+                items[at].time = time;
+            }
+        }
+        Cow::Owned(items)
+    }
+
+    /// The all-day drafts (being dragged or named) that cover `day`, drawn
+    /// below the lane's bars.
+    pub(super) fn lane_ghosts_on(&self, day: Date, cx: &App) -> Vec<LaneGhost> {
+        let covers = |t: &DraftTime| matches!(t, DraftTime::AllDay { start, end } if *start <= day && day < *end);
+        let mut out = Vec::new();
         if let Some(calendar) = self.default_calendar()
             && self
                 .create_drag
@@ -377,7 +588,6 @@ impl CalendarView {
             out.push(LaneGhost {
                 calendar,
                 title: String::new(),
-                draft: true,
             });
         }
         if let Some(d) = &self.draft
@@ -386,28 +596,15 @@ impl CalendarView {
             out.push(LaneGhost {
                 calendar: d.calendar,
                 title: d.input.read(cx).value().to_string(),
-                draft: true,
             });
         }
         out
     }
 
-    /// The draft and the pending events to draw faded in `day`'s column:
-    /// `(start minute, end minute, title, calendar, is the draft)`.
+    /// The draft being dragged or named, drawn in `day`'s column with its
+    /// time.
     pub(super) fn ghosts_on(&self, day: Date, cx: &App) -> Vec<Ghost> {
-        let mut ghosts: Vec<Ghost> = self
-            .pending
-            .iter()
-            .filter_map(|p| {
-                minutes_on(&p.time, day, &self.zone).map(|(start, end)| Ghost {
-                    start,
-                    end,
-                    title: p.title.clone(),
-                    calendar: p.calendar,
-                    draft: false,
-                })
-            })
-            .collect();
+        let mut ghosts = Vec::new();
         let calendar = self.default_calendar();
         if let Some(time) = self.create_drag.as_ref().and_then(|d| d.time(&self.zone))
             && let Some(calendar) = calendar
@@ -417,8 +614,8 @@ impl CalendarView {
                 start,
                 end,
                 title: String::new(),
+                when: clock_range(&time, &self.zone),
                 calendar,
-                draft: true,
             });
         }
         if let Some(d) = &self.draft
@@ -428,20 +625,34 @@ impl CalendarView {
                 start,
                 end,
                 title: d.input.read(cx).value().to_string(),
+                when: clock_range(&d.time, &self.zone),
                 calendar: d.calendar,
-                draft: true,
             });
         }
         ghosts
     }
 }
 
+/// How far the mouse may move between press and release and still be a
+/// click.
+const CLICK_SLOP_PX: f32 = 4.0;
+
+/// The snapping the held modifiers ask for (see [`Snap`]).
+fn snap_of(m: &Modifiers) -> Snap {
+    Snap::from_modifiers(m.alt, m.control)
+}
+
 /// A press-and-drag on the grid that will become a draft.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CreateDrag {
     Timed {
-        anchor: (Date, i64),
-        current: (Date, i64),
+        /// The exact minute pressed and the one the mouse is at.
+        anchor: (Date, f64),
+        current: (Date, f64),
+        pressed_y: Pixels,
+        /// Past [`CLICK_SLOP_PX`]: a drag, not a click.
+        moved: bool,
+        snap: Snap,
     },
     AllDay {
         anchor: Date,
@@ -450,34 +661,55 @@ pub enum CreateDrag {
 }
 
 impl CreateDrag {
-    /// The event it makes now: a click is [`create::at_click`], a drag
-    /// the range it covers.
+    /// The event it makes now: a click is the slot clicked
+    /// ([`create::at_click_snapped`]), a drag the range it covers
+    /// ([`create::drag_range`]).
     pub fn time(&self, zone: &jiff::tz::TimeZone) -> Option<DraftTime> {
         match *self {
-            CreateDrag::Timed { anchor, current } if anchor == current => {
-                create::at_click(anchor.0, anchor.1, zone)
-            }
-            CreateDrag::Timed { anchor, current } => create::from_drag(anchor, current, zone),
+            CreateDrag::Timed {
+                anchor,
+                moved: false,
+                snap,
+                ..
+            } => create::at_click_snapped(anchor.0, anchor.1, snap, zone),
+            CreateDrag::Timed {
+                anchor,
+                current,
+                snap,
+                ..
+            } => create::drag_range(anchor, current, snap, zone),
             CreateDrag::AllDay { anchor, current } => create::all_day(anchor, current),
         }
     }
 }
 
-/// A new all-day event drawn in the lane before Google has it.
+/// A new all-day event drawn in the lane while it is dragged or named.
 pub struct LaneGhost {
     pub calendar: CalendarKey,
     pub title: String,
-    pub draft: bool,
 }
 
-/// A new event drawn before Google has it.
+/// A new event drawn in a day column while it is dragged or named.
 pub struct Ghost {
     pub start: i64,
     pub end: i64,
     pub title: String,
+    /// Its time on the view's clock, `09:15–10:00`, so a drag shows where
+    /// it ends while it moves.
+    pub when: String,
     pub calendar: CalendarKey,
-    /// Still being named (else sent, waiting for the answer).
-    pub draft: bool,
+}
+
+/// `HH:MM–HH:MM` of a timed draft in `zone`.
+fn clock_range(time: &DraftTime, zone: &jiff::tz::TimeZone) -> String {
+    match time {
+        DraftTime::Timed { start, end } => format!(
+            "{}–{}",
+            start.with_time_zone(zone.clone()).strftime("%H:%M"),
+            end.with_time_zone(zone.clone()).strftime("%H:%M")
+        ),
+        DraftTime::AllDay { .. } => String::new(),
+    }
 }
 
 /// A ghost block in a day column, `hour_px` per hour.
@@ -496,8 +728,8 @@ pub fn ghost_block(view: &CalendarView, g: &Ghost, hour_px: f32, p: &Palette) ->
     } else {
         g.title.clone()
     };
-    // Not occluding: the drag that draws it ends over it. A press on a
-    // "saving…" event is turned away in `grid_press` instead.
+    let two_lines = height >= 2.0 * style::LINE_PX + 2.0;
+    // Not occluding: the drag that draws it ends over it.
     div()
         .absolute()
         .top(px(g.start as f32 * px_per_min + 1.0))
@@ -510,12 +742,11 @@ pub fn ghost_block(view: &CalendarView, g: &Ghost, hour_px: f32, p: &Palette) ->
         .border_1()
         .border_color(accent)
         .bg(style::block_fill(accent))
-        .opacity(if g.draft { 0.9 } else { 0.55 })
+        .opacity(0.9)
         .line_height(px(style::LINE_PX))
+        .when(!two_lines, |e| e.flex().gap_1())
         .child(div().font_weight(FontWeight::MEDIUM).child(title))
-        .when(!g.draft, |e| {
-            e.child(div().text_color(p.muted).child("saving…"))
-        })
+        .child(div().text_color(p.muted).child(g.when.clone()))
 }
 
 /// What the toolbar says about a new event Google did not confirm.

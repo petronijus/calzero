@@ -1,0 +1,849 @@
+//! The event panel's logic, without a window: every field of an event as
+//! the panel shows it ([`Details::of`]), and the change Google gets when
+//! one field is edited (one patch per field, so an edit never sends back
+//! fields the user did not touch).
+//!
+//! Lists Google replaces whole (`attendees`, reminder `overrides`) are
+//! rebuilt from the stored JSON, so what the panel does not show (a
+//! guest's comment, a room, a response) goes back as it was.
+
+use jiff::civil::{Date, Time, Weekday};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan};
+use serde_json::{Map, Value, json};
+
+use crate::event::EventTime;
+use crate::recurrence::Recurrence;
+
+/// The colours Google offers for an event (`colorId` 1 to 11), with the
+/// names its own clients use.
+pub const EVENT_COLORS: [(&str, &str, u32); 11] = [
+    ("1", "Lavender", 0x7986cb),
+    ("2", "Sage", 0x33b679),
+    ("3", "Grape", 0x8e24aa),
+    ("4", "Flamingo", 0xe67c73),
+    ("5", "Banana", 0xf6bf26),
+    ("6", "Tangerine", 0xf4511e),
+    ("7", "Peacock", 0x039be5),
+    ("8", "Graphite", 0x616161),
+    ("9", "Blueberry", 0x3f51b5),
+    ("10", "Basil", 0x0b8043),
+    ("11", "Tomato", 0xd50000),
+];
+
+/// The RGB of an event colour id.
+pub fn event_color(id: &str) -> Option<u32> {
+    EVENT_COLORS.iter().find(|(i, _, _)| *i == id).map(|c| c.2)
+}
+
+/// One invited person (or room).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guest {
+    pub email: String,
+    pub name: Option<String>,
+    /// `needsAction`, `accepted`, `declined`, `tentative`.
+    pub response: String,
+    pub organizer: bool,
+    /// The calendar the event is shown from.
+    pub is_self: bool,
+    pub optional: bool,
+    pub resource: bool,
+}
+
+/// Who sees the event's details.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Visibility {
+    Default,
+    Public,
+    Private,
+}
+
+impl Visibility {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Visibility::Default => "default",
+            Visibility::Public => "public",
+            Visibility::Private => "private",
+        }
+    }
+
+    /// The next one, for a key that cycles through them.
+    pub fn next(self) -> Self {
+        match self {
+            Visibility::Default => Visibility::Public,
+            Visibility::Public => Visibility::Private,
+            Visibility::Private => Visibility::Default,
+        }
+    }
+}
+
+/// When the event reminds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reminders {
+    /// The calendar's default reminders.
+    Default,
+    /// These, as `(method, minutes before)`; empty: none.
+    These(Vec<(String, i64)>),
+}
+
+/// Every field of an event the panel shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Details {
+    pub title: String,
+    pub description: String,
+    pub location: String,
+    pub guests: Vec<Guest>,
+    /// The video call's join link.
+    pub join: Option<String>,
+    /// A video call is being set up (Google answers it asynchronously).
+    pub conference_pending: bool,
+    pub reminders: Reminders,
+    /// Shown as busy (`transparency` opaque).
+    pub busy: bool,
+    pub visibility: Visibility,
+    pub color: Option<String>,
+    /// `RRULE`/`RDATE`/`EXDATE` lines (a series' master).
+    pub recurrence: Vec<String>,
+    /// Attached links: `(title, url)`.
+    pub links: Vec<(String, String)>,
+    /// The event in Google Calendar.
+    pub web: Option<String>,
+}
+
+impl Details {
+    /// Read leniently: a field that is missing or odd reads as empty.
+    pub fn of(raw: &Value) -> Self {
+        let text = |k: &str| {
+            raw.get(k)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let flag = |v: &Value, k: &str| v.get(k).and_then(Value::as_bool) == Some(true);
+        let guests = raw
+            .get("attendees")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|a| {
+                        Some(Guest {
+                            email: a.get("email")?.as_str()?.to_owned(),
+                            name: a
+                                .get("displayName")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
+                            response: a
+                                .get("responseStatus")
+                                .and_then(Value::as_str)
+                                .unwrap_or("needsAction")
+                                .to_owned(),
+                            organizer: flag(a, "organizer"),
+                            is_self: flag(a, "self"),
+                            optional: flag(a, "optional"),
+                            resource: flag(a, "resource"),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let conference = raw.get("conferenceData");
+        let join = raw
+            .get("hangoutLink")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                conference?
+                    .get("entryPoints")?
+                    .as_array()?
+                    .iter()
+                    .find(|e| e.get("entryPointType").and_then(Value::as_str) == Some("video"))?
+                    .get("uri")?
+                    .as_str()
+                    .map(str::to_owned)
+            });
+        let conference_pending = conference
+            .and_then(|c| c.get("createRequest"))
+            .and_then(|r| r.get("status"))
+            .and_then(|s| s.get("statusCode"))
+            .and_then(Value::as_str)
+            == Some("pending");
+        let reminders = match raw.get("reminders") {
+            Some(r) if r.get("useDefault").and_then(Value::as_bool) == Some(false) => {
+                Reminders::These(
+                    r.get("overrides")
+                        .and_then(Value::as_array)
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|o| {
+                                    Some((
+                                        o.get("method")?.as_str()?.to_owned(),
+                                        o.get("minutes")?.as_i64()?,
+                                    ))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                )
+            }
+            _ => Reminders::Default,
+        };
+        let links = raw
+            .get("attachments")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|a| {
+                        let url = a.get("fileUrl")?.as_str()?.to_owned();
+                        let title = a
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| url.clone());
+                        Some((title, url))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Details {
+            title: text("summary"),
+            description: text("description"),
+            location: text("location"),
+            guests,
+            join,
+            conference_pending,
+            reminders,
+            busy: raw.get("transparency").and_then(Value::as_str) != Some("transparent"),
+            visibility: match raw.get("visibility").and_then(Value::as_str) {
+                Some("public") => Visibility::Public,
+                Some("private" | "confidential") => Visibility::Private,
+                _ => Visibility::Default,
+            },
+            color: raw
+                .get("colorId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            recurrence: raw
+                .get("recurrence")
+                .and_then(Value::as_array)
+                .map(|l| {
+                    l.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            links,
+            web: raw
+                .get("htmlLink")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        }
+    }
+
+    /// The account's own answer, when it is invited.
+    pub fn own_response(&self) -> Option<&str> {
+        self.guests
+            .iter()
+            .find(|g| g.is_self)
+            .map(|g| g.response.as_str())
+    }
+
+    /// Everyone to e-mail: the guests but the account and rooms.
+    pub fn mail_to(&self) -> Vec<&str> {
+        self.guests
+            .iter()
+            .filter(|g| !g.is_self && !g.resource)
+            .map(|g| g.email.as_str())
+            .collect()
+    }
+}
+
+/// `{field: text}`; an empty text clears the field.
+pub fn text_change(field: &str, text: &str) -> Value {
+    let mut m = Map::new();
+    m.insert(field.to_owned(), json!(text.trim()));
+    Value::Object(m)
+}
+
+/// The guest list with `email` added (`None` when it is not an e-mail
+/// address or is invited already). The others stay as they were.
+pub fn guest_added(raw: &Value, email: &str) -> Option<Value> {
+    let email = email.trim();
+    let valid = email
+        .split_once('@')
+        .is_some_and(|(user, host)| !user.is_empty() && host.contains('.') && !email.contains(' '));
+    if !valid {
+        return None;
+    }
+    let mut list = attendees(raw);
+    if list.iter().any(|a| same_email(a, email)) {
+        return None;
+    }
+    // A first guest: the organiser comes onto the list too, as Google's
+    // own clients do, so the event is not one without its owner.
+    if list.is_empty()
+        && let Some(organizer) = raw
+            .get("organizer")
+            .and_then(|o| o.get("email"))
+            .and_then(Value::as_str)
+    {
+        list.push(json!({"email": organizer, "organizer": true, "responseStatus": "accepted"}));
+    }
+    list.push(json!({"email": email}));
+    Some(json!({"attendees": list}))
+}
+
+/// The guest list without `email`.
+pub fn guest_removed(raw: &Value, email: &str) -> Value {
+    let list: Vec<Value> = attendees(raw)
+        .into_iter()
+        .filter(|a| !same_email(a, email))
+        .collect();
+    json!({"attendees": list})
+}
+
+/// The account's answer (`accepted`, `declined`, `tentative`) with an
+/// optional note, on its own attendee entry. `None` when it is not
+/// invited.
+pub fn answered(raw: &Value, response: &str, note: Option<&str>) -> Option<Value> {
+    let mut list = attendees(raw);
+    let me = list
+        .iter_mut()
+        .find(|a| a.get("self").and_then(Value::as_bool) == Some(true))?;
+    me["responseStatus"] = json!(response);
+    match note.map(str::trim) {
+        Some(n) if !n.is_empty() => me["comment"] = json!(n),
+        Some(_) => {
+            if let Some(m) = me.as_object_mut() {
+                m.remove("comment");
+            }
+        }
+        None => {}
+    }
+    Some(json!({"attendees": list}))
+}
+
+/// A Google Meet call for the event; `request_id` names the request (a
+/// new one each time). Needs `conferenceDataVersion=1` on the write.
+pub fn meet_added(request_id: &str) -> Value {
+    json!({"conferenceData": {"createRequest": {
+        "requestId": request_id,
+        "conferenceSolutionKey": {"type": "hangoutsMeet"},
+    }}})
+}
+
+/// No video call.
+pub fn meet_removed() -> Value {
+    json!({"conferenceData": null})
+}
+
+/// Reminders from text: `default`, `none`, or a list like `10m, 1h
+/// email, 1d` (popup unless `email` follows). `None` when it is not
+/// readable.
+pub fn reminders_from(text: &str) -> Option<Value> {
+    let text = text.trim().to_ascii_lowercase();
+    match text.as_str() {
+        "" | "default" => return Some(json!({"reminders": {"useDefault": true}})),
+        "none" => return Some(json!({"reminders": {"useDefault": false, "overrides": []}})),
+        _ => {}
+    }
+    let mut overrides = Vec::new();
+    for part in text.split(',') {
+        let mut words = part.split_whitespace();
+        let amount = words.next()?;
+        let method = match words.next() {
+            None | Some("popup") => "popup",
+            Some("email" | "e-mail" | "mail") => "email",
+            Some(_) => return None,
+        };
+        if words.next().is_some() {
+            return None;
+        }
+        let (number, unit) = amount.split_at(amount.find(|c: char| !c.is_ascii_digit())?);
+        let n: i64 = number.parse().ok()?;
+        let minutes = match unit {
+            "m" | "min" => n,
+            "h" => n * 60,
+            "d" => n * 60 * 24,
+            "w" => n * 60 * 24 * 7,
+            _ => return None,
+        };
+        // Google takes up to four weeks before, five reminders.
+        if !(0..=40_320).contains(&minutes) {
+            return None;
+        }
+        overrides.push(json!({"method": method, "minutes": minutes}));
+    }
+    if overrides.len() > 5 {
+        return None;
+    }
+    Some(json!({"reminders": {"useDefault": false, "overrides": overrides}}))
+}
+
+/// Reminders as the panel writes them back into its field.
+pub fn reminders_text(r: &Reminders) -> String {
+    match r {
+        Reminders::Default => "default".into(),
+        Reminders::These(list) if list.is_empty() => "none".into(),
+        Reminders::These(list) => list
+            .iter()
+            .map(|(method, minutes)| {
+                let amount = match minutes {
+                    m if m % (60 * 24 * 7) == 0 && *m > 0 => format!("{}w", m / (60 * 24 * 7)),
+                    m if m % (60 * 24) == 0 && *m > 0 => format!("{}d", m / (60 * 24)),
+                    m if m % 60 == 0 && *m > 0 => format!("{}h", m / 60),
+                    m => format!("{m}m"),
+                };
+                if method == "email" {
+                    format!("{amount} email")
+                } else {
+                    amount
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+/// Whether Google attaches `url` to an event: only Google Drive files
+/// (checked live, 2026-11-16: another link is accepted and dropped).
+pub fn is_drive_link(url: &str) -> bool {
+    let url = url.trim();
+    !url.contains(' ')
+        && ["https://docs.google.com/", "https://drive.google.com/"]
+            .iter()
+            .any(|p| url.starts_with(p))
+}
+
+/// A Google Drive file attached to the event (`attachments`; needs
+/// `supportsAttachments=true` on the write). `None` for what is not a
+/// Drive link (see [`is_drive_link`]) or is attached already.
+pub fn link_added(raw: &Value, url: &str) -> Option<Value> {
+    let url = url.trim();
+    if !is_drive_link(url) {
+        return None;
+    }
+    let mut list: Vec<Value> = raw
+        .get("attachments")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if list
+        .iter()
+        .any(|a| a.get("fileUrl").and_then(Value::as_str) == Some(url))
+    {
+        return None;
+    }
+    list.push(json!({"fileUrl": url, "title": url}));
+    Some(json!({"attachments": list}))
+}
+
+/// The links without `url`.
+pub fn link_removed(raw: &Value, url: &str) -> Value {
+    let list: Vec<Value> = raw
+        .get("attachments")
+        .and_then(Value::as_array)
+        .map(|l| {
+            l.iter()
+                .filter(|a| a.get("fileUrl").and_then(Value::as_str) != Some(url))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({"attachments": list})
+}
+
+/// How the event repeats, as the panel offers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Repeat {
+    Never,
+    Daily,
+    /// On the start's weekday.
+    Weekly,
+    /// Monday to Friday.
+    Weekdays,
+    /// On the start's day of the month.
+    Monthly,
+    /// On the start's date.
+    Yearly,
+}
+
+impl Repeat {
+    pub const ALL: [Repeat; 6] = [
+        Repeat::Never,
+        Repeat::Daily,
+        Repeat::Weekly,
+        Repeat::Weekdays,
+        Repeat::Monthly,
+        Repeat::Yearly,
+    ];
+
+    pub fn label(self, start: Date) -> String {
+        match self {
+            Repeat::Never => "Does not repeat".into(),
+            Repeat::Daily => "Every day".into(),
+            Repeat::Weekly => format!("Every week on {}", start.strftime("%A")),
+            Repeat::Weekdays => "Every weekday (Monday to Friday)".into(),
+            Repeat::Monthly => format!("Every month on day {}", start.day()),
+            Repeat::Yearly => format!("Every year on {}", start.strftime("%-d %B")),
+        }
+    }
+
+    /// The `recurrence` it sets for an event starting on `start`.
+    pub fn lines(self, start: Date) -> Vec<String> {
+        let day = |w: Weekday| match w {
+            Weekday::Monday => "MO",
+            Weekday::Tuesday => "TU",
+            Weekday::Wednesday => "WE",
+            Weekday::Thursday => "TH",
+            Weekday::Friday => "FR",
+            Weekday::Saturday => "SA",
+            Weekday::Sunday => "SU",
+        };
+        let rule = match self {
+            Repeat::Never => return Vec::new(),
+            Repeat::Daily => "FREQ=DAILY".to_owned(),
+            Repeat::Weekly => format!("FREQ=WEEKLY;BYDAY={}", day(start.weekday())),
+            Repeat::Weekdays => "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR".to_owned(),
+            Repeat::Monthly => format!("FREQ=MONTHLY;BYMONTHDAY={}", start.day()),
+            Repeat::Yearly => format!(
+                "FREQ=YEARLY;BYMONTH={};BYMONTHDAY={}",
+                start.month(),
+                start.day()
+            ),
+        };
+        vec![format!("RRULE:{rule}")]
+    }
+
+    /// Which preset `lines` is, for an event starting on `start`; `None`
+    /// for a rule of its own (the panel shows it as text).
+    pub fn of(lines: &[String], start: Date) -> Option<Self> {
+        Repeat::ALL.into_iter().find(|r| r.lines(start) == lines)
+    }
+}
+
+/// `recurrence` from a custom text: RFC 5545 lines, one per line or
+/// separated by `;` before each `RRULE:`/`EXDATE`/`RDATE` name. `None`
+/// when chronos cannot read them (so it never sends a rule it would not
+/// show).
+pub fn recurrence_from(text: &str) -> Option<Vec<String>> {
+    let lines: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            if l.contains(':') {
+                l.to_owned()
+            } else {
+                format!("RRULE:{l}")
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        return Some(Vec::new());
+    }
+    Recurrence::parse(&lines).ok()?;
+    Some(lines)
+}
+
+/// The event's time with its day, start and end typed in the panel: a
+/// date (`2026-11-17`), times `HH:MM` on the wall clock of `zone`. An end
+/// at or before the start is on the next day. `None` when one does not
+/// read.
+pub fn time_from(
+    day: &str,
+    start: &str,
+    end: &str,
+    zone: &TimeZone,
+    time: &EventTime,
+) -> Option<EventTime> {
+    let day: Date = day.trim().parse().ok()?;
+    match time {
+        EventTime::Timed {
+            start_zone,
+            end_zone,
+            ..
+        } => {
+            let start: Time = start.trim().parse().ok()?;
+            let end: Time = end.trim().parse().ok()?;
+            let at = |d: Date, t: Time| -> Option<Timestamp> {
+                Some(d.to_datetime(t).to_zoned(zone.clone()).ok()?.timestamp())
+            };
+            let s = at(day, start)?;
+            let mut e = at(day, end)?;
+            if e <= s {
+                e = at(day.tomorrow().ok()?, end)?;
+            }
+            Some(EventTime::Timed {
+                start: s,
+                end: e,
+                start_zone: start_zone.clone(),
+                end_zone: end_zone.clone(),
+            })
+        }
+        EventTime::AllDay { start, end } => {
+            let days = start.until(*end).ok()?.get_days();
+            Some(EventTime::AllDay {
+                start: day,
+                end: day.checked_add(i64::from(days.max(1)).days()).ok()?,
+            })
+        }
+    }
+}
+
+/// The same instants in `zone` (an IANA name): the event keeps its time
+/// and says it in another zone. `None` for a zone that does not exist or
+/// an all-day event.
+pub fn in_zone(time: &EventTime, zone: &str) -> Option<EventTime> {
+    TimeZone::get(zone.trim()).ok()?;
+    match time {
+        EventTime::Timed { start, end, .. } => Some(EventTime::Timed {
+            start: *start,
+            end: *end,
+            start_zone: Some(zone.trim().to_owned()),
+            end_zone: Some(zone.trim().to_owned()),
+        }),
+        EventTime::AllDay { .. } => None,
+    }
+}
+
+fn attendees(raw: &Value) -> Vec<Value> {
+    raw.get("attendees")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn same_email(a: &Value, email: &str) -> bool {
+    a.get("email")
+        .and_then(Value::as_str)
+        .is_some_and(|e| e.eq_ignore_ascii_case(email))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::civil::date;
+
+    fn meeting() -> Value {
+        json!({
+            "summary": "Review", "description": "notes", "location": "Room",
+            "organizer": {"email": "me@x", "self": true},
+            "attendees": [
+                {"email": "me@x", "self": true, "organizer": true, "responseStatus": "accepted"},
+                {"email": "a@x", "displayName": "Ann", "responseStatus": "tentative", "comment": "late"},
+                {"email": "room@x", "resource": true, "responseStatus": "accepted"},
+            ],
+            "conferenceData": {"entryPoints": [
+                {"entryPointType": "phone", "uri": "tel:1"},
+                {"entryPointType": "video", "uri": "https://meet.google.com/abc"},
+            ]},
+            "reminders": {"useDefault": false, "overrides": [
+                {"method": "popup", "minutes": 10}, {"method": "email", "minutes": 1440}]},
+            "transparency": "transparent", "visibility": "private", "colorId": "5",
+            "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=TU"],
+            "attachments": [{"fileUrl": "https://docs.google.com/d/1", "title": "Agenda"}],
+            "htmlLink": "https://calendar.google.com/event?eid=1",
+        })
+    }
+
+    #[test]
+    fn every_field_is_read() {
+        let d = Details::of(&meeting());
+        assert_eq!(
+            (
+                d.title.as_str(),
+                d.description.as_str(),
+                d.location.as_str()
+            ),
+            ("Review", "notes", "Room")
+        );
+        assert_eq!(d.guests.len(), 3);
+        assert_eq!(d.guests[1].name.as_deref(), Some("Ann"));
+        assert_eq!(d.own_response(), Some("accepted"));
+        assert_eq!(d.mail_to(), ["a@x"]);
+        assert_eq!(d.join.as_deref(), Some("https://meet.google.com/abc"));
+        assert_eq!(
+            d.reminders,
+            Reminders::These(vec![("popup".into(), 10), ("email".into(), 1440)])
+        );
+        assert_eq!(reminders_text(&d.reminders), "10m, 1d email");
+        assert!(!d.busy);
+        assert_eq!(d.visibility, Visibility::Private);
+        assert_eq!(d.color.as_deref(), Some("5"));
+        assert_eq!(event_color("5"), Some(0xf6bf26));
+        assert_eq!(
+            d.links,
+            [(
+                "Agenda".to_owned(),
+                "https://docs.google.com/d/1".to_owned()
+            )]
+        );
+        let empty = Details::of(&json!({"attendees": "odd", "reminders": 3}));
+        assert!(empty.guests.is_empty() && empty.busy && empty.reminders == Reminders::Default);
+    }
+
+    #[test]
+    fn guests_change_one_at_a_time_and_keep_the_rest() {
+        let raw = meeting();
+        let added = guest_added(&raw, " b@y.cz ").unwrap();
+        let list = added["attendees"].as_array().unwrap();
+        assert_eq!(list.len(), 4);
+        assert_eq!(list[1]["comment"], "late", "the others as they were");
+        assert_eq!(list[3], json!({"email": "b@y.cz"}));
+        assert_eq!(guest_added(&raw, "A@X"), None, "already invited");
+        assert_eq!(guest_added(&raw, "not an address"), None);
+        assert_eq!(
+            guest_removed(&raw, "a@x")["attendees"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        // A first guest brings the organiser onto the list.
+        let alone = json!({"organizer": {"email": "me@x", "self": true}});
+        assert_eq!(
+            guest_added(&alone, "b@y.cz").unwrap()["attendees"],
+            json!([{"email": "me@x", "organizer": true, "responseStatus": "accepted"},
+                {"email": "b@y.cz"}])
+        );
+    }
+
+    #[test]
+    fn an_answer_goes_on_the_accounts_own_entry() {
+        let raw = meeting();
+        let a = answered(&raw, "declined", Some("away")).unwrap();
+        assert_eq!(a["attendees"][0]["responseStatus"], "declined");
+        assert_eq!(a["attendees"][0]["comment"], "away");
+        assert_eq!(a["attendees"][1]["responseStatus"], "tentative");
+        assert_eq!(
+            answered(&json!({"attendees": [{"email": "a@x"}]}), "accepted", None),
+            None
+        );
+    }
+
+    #[test]
+    fn reminders_read_from_text() {
+        assert_eq!(
+            reminders_from("10m, 1h email, 2d"),
+            Some(json!({"reminders": {"useDefault": false, "overrides": [
+                {"method": "popup", "minutes": 10},
+                {"method": "email", "minutes": 60},
+                {"method": "popup", "minutes": 2880}]}}))
+        );
+        assert_eq!(
+            reminders_from("default"),
+            Some(json!({"reminders": {"useDefault": true}}))
+        );
+        assert_eq!(
+            reminders_from("none"),
+            Some(json!({"reminders": {"useDefault": false, "overrides": []}}))
+        );
+        assert_eq!(reminders_from("10 parsecs"), None);
+        assert_eq!(reminders_from("5w"), None, "beyond four weeks");
+        assert_eq!(reminders_from("1m,2m,3m,4m,5m,6m"), None, "five at most");
+    }
+
+    #[test]
+    fn repeats_come_as_presets_or_checked_rules() {
+        let tue = date(2026, 11, 17);
+        assert_eq!(Repeat::Weekly.lines(tue), ["RRULE:FREQ=WEEKLY;BYDAY=TU"]);
+        assert_eq!(Repeat::of(&meeting_rule(), tue), Some(Repeat::Weekly));
+        assert_eq!(
+            Repeat::Monthly.lines(tue),
+            ["RRULE:FREQ=MONTHLY;BYMONTHDAY=17"]
+        );
+        assert_eq!(Repeat::Yearly.label(tue), "Every year on 17 November");
+        assert_eq!(Repeat::Never.lines(tue), Vec::<String>::new());
+        assert_eq!(
+            recurrence_from("FREQ=WEEKLY;INTERVAL=2\nEXDATE;VALUE=DATE:20261201"),
+            Some(vec![
+                "RRULE:FREQ=WEEKLY;INTERVAL=2".to_owned(),
+                "EXDATE;VALUE=DATE:20261201".to_owned()
+            ])
+        );
+        assert_eq!(recurrence_from("FREQ=SOMETIMES"), None);
+        assert_eq!(recurrence_from("  "), Some(Vec::new()));
+    }
+
+    fn meeting_rule() -> Vec<String> {
+        vec!["RRULE:FREQ=WEEKLY;BYDAY=TU".into()]
+    }
+
+    #[test]
+    fn times_typed_in_the_panel() {
+        let z = TimeZone::get("Europe/Prague").unwrap();
+        let at = |d: Date, h: i8, m: i8| d.at(h, m, 0, 0).to_zoned(z.clone()).unwrap().timestamp();
+        let day = date(2026, 11, 17);
+        let t = EventTime::Timed {
+            start: at(day, 9, 0),
+            end: at(day, 10, 0),
+            start_zone: Some("Europe/Prague".into()),
+            end_zone: None,
+        };
+        assert_eq!(
+            time_from("2026-11-18", "22:30", "01:00", &z, &t),
+            Some(EventTime::Timed {
+                start: at(date(2026, 11, 18), 22, 30),
+                end: at(date(2026, 11, 19), 1, 0),
+                start_zone: Some("Europe/Prague".into()),
+                end_zone: None,
+            }),
+            "an end before the start is the next day"
+        );
+        assert_eq!(time_from("tomorrow", "9:00", "10:00", &z, &t), None);
+        let all_day = EventTime::AllDay {
+            start: day,
+            end: date(2026, 11, 19),
+        };
+        assert_eq!(
+            time_from("2026-12-01", "", "", &z, &all_day),
+            Some(EventTime::AllDay {
+                start: date(2026, 12, 1),
+                end: date(2026, 12, 3)
+            })
+        );
+        let EventTime::Timed {
+            start, start_zone, ..
+        } = in_zone(&t, "Asia/Tokyo").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (start, start_zone.as_deref()),
+            (at(day, 9, 0), Some("Asia/Tokyo"))
+        );
+        assert_eq!(in_zone(&t, "Mars/Base"), None);
+    }
+
+    #[test]
+    fn links_meet_and_text_fields() {
+        let raw = meeting();
+        let added = link_added(&raw, "https://drive.google.com/file/d/2").unwrap();
+        assert_eq!(added["attachments"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            link_added(&raw, "https://docs.google.com/d/1"),
+            None,
+            "attached already"
+        );
+        assert_eq!(
+            link_added(&raw, "https://example.com/a"),
+            None,
+            "Google drops it"
+        );
+        assert_eq!(link_added(&raw, "ftp://x"), None);
+        assert_eq!(
+            link_removed(&raw, "https://docs.google.com/d/1"),
+            json!({"attachments": []})
+        );
+        assert_eq!(
+            meet_added("r1"),
+            json!({"conferenceData": {"createRequest": {"requestId": "r1",
+                "conferenceSolutionKey": {"type": "hangoutsMeet"}}}})
+        );
+        assert_eq!(
+            text_change("location", "  Hall "),
+            json!({"location": "Hall"})
+        );
+    }
+}

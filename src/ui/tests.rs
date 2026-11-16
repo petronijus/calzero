@@ -38,8 +38,10 @@ fn entry(id: &str) -> CalendarEntry {
     .expect("a calendar entry")
 }
 
+/// An event its calendar organises, at version `"v1"`.
 fn timed(id: &str, start: &str, end: &str) -> Value {
-    json!({"id": id, "summary": id, "start": {"dateTime": start}, "end": {"dateTime": end}})
+    json!({"id": id, "summary": id, "etag": "\"v1\"", "organizer": {"self": true},
+        "start": {"dateTime": start}, "end": {"dateTime": end}})
 }
 
 /// A store with two calendars of one account and a few events in the week
@@ -208,6 +210,19 @@ impl Harness<'_> {
                 .map(|o| o.id.clone())
                 .collect()
         })
+    }
+
+    /// Stores `event` as if a write's answer landed, outside any pass.
+    fn store_put(&self, calendar: CalendarKey, event: Value) {
+        self.library
+            .with_store_mut(|s| s.put_written(calendar, event).expect("put"));
+    }
+
+    /// Reads the store again, as after a sync.
+    fn reload(&mut self) {
+        self.cx
+            .update(|_, cx| self.view.update(cx, |v, cx| v.reload(cx)));
+        self.cx.run_until_parked();
     }
 
     fn setting(&self, key: &str) -> Option<String> {
@@ -761,10 +776,22 @@ fn single_keys_never_fire_while_a_text_field_has_the_keyboard(cx: &mut TestAppCo
     assert_eq!(typed.as_deref(), Some("m3wtaz"));
 }
 
-fn next_insert(h: &mut Harness) -> chronos::sync::poller::Insert {
+/// The body of an insert.
+fn body(w: &chronos::sync::poller::Write) -> &Value {
+    match &w.op {
+        chronos::sync::poller::WriteOp::Insert { body } => body,
+        other => panic!("not an insert: {other:?}"),
+    }
+}
+
+fn next_insert(h: &mut Harness) -> chronos::sync::poller::Write {
     loop {
         match h.commands.try_recv() {
-            Ok(Command::Insert(insert)) => return insert,
+            Ok(Command::Write(w))
+                if matches!(w.op, chronos::sync::poller::WriteOp::Insert { .. }) =>
+            {
+                return *w;
+            }
             Ok(_) => continue,
             Err(_) => panic!("no insert was sent"),
         }
@@ -785,18 +812,22 @@ fn c_names_a_new_event_and_sends_it_without_telling_anyone(cx: &mut TestAppConte
     assert_eq!(insert.account, ME);
     assert_eq!(insert.calendar, h.keys[0], "the primary calendar");
     assert_eq!(insert.send, chronos::google::write::SendUpdates::None);
-    assert_eq!(insert.body["summary"], "Lunch m");
+    assert_eq!(body(&insert)["summary"], "Lunch m");
     assert_eq!(
-        insert.body["start"],
+        body(&insert)["start"],
         serde_json::json!({"dateTime": "2026-11-18T11:15:00", "timeZone": "Europe/Prague"})
     );
     assert!(chronos::google::write::is_valid_event_id(&insert.event_id));
     assert!(h.read(|v| v.draft.is_none()));
-    assert_eq!(
-        h.read(|v| v.pending.len()),
-        1,
-        "drawn faded until Google answers"
-    );
+    assert_eq!(h.read(|v| v.pending.len()), 1);
+    // Drawn at once as Google will have it, laid out with the rest.
+    let shown = h.read(|v| {
+        v.shown_items()
+            .iter()
+            .find(|o| o.id == insert.event_id)
+            .map(|o| (o.summary.clone(), o.cal))
+    });
+    assert_eq!(shown, Some((Some("Lunch m".into()), h.keys[0])));
 
     let request = insert.request;
     h.cx.update(|_, cx| {
@@ -839,7 +870,14 @@ fn esc_drops_a_draft_and_a_refused_one_says_why(cx: &mut TestAppContext) {
         })
     });
     h.cx.run_until_parked();
-    assert!(h.read(|v| v.pending.is_empty()), "the faded event goes");
+    assert!(h.read(|v| v.pending.is_empty()), "the shown event goes");
+    assert!(
+        h.read(|v| v
+            .shown_items()
+            .iter()
+            .all(|o| o.summary.as_deref() != Some("Standup"))),
+        "and is drawn no more"
+    );
     let error = h.read(|v| v.status.write_errors.get("event").cloned());
     assert!(
         error
@@ -917,15 +955,22 @@ fn a_drag_across_days_spans_them(cx: &mut TestAppContext) {
     );
     h.cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
     h.cx.run_until_parked();
-    let (m1, m2) = (
-        chronos::view::create::minute_at(y1, hour_px),
-        chronos::view::create::minute_at(y2, hour_px) + 15,
-    );
+    use chronos::view::create::{Snap, drag_range, exact_minute_at};
+    let expected = drag_range(
+        (date(2026, 11, 19), exact_minute_at(y1, hour_px)),
+        (date(2026, 11, 20), exact_minute_at(y2, hour_px)),
+        Snap::Quarter,
+        &jiff::tz::TimeZone::get("Europe/Prague").unwrap(),
+    )
+    .unwrap();
+    let chronos::view::create::DraftTime::Timed { start, end } = expected else {
+        panic!("timed")
+    };
     assert_eq!(
         draft_times(&mut h),
         Some((
-            format!("2026-11-19 {:02}:{:02}", m1 / 60, m1 % 60),
-            format!("2026-11-20 {:02}:{:02}", m2 / 60, m2 % 60)
+            start.strftime("%F %H:%M").to_string(),
+            end.strftime("%F %H:%M").to_string()
         ))
     );
 }
@@ -971,11 +1016,11 @@ fn the_drafts_time_changes_from_its_title_field(cx: &mut TestAppContext) {
     h.keys("enter");
     let insert = next_insert(&mut h);
     assert_eq!(
-        insert.body["start"],
+        body(&insert)["start"],
         serde_json::json!({"date": "2026-11-18"})
     );
     assert_eq!(
-        insert.body["end"],
+        body(&insert)["end"],
         serde_json::json!({"date": "2026-11-21"})
     );
 }
@@ -1051,4 +1096,763 @@ fn writes_on_their_way_are_reported_when_the_sync_stops(cx: &mut TestAppContext)
             .is_some_and(|e| e.contains("“Review” may have been created")),
         "{error:?}"
     );
+}
+
+#[gpui::test]
+fn a_drag_snaps_by_its_modifiers_and_a_twitch_is_still_a_click(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let hour_px = h.read(|v| v.last_hour_px);
+    // 3 px of movement: a click, half an hour from the slot.
+    let (from, y) = grid_point(&mut h, "2026-11-19", 100.0);
+    let twitch = gpui::point(from.x, from.y + gpui::px(3.0));
+    h.cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.cx.simulate_mouse_move(twitch, gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.cx.simulate_mouse_up(twitch, gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    let slot = chronos::view::create::minute_at(y, hour_px);
+    let at = |m: i64| format!("2026-11-19 {:02}:{:02}", m / 60, m % 60);
+    assert_eq!(draft_times(&mut h), Some((at(slot), at(slot + 30))));
+    h.keys("escape");
+
+    // Alt: whole hours, from the pressed hour.
+    let (to, y2) = grid_point(&mut h, "2026-11-19", 100.0 + 1.6 * hour_px);
+    let alt = gpui::Modifiers {
+        alt: true,
+        ..gpui::Modifiers::none()
+    };
+    h.cx.simulate_mouse_down(from, gpui::MouseButton::Left, alt);
+    h.cx.simulate_mouse_move(to, gpui::MouseButton::Left, alt);
+    h.cx.run_until_parked();
+    let ghost = h.cx.update(|_, cx| {
+        h.view
+            .read(cx)
+            .ghosts_on(date(2026, 11, 19), cx)
+            .first()
+            .map(|g| g.when.clone())
+    });
+    h.cx.simulate_mouse_up(to, gpui::MouseButton::Left, alt);
+    h.cx.run_until_parked();
+    let (start, end) = draft_times(&mut h).expect("a draft");
+    let (exact1, exact2) = (
+        chronos::view::create::exact_minute_at(y, hour_px),
+        chronos::view::create::exact_minute_at(y2, hour_px),
+    );
+    let first = (exact1 as i64) / 60 * 60;
+    let last = ((exact2 / 60.0).round() as i64 * 60).max(first + 60);
+    assert_eq!((start.clone(), end.clone()), (at(first), at(last)));
+    assert_eq!(
+        ghost.as_deref(),
+        Some(format!("{}–{}", &start[11..], &end[11..]).as_str()),
+        "the ghost said where it ends while it moved"
+    );
+}
+
+#[gpui::test]
+fn a_sent_event_takes_its_own_clicks_and_never_shows_twice(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let (point, _) = grid_point(&mut h, "2026-11-19", 60.0);
+    h.cx.simulate_click(point, gpui::Modifiers::none());
+    h.cx.simulate_input("Sent");
+    h.keys("enter");
+    let insert = next_insert(&mut h);
+    // A click where it is drawn is the event's, not a new one.
+    let at = gpui::point(point.x, point.y + gpui::px(4.0));
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.draft.is_none()));
+
+    // The store has it before the answer arrives: drawn once.
+    h.store_put(insert.calendar, {
+        let mut e = body(&insert).clone();
+        e["id"] = json!(insert.event_id);
+        e["status"] = json!("confirmed");
+        e
+    });
+    h.reload();
+    let count = h.read(|v| {
+        v.shown_items()
+            .iter()
+            .filter(|o| o.id == insert.event_id)
+            .count()
+    });
+    assert_eq!(count, 1);
+}
+
+/// A point at `hours` (09:30 = 9.5) in `day`'s column.
+fn at_hour(h: &mut Harness, day: &str, hours: f32) -> gpui::Point<gpui::Pixels> {
+    let column =
+        h.cx.debug_bounds(Box::leak(format!("day-{day}").into_boxed_str()))
+            .expect("the day column");
+    let hour_px = h.read(|v| v.last_hour_px);
+    gpui::point(
+        column.origin.x + gpui::px(20.0),
+        column.origin.y + gpui::px(hours * hour_px),
+    )
+}
+
+fn selected(h: &mut Harness) -> Vec<String> {
+    h.read(|v| v.selection.keys().iter().map(|k| k.id.clone()).collect())
+}
+
+#[gpui::test]
+fn clicks_and_keys_select_events(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    let standup = at_hour(&mut h, "2026-11-18", 9.1);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert_eq!(selected(&mut h), ["mine"]);
+    assert!(
+        h.read(|v| v.draft.is_none()),
+        "a click on an event makes none"
+    );
+    h.cx.simulate_click(standup, gpui::Modifiers::shift());
+    h.cx.run_until_parked();
+    assert_eq!(selected(&mut h), ["mine", "team-standup"]);
+    h.cx.simulate_click(mine, gpui::Modifiers::control());
+    h.cx.run_until_parked();
+    assert_eq!(selected(&mut h), ["team-standup"]);
+
+    // B and N step in time order from the last selected.
+    h.keys("b");
+    assert_eq!(selected(&mut h), ["declined"]);
+    h.keys("shift-n");
+    assert_eq!(selected(&mut h), ["mine"]);
+    h.keys("n n");
+    assert_eq!(selected(&mut h), ["team-standup"]);
+    h.keys("escape");
+    assert!(selected(&mut h).is_empty());
+    // With nothing selected, N starts from now (Wednesday 11:00).
+    h.keys("b");
+    assert_eq!(selected(&mut h), ["team-standup"]);
+
+    h.keys("ctrl-a");
+    assert_eq!(selected(&mut h), ["mine", "declined", "team-standup"]);
+    // A click on empty grid lets go, and starts a new event as usual.
+    let empty = at_hour(&mut h, "2026-11-20", 14.0);
+    h.cx.simulate_click(empty, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(selected(&mut h).is_empty());
+    assert!(h.read(|v| v.draft.is_some()));
+}
+
+#[gpui::test]
+fn x_toggles_the_event_under_the_mouse_and_shift_drag_draws_a_box(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_mouse_move(mine, None, gpui::Modifiers::none());
+    h.keys("x");
+    assert_eq!(selected(&mut h), ["mine"]);
+    h.keys("x");
+    assert!(selected(&mut h).is_empty());
+    // Off the event, X does nothing.
+    let empty = at_hour(&mut h, "2026-11-16", 13.0);
+    h.cx.simulate_mouse_move(empty, None, gpui::Modifiers::none());
+    h.keys("x");
+    assert!(selected(&mut h).is_empty());
+
+    // Shift-drag from Monday 10:30 up to Tuesday 09:30, ending over an
+    // event: a box, no new event.
+    let from = at_hour(&mut h, "2026-11-16", 10.5);
+    let to = at_hour(&mut h, "2026-11-17", 9.5);
+    h.cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::shift());
+    h.cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::shift());
+    h.cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::shift());
+    h.cx.run_until_parked();
+    assert_eq!(selected(&mut h), ["mine", "declined"]);
+    assert!(h.read(|v| v.draft.is_none() && v.box_drag.is_none()));
+}
+
+/// The next write the view sent.
+fn next_write(h: &mut Harness) -> chronos::sync::poller::Write {
+    match h.commands.try_recv() {
+        Ok(Command::Write(w)) => *w,
+        Ok(_) => panic!("another command than a write was sent"),
+        Err(_) => panic!("no write was sent"),
+    }
+}
+
+/// Answers write `request` as Google would have.
+fn answer(h: &mut Harness, request: u64, result: Result<(), chronos::sync::Error>) {
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.on_update(Update::Written { request, result }, cx)
+        })
+    });
+    h.cx.run_until_parked();
+}
+
+fn time_of(h: &mut Harness, id: &str) -> Option<(String, String)> {
+    h.read(|v| {
+        v.shown_items()
+            .iter()
+            .find(|o| o.id == id)
+            .map(|o| match &o.time {
+                chronos::event::EventTime::Timed { start, end, .. } => (
+                    start
+                        .to_zoned(TimeZone::get("Europe/Prague").unwrap())
+                        .strftime("%F %H:%M")
+                        .to_string(),
+                    end.to_zoned(TimeZone::get("Europe/Prague").unwrap())
+                        .strftime("%H:%M")
+                        .to_string(),
+                ),
+                chronos::event::EventTime::AllDay { start, end } => {
+                    (start.to_string(), end.to_string())
+                }
+            })
+    })
+}
+
+#[gpui::test]
+fn alt_arrows_move_the_selection_and_ctrl_z_moves_it_back(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("alt-down alt-down");
+    // Shown at once, 30 minutes later; each step went to Google on the
+    // version the user saw (the poller follows its own versions).
+    assert_eq!(
+        time_of(&mut h, "mine"),
+        Some(("2026-11-16 09:30".into(), "10:30".into()))
+    );
+    let first = next_write(&mut h);
+    let second = next_write(&mut h);
+    let chronos::sync::poller::WriteOp::Patch { etag, changes } = &second.op else {
+        panic!("a patch: {:?}", second.op)
+    };
+    assert_eq!(etag.as_deref(), Some("\"v1\""));
+    assert_eq!(
+        changes["start"],
+        json!({"dateTime": "2026-11-16T09:30:00+01:00", "timeZone": "Europe/Prague", "date": null})
+    );
+    assert_eq!(second.send, chronos::google::write::SendUpdates::None);
+    answer(&mut h, first.request, Ok(()));
+    answer(&mut h, second.request, Ok(()));
+
+    h.keys("ctrl-z");
+    let back = next_write(&mut h);
+    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &back.op else {
+        panic!("a patch")
+    };
+    assert_eq!(
+        changes["start"]["dateTime"], "2026-11-16T09:15:00+01:00",
+        "one step back"
+    );
+    assert_eq!(
+        time_of(&mut h, "mine"),
+        Some(("2026-11-16 09:15".into(), "10:15".into()))
+    );
+
+    // A conflict takes the change off and says so.
+    h.keys("shift-alt-down");
+    let longer = next_write(&mut h);
+    assert_eq!(time_of(&mut h, "mine").unwrap().1, "10:30");
+    answer(
+        &mut h,
+        longer.request,
+        Err(chronos::sync::Error::Api(
+            chronos::google::ApiError::Conflict,
+        )),
+    );
+    let error = h
+        .read(|v| v.status.write_errors.get("event").cloned())
+        .unwrap();
+    assert!(error.contains("“mine” was changed elsewhere"), "{error}");
+    assert_ne!(time_of(&mut h, "mine").unwrap().1, "10:30");
+}
+
+#[gpui::test]
+fn delete_waits_for_ctrl_z_then_goes(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("delete");
+    assert_eq!(time_of(&mut h, "mine"), None, "gone from view at once");
+    assert!(h.commands.try_recv().is_err(), "nothing sent yet");
+    let notice = h.read(|v| v.status.notice.clone()).unwrap();
+    assert!(
+        notice.contains("Deleted “mine”") && notice.contains("Ctrl+Z"),
+        "{notice}"
+    );
+    h.keys("ctrl-z");
+    assert!(time_of(&mut h, "mine").is_some(), "back");
+    assert_eq!(selected(&mut h), ["mine"]);
+
+    h.keys("backspace");
+    h.cx.executor()
+        .advance_clock(super::edit::UNDO_WINDOW + std::time::Duration::from_millis(10));
+    h.cx.run_until_parked();
+    let w = next_write(&mut h);
+    let chronos::sync::poller::WriteOp::Delete { etag, gone } = &w.op else {
+        panic!("a delete: {:?}", w.op)
+    };
+    assert_eq!(
+        (w.event_id.as_str(), etag.as_deref()),
+        ("mine", Some("\"v1\""))
+    );
+    assert_eq!(gone, &json!({"id": "mine", "status": "cancelled"}));
+    assert_eq!(time_of(&mut h, "mine"), None);
+}
+
+#[gpui::test]
+fn an_event_with_guests_asks_before_it_changes(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mut meeting = timed(
+        "meeting",
+        "2026-11-19T13:00:00+01:00",
+        "2026-11-19T14:00:00+01:00",
+    );
+    meeting["attendees"] = json!([{"email": ME, "self": true}, {"email": "guest@example.com"}]);
+    let cal = h.keys[0];
+    h.library
+        .with_store_mut(|s| s.put_written(cal, meeting).expect("put"));
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-19", 13.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("alt-down");
+    assert!(h.read(|v| v.ask.is_some()), "asked first");
+    assert!(h.commands.try_recv().is_err());
+    h.keys("escape");
+    assert!(h.read(|v| v.ask.is_none()));
+    assert!(h.commands.try_recv().is_err(), "dropped, nothing sent");
+    assert_eq!(time_of(&mut h, "meeting").unwrap().0, "2026-11-19 13:00");
+
+    h.keys("alt-down s enter");
+    let w = next_write(&mut h);
+    assert_eq!(
+        w.send,
+        chronos::google::write::SendUpdates::All,
+        "the guests are told"
+    );
+    assert_eq!(time_of(&mut h, "meeting").unwrap().0, "2026-11-19 13:15");
+    // Ctrl changes at once and tells nobody.
+    h.keys("ctrl-delete");
+    h.cx.executor()
+        .advance_clock(super::edit::UNDO_WINDOW + std::time::Duration::from_millis(10));
+    h.cx.run_until_parked();
+    let w = next_write(&mut h);
+    assert!(matches!(
+        w.op,
+        chronos::sync::poller::WriteOp::Delete { .. }
+    ));
+    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+}
+
+#[gpui::test]
+fn a_guest_cannot_change_an_event(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mut theirs = timed(
+        "theirs",
+        "2026-11-19T15:00:00+01:00",
+        "2026-11-19T16:00:00+01:00",
+    );
+    theirs["organizer"] = json!({"email": "boss@example.com"});
+    let cal = h.keys[0];
+    h.library
+        .with_store_mut(|s| s.put_written(cal, theirs).expect("put"));
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-19", 15.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("alt-down delete");
+    assert!(h.commands.try_recv().is_err());
+    let error = h
+        .read(|v| v.status.write_errors.get("event").cloned())
+        .unwrap();
+    assert!(
+        error.contains("only the organiser can change it"),
+        "{error}"
+    );
+}
+
+#[gpui::test]
+fn a_series_changes_this_all_or_the_following_events(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mut weekly = timed(
+        "weekly",
+        "2026-11-02T16:00:00+01:00",
+        "2026-11-02T17:00:00+01:00",
+    );
+    weekly["recurrence"] = json!(["RRULE:FREQ=WEEKLY;COUNT=6"]);
+    weekly["start"]["timeZone"] = json!("Europe/Prague");
+    weekly["end"]["timeZone"] = json!("Europe/Prague");
+    let cal = h.keys[0];
+    h.library
+        .with_store_mut(|s| s.put_written(cal, weekly).expect("put"));
+    h.reload();
+    let instance = "weekly_20261116T150000Z";
+    assert!(
+        time_of(&mut h, instance).is_some(),
+        "Monday's instance is shown"
+    );
+    let at = at_hour(&mut h, "2026-11-16", 16.5);
+
+    // All events: the master moves by as much.
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("alt-down");
+    assert!(h.read(|v| v.ask.as_ref().is_some_and(|a| a.recurring)));
+    h.keys("a enter");
+    let w = next_write(&mut h);
+    assert_eq!(w.event_id, "weekly");
+    let chronos::sync::poller::WriteOp::Patch { etag, changes } = &w.op else {
+        panic!("a patch")
+    };
+    assert_eq!(
+        etag.as_deref(),
+        Some("\"v1\""),
+        "the master's stored version"
+    );
+    assert_eq!(changes["start"]["dateTime"], "2026-11-02T16:15:00+01:00");
+    answer(&mut h, w.request, Ok(()));
+    h.keys("escape");
+
+    // This and following: the master ends before Monday, a new series
+    // goes on from Monday's new time with the rest.
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("alt-down f enter");
+    let split = next_write(&mut h);
+    let chronos::sync::poller::WriteOp::Split {
+        master_id,
+        master_changes,
+        restore,
+        body,
+        ..
+    } = &split.op
+    else {
+        panic!("one split write: {:?}", split.op)
+    };
+    assert_eq!(master_id, "weekly");
+    assert_eq!(
+        master_changes,
+        &json!({"recurrence": ["RRULE:FREQ=WEEKLY;UNTIL=20261116T145959Z"]})
+    );
+    assert_eq!(
+        restore,
+        &json!({"recurrence": ["RRULE:FREQ=WEEKLY;COUNT=6"]})
+    );
+    // It ends where COUNT=6 ended, moved as far as the instances.
+    assert_eq!(
+        body["recurrence"],
+        json!(["RRULE:FREQ=WEEKLY;UNTIL=20261207T151500Z"])
+    );
+    assert_eq!(body["start"]["dateTime"], "2026-11-16T16:15:00+01:00");
+    assert_eq!(split.send, chronos::google::write::SendUpdates::None);
+    assert!(h.commands.try_recv().is_err(), "nothing else");
+    // Ctrl+Z joins it again.
+    answer(&mut h, split.request, Ok(()));
+    h.keys("ctrl-z");
+    assert!(matches!(
+        next_write(&mut h).op,
+        chronos::sync::poller::WriteOp::Join { .. }
+    ));
+}
+
+fn drag(
+    h: &mut Harness,
+    from: gpui::Point<gpui::Pixels>,
+    to: gpui::Point<gpui::Pixels>,
+    m: gpui::Modifiers,
+) {
+    h.cx.simulate_mouse_down(from, gpui::MouseButton::Left, m);
+    let mid = gpui::point(from.x, (from.y + to.y) / 2.0);
+    h.cx.simulate_mouse_move(mid, gpui::MouseButton::Left, m);
+    h.cx.simulate_mouse_move(to, gpui::MouseButton::Left, m);
+    h.cx.run_until_parked();
+}
+
+fn patch_start(w: &chronos::sync::poller::Write) -> (String, String) {
+    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch: {:?}", w.op)
+    };
+    (
+        changes["start"]["dateTime"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        changes["end"]["dateTime"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    )
+}
+
+#[gpui::test]
+fn events_are_dragged_to_move_and_by_their_edges_to_resize(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    // The body: two hours later, shown where it lands while it moves.
+    let from = at_hour(&mut h, "2026-11-16", 9.5);
+    let to = at_hour(&mut h, "2026-11-16", 11.5);
+    drag(&mut h, from, to, gpui::Modifiers::none());
+    assert_eq!(
+        h.read(|v| v
+            .drawn_items()
+            .iter()
+            .find(|o| o.id == "mine")
+            .map(|o| o.time.clone())),
+        h.read(|v| v
+            .drag_preview(&v.shown_items())
+            .first()
+            .map(|(_, t)| t.clone())),
+    );
+    h.cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    let w = next_write(&mut h);
+    assert_eq!(
+        patch_start(&w),
+        (
+            "2026-11-16T11:00:00+01:00".into(),
+            "2026-11-16T12:00:00+01:00".into()
+        )
+    );
+
+    // The bottom edge of the moved event (now 11:00-12:00, drawn there
+    // while Google's answer is on its way): its end.
+    let hour_px = h.read(|v| v.last_hour_px);
+    let bottom = at_hour(&mut h, "2026-11-16", 12.0 - 3.0 / hour_px);
+    let lower = at_hour(&mut h, "2026-11-16", 12.75);
+    drag(&mut h, bottom, lower, gpui::Modifiers::none());
+    h.cx.simulate_mouse_up(lower, gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert_eq!(
+        patch_start(&next_write(&mut h)),
+        (
+            "2026-11-16T11:00:00+01:00".into(),
+            "2026-11-16T12:45:00+01:00".into()
+        )
+    );
+
+    // A click is no drag: nothing sent.
+    let body = at_hour(&mut h, "2026-11-16", 11.5);
+    h.cx.simulate_click(body, gpui::Modifiers::none());
+    assert!(h.commands.try_recv().is_err());
+}
+
+#[gpui::test]
+fn alt_drag_ctrl_d_and_paste_make_copies_that_invite_nobody(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let from = at_hour(&mut h, "2026-11-16", 9.5);
+    let to = at_hour(&mut h, "2026-11-17", 14.0);
+    let alt = gpui::Modifiers {
+        alt: true,
+        ..gpui::Modifiers::none()
+    };
+    drag(&mut h, from, to, alt);
+    assert!(
+        h.read(|v| v.drawn_items().iter().any(|o| o.id == "mine#copy")),
+        "the copy is drawn where it lands"
+    );
+    h.cx.simulate_mouse_up(to, gpui::MouseButton::Left, alt);
+    h.cx.run_until_parked();
+    let copy = next_insert(&mut h);
+    assert_eq!(body(&copy)["summary"], "mine");
+    assert_eq!(
+        body(&copy)["start"]["dateTime"],
+        "2026-11-17T13:30:00+01:00"
+    );
+    assert!(body(&copy).get("organizer").is_none() && body(&copy).get("attendees").is_none());
+    assert_eq!(
+        time_of(&mut h, "mine").unwrap().0,
+        "2026-11-16 09:00",
+        "the original stays"
+    );
+    assert_eq!(
+        selected(&mut h),
+        std::slice::from_ref(&copy.event_id),
+        "the copy is selected"
+    );
+
+    // Ctrl+D: the same time again; Ctrl+Z deletes the copy.
+    h.cx.simulate_click(from, gpui::Modifiers::none());
+    h.keys("ctrl-d");
+    let again = next_insert(&mut h);
+    assert_eq!(
+        body(&again)["start"]["dateTime"],
+        "2026-11-16T09:00:00+01:00"
+    );
+    answer(&mut h, again.request, Ok(()));
+    h.keys("ctrl-z");
+    let undo = next_write(&mut h);
+    assert!(matches!(
+        undo.op,
+        chronos::sync::poller::WriteOp::Delete { .. }
+    ));
+    assert_eq!(undo.event_id, again.event_id);
+
+    // Ctrl+C, then Ctrl+V under the mouse on Thursday at 15:00.
+    h.cx.simulate_click(from, gpui::Modifiers::none());
+    h.keys("ctrl-c");
+    let thursday = at_hour(&mut h, "2026-11-19", 15.05);
+    h.cx.simulate_mouse_move(thursday, None, gpui::Modifiers::none());
+    h.keys("ctrl-v");
+    let pasted = next_insert(&mut h);
+    assert_eq!(
+        body(&pasted)["start"]["dateTime"],
+        "2026-11-19T15:00:00+01:00"
+    );
+    assert_eq!(pasted.send, chronos::google::write::SendUpdates::None);
+}
+
+#[gpui::test]
+fn undo_asks_again_after_an_email_and_forgets_a_failed_change(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mut meeting = timed(
+        "meeting",
+        "2026-11-19T13:00:00+01:00",
+        "2026-11-19T14:00:00+01:00",
+    );
+    meeting["attendees"] = json!([{"email": ME, "self": true}, {"email": "guest@example.com"}]);
+    let cal = h.keys[0];
+    h.library
+        .with_store_mut(|s| s.put_written(cal, meeting).expect("put"));
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-19", 13.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("alt-down s enter");
+    let w = next_write(&mut h);
+    assert_eq!(w.send, chronos::google::write::SendUpdates::All);
+    // The guests were told: taking it back asks whether to tell them.
+    h.keys("ctrl-z");
+    assert!(h.read(|v| v.ask.is_some()));
+    assert!(h.commands.try_recv().is_err());
+    h.keys("enter");
+    let back = next_write(&mut h);
+    assert_eq!(
+        back.send,
+        chronos::google::write::SendUpdates::None,
+        "not unless chosen"
+    );
+
+    // A change Google refused leaves nothing to take back.
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("alt-down");
+    let refused = next_write(&mut h);
+    answer(
+        &mut h,
+        refused.request,
+        Err(chronos::sync::Error::Api(
+            chronos::google::ApiError::Conflict,
+        )),
+    );
+    assert!(h.read(|v| v.undo.is_empty()), "its undo step went with it");
+    h.keys("ctrl-z");
+    assert!(h.commands.try_recv().is_err(), "nothing to send back");
+}
+
+fn panel_value(
+    h: &mut Harness,
+    f: impl Fn(&super::panel::EventPanel) -> &gpui::Entity<gpui_kit::component::input::InputState>,
+) -> String {
+    h.cx.update(|_, cx| {
+        let v = h.view.read(cx);
+        f(v.panel.as_ref().expect("the panel"))
+            .read(cx)
+            .value()
+            .to_string()
+    })
+}
+
+#[gpui::test]
+fn the_panel_edits_one_field_at_a_time(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("enter");
+    assert!(h.read(|v| v.panel.is_some()), "Enter opens the panel");
+    assert_eq!(panel_value(&mut h, |p| &p.title), "mine");
+    assert_eq!(panel_value(&mut h, |p| &p.start), "09:00");
+
+    // E T: the title; Enter sends it alone.
+    h.keys("e t");
+    h.cx.simulate_input(" (moved)");
+    h.keys("enter");
+    let w = next_write(&mut h);
+    let chronos::sync::poller::WriteOp::Patch { changes, etag } = &w.op else {
+        panic!("a patch")
+    };
+    assert_eq!(changes, &json!({"summary": "mine (moved)"}));
+    assert_eq!(etag.as_deref(), Some("\"v1\""));
+    assert_eq!(
+        h.read(|v| v
+            .shown_items()
+            .iter()
+            .find(|o| o.id == "mine")
+            .and_then(|o| o.summary.clone())),
+        Some("mine (moved)".into()),
+        "shown at once"
+    );
+
+    // E B: busy becomes free.
+    h.keys("e b");
+    let w = next_write(&mut h);
+    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch")
+    };
+    assert_eq!(changes, &json!({"transparency": "transparent"}));
+
+    // The end typed in the panel moves the event's end.
+    h.keys("e q");
+    h.cx.update(|w, cx| {
+        let end = h.view.read(cx).panel.as_ref().unwrap().end.clone();
+        end.update(cx, |s, cx| s.set_value("10:45", w, cx));
+    });
+    h.keys("enter");
+    assert_eq!(
+        patch_start(&next_write(&mut h)),
+        (
+            "2026-11-16T09:00:00+01:00".into(),
+            "2026-11-16T10:45:00+01:00".into()
+        )
+    );
+
+    // A guest: whether to e-mail them is asked, and off unless chosen.
+    h.keys("e p");
+    h.cx.simulate_input("ann@example.com");
+    h.keys("enter");
+    assert!(
+        h.read(|v| v.ask.as_ref().is_some_and(|a| a.guests)),
+        "asked"
+    );
+    h.keys("enter");
+    let w = next_write(&mut h);
+    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch")
+    };
+    assert_eq!(changes["attendees"].as_array().unwrap().len(), 1);
+    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+
+    // Esc leaves a field, then closes the panel.
+    h.keys("e l escape");
+    assert!(h.read(|v| v.panel.is_some()));
+    h.keys("escape");
+    assert!(h.read(|v| v.panel.is_none()));
+}
+
+#[gpui::test]
+fn an_invitation_is_answered_on_the_accounts_own_copy(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mut invite = timed(
+        "invite",
+        "2026-11-20T11:00:00+01:00",
+        "2026-11-20T12:00:00+01:00",
+    );
+    invite["organizer"] = json!({"email": "boss@example.com"});
+    invite["attendees"] = json!([
+        {"email": "boss@example.com", "organizer": true, "responseStatus": "accepted"},
+        {"email": ME, "self": true, "responseStatus": "needsAction"},
+    ]);
+    let cal = h.keys[0];
+    h.library
+        .with_store_mut(|s| s.put_written(cal, invite).expect("put"));
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-20", 11.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("e y");
+    let w = next_write(&mut h);
+    assert_eq!((w.calendar, w.event_id.as_str()), (cal, "invite"));
+    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch")
+    };
+    assert_eq!(changes["attendees"][1]["responseStatus"], "accepted");
+    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
 }
