@@ -79,12 +79,14 @@ src/store/     local SQLite store: schema migrations, sync passes, queries,
                the app's settings
 src/sync/      one account's sync: calendar list, a pass per calendar, 410 resync
                poll schedule (focus, backoff, slow calendars) and the poller
-src/view/      views' logic without a window: periods, occurrences of a range
-               (copies across calendars merged), grid geometry (blocks, all-day
-               bars, month cells), density (zoom, all-day lane), gesture pan
+src/view/      views' logic without a window: periods (hidden days), occurrences
+               of a range (copies across calendars merged, declined), grid
+               geometry (blocks, all-day bars, month cells), density, view
+               preferences, go-to-date parsing, the calendar list, gesture pan
 src/main.rs    entry point; starts the GPUI app in src/ui/
 src/ui/        the window: data loading off the UI thread, poller, keymap,
-               time grid and month views (state to elements only)
+               time grid, month and sidebar (state to elements only);
+               headless UI tests in src/ui/tests.rs
 examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, poll)
 tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
                with-oauth.sh (OAuth clients from 1Password into the build)

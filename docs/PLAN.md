@@ -227,12 +227,39 @@ The two things that can sink the project are checked before anything else.
   (an account's own calendar, then calendars it can edit), keeping the
   other copies for edits; two events of one calendar never merge. A bar
   that began off screen keeps its title in view. Checked live 2026-11-15.
-- [ ] Calendar list per account: show/hide, colours, default calendar,
+- [x] Calendar list per account: show/hide, colours, default calendar,
   order; declined events (`Shift+Mod+D`), weekends and hidden days
-  (`Shift+Mod+E`).
-- [ ] Navigation: `T` today, `J`/`K` next/previous period (done with the
+  (`Shift+Mod+E`). `src/ui/sidebar.rs`, `src/view/{list,prefs}.rs`
+  (2026-11-16): the sidebar lists each account's calendars; shown or
+  hidden, a colour from Google's palette, the place in the list and the
+  default calendar for new events are chronos's own (schema 3,
+  `calendar_prefs`), never written to Google. Keyboard: `Tab` to the
+  list, arrows or `J`/`K`, `Space` show/hide, `C` next colour, `Shift+C`
+  Google's colour, `Enter` default, `Alt+↑`/`↓` move within the account,
+  `Esc`/`Tab` back (a read-only calendar cannot be the default; quick
+  changes are shown at once and stored in order); the mouse toggles with the swatch and opens the
+  palette on the name. The account's own answer to each event is stored
+  (`self_response`, filled from the stored JSON by the migration);
+  declined events show struck through, or not at all with
+  `Shift+Ctrl+D`; a merge prefers a copy the account did not decline.
+  `Shift+Ctrl+E` hides the weekend: a week shows five columns, N days
+  count shown days only, the month drops the columns. Hiding any other
+  weekday waits for the command menu (phase 4).
+- [x] Navigation: `T` today, `J`/`K` next/previous period (done with the
   views), arrows, `.` go to date with free-text dates; sidebar (`` ` ``)
-  with mini month.
+  with mini month. 2026-11-16: `←`/`→` move a few days by a day (a week
+  or a month by a period), `↑`/`↓` scroll an hour (a month by a month);
+  `.` opens a field that reads `5 Nov`, `Nov 5`, `5.11.`, `2026-11-05`,
+  `fri`, `next fri`, `in 10 weeks`, `+3d`, `2 months ago`, `dec`
+  (`src/view/goto.rs`), and returns the keyboard where it was; the
+  sidebar (`` ` ``, `;` on Czech QWERTY, `Ctrl+B`; open state remembered)
+  has a mini
+  month that jumps to a day and shows the period on screen. Headless UI
+  tests (`src/ui/tests.rs`) drive these keys through the real keymap.
+- [ ] Sign-in in the app: add an account (the browser consent of
+  `src/auth.rs`, the token into the keyring, the first sync), sign out
+  (revoke, forget the token and the account's data), and sign in again
+  when an account needs it; until then `just sign-in-spike`.
 - [ ] Time zones: primary plus up to three more columns with labels; `Z`
   travel, `Esc` back.
 

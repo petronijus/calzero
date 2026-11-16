@@ -55,7 +55,7 @@ just setup
 |---|---|---|
 | `just check` | `just fmt-check`, `just lint` (clippy, warnings are errors), `just lint-docs`, `just test` | pre-push hook; Claude Code Stop hook |
 | `just lint-docs` | `tools/dev/docs-check.py`: every `just` recipe, relative link, heading anchor, repo path in inline code and `@import` the docs name exists; AGENTS.md and CLAUDE.md within 200 lines | pre-commit hook, `just check` |
-| `just test` | `cargo test --locked` | in `just check` |
+| `just test` | `cargo test --locked`, including the headless UI tests (`src/ui/tests.rs`: GPUI's test platform, an in-memory store, no window on the desktop) | in `just check` |
 | `just build` | `cargo build --locked --release` | in `just ci` |
 | `just ci` | all of the above | before a commit that is meant to be pushed |
 
