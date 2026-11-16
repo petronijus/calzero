@@ -92,16 +92,15 @@ possible. Requirements: the analysis in
 The two things that can sink the project are checked before anything else.
 
 - [x] **GPUI stack.** `gpui-kit` 0.9.1 (see Decisions), 2026-11-13.
-- [ ] **GPUI on this desktop.** `examples/week_spike.rs`: a week grid with
+- [x] **GPUI on this desktop.** `examples/week_spike.rs`: a week grid with
   300 laid-out events on Hyprland/Wayland, RTX 5090. Measured 2026-11-13
   in a 1268×1020 tiled window, redrawing every frame: the view renders in
   0.2–0.45 ms (of the 8.3 ms budget at 120 Hz), 115–120 fps while the
   window was visible (Hyprland throttles hidden windows), first build 48 s.
   Memory: 224 MB RSS, of which ~120 MB is the shared Nvidia driver and
   ~19 MB Mesa loaded by the Vulkan loader; 126 MB PSS, 61 MB private.
-  Left: Petr's look at full screen 7680×2160 (text sharpness, smoothness,
-  `+`/`-` zoom) —
-  `cargo run --release --example week_spike -- --fullscreen`.
+  Full screen 7680×2160, 2026-11-16: 102–120 fps, the view renders in
+  0.15–0.18 ms; Petr found text, scrolling and zoom fine.
 - [x] **Acme can be connected.** Internal app in the Acme organisation
   (see Decisions); consent and loopback redirect verified 2026-11-13.
 - [x] **Google sign-in in the app.** `src/auth.rs`: loopback redirect on an
@@ -124,9 +123,13 @@ The two things that can sink the project are checked before anything else.
 - [x] **Keyring.** `src/secrets.rs` (`TokenStore`, `oo7`) stores, reads and
   deletes a token in gnome-keyring on Omarchy from GPUI's background
   executor; `examples/keyring_spike.rs`, 2026-11-13.
-- [ ] **Observe the old app** for the analysis' open questions 1, 2, 4, 8
+- [x] **Observe the old app** for the analysis' open questions 1, 2, 4, 8
   (block content per height, overlap layout, in-place title edit, agenda
-  view): about 10 minutes at three zoom levels.
+  view): about 10 minutes at three zoom levels. 2026-11-16, captured from
+  its window at three hour heights: chip content, calendar stripes,
+  response styles and the cascading overlap are recorded in
+  `docs/research/notion-calendar.md` ("Observed in the live app"); 4 and
+  8 are left to chronos's own design.
 
 ## Phase 1 — read-only calendar
 
@@ -153,10 +156,14 @@ The two things that can sink the project are checked before anything else.
   exceptions replace. The work follows the range shown, not the series'
   age, and is capped (an absurd rule yields `TooComplex`; the view then
   shows the master's own occurrence).
-- [ ] Check recurrence against Google on a test calendar: a series whose
+- [x] Check recurrence against Google on a test calendar: a series whose
   start does not match its rule (`WEEKLY;BYDAY=MO;COUNT=2` started on a
-  Tuesday) — chronos counts the start as the first of `COUNT`'s
-  occurrences (RFC 5545, 3.3.10); compare with `events.instances`.
+  Tuesday). 2026-11-16, calendar "chronos test" (personal account, no
+  guests): Google shows the Tuesday plus two Mondays, so a start the
+  rule does not produce is an extra instance outside `COUNT`; chronos
+  counted it as the first of `COUNT`'s (one reading of RFC 5545) and
+  now follows Google. The same series with `UNTIL` matched as it was.
+  The calendar stays for the write tests of phase 2.
 - [x] Sync per account: `calendarList`, incremental `events.list` with
   `syncToken`; `status: cancelled` deletes locally (a cancelled instance
   of a series stays as a tombstone); on 410 resync fully, sweeping the
@@ -262,9 +269,11 @@ The two things that can sink the project are checked before anything else.
   when an account needs it; until then `just sign-in-spike`.
   2026-11-16, built, live run with both accounts still to do: the
   accounts dialog (`A`, or an account's name in the sidebar) lists the
-  accounts with their state; `Enter` adds a personal or Acme account
-  or signs the selected one in again (its own client, pre-selected on
-  Google's page), `Ctrl+C` copies the consent link, `Esc` cancels the
+  accounts with their state; `Enter` adds a personal or Acme account,
+  or signs the selected one in again when it needs to (`S` for any
+  account; its own client, pre-selected on Google's page; `Enter` on an
+  account that works does nothing), `Ctrl+C` copies the consent link,
+  `Esc` cancels the
   wait and closes the listener (a token Google already issued is still
   kept and polled); signing in again as another account is refused.
   `Delete` asks: `Enter` removes the account from this computer (token
@@ -276,8 +285,12 @@ The two things that can sink the project are checked before anything else.
   until the start has handed the stored ones to the poller. An account
   without a token on this machine shows "sign in again". Headless tests
   drive the dialog with a fake in place of Google and the keyring.
-  Live run: use a throwaway Google account for `R`, since a revoke
-  would also sign the real accounts out on the MacBook.
+  The selected row shows its actions as buttons with their keys, and
+  "Add…" rows act on a click. Live, 2026-11-16: the personal account
+  removed from this computer (its calendars left chronos) and added
+  again through Google's consent (calendars back). Left: `R` with a
+  throwaway Google account, since a revoke would also sign the real
+  accounts out on the MacBook.
 - [x] Time zones: primary plus up to three more columns with labels; `Z`
   travel, `Esc` back. `src/view/zones.rs` and `src/ui/zones.rs`
   (2026-11-16): the hour columns left of the grid, the primary one
@@ -352,6 +365,12 @@ The two things that can sink the project are checked before anything else.
   while chronos runs (a `local` primary follows it only at start).
 
 ## Later / maybe
+
+- [ ] Blocks closer to the old app (observed 2026-11-16): a dashed
+  outline for invitations not yet answered, one colour stripe per
+  calendar on a merged block, and the cascade for an event that starts
+  inside a longer one (drawn over it, indented) instead of side-by-side
+  columns.
 
 - [ ] Rooms and resources by building; focus time and out-of-office
   events; busy blocks mirrored between calendars.
