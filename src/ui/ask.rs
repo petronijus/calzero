@@ -286,7 +286,7 @@ impl CalendarView {
                     wanted
                         .into_iter()
                         .map(|(cal, id)| library.series_master(cal, &id).ok().flatten())
-                        .collect::<Vec<Option<(Value, Vec<OriginalStart>)>>>()
+                        .collect::<Vec<Option<edit::SeriesParts>>>()
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
@@ -303,7 +303,7 @@ impl CalendarView {
     fn series_item(
         &mut self,
         i: Item,
-        master: Option<(Value, Vec<OriginalStart>)>,
+        master: Option<edit::SeriesParts>,
         scope: Scope,
         send: SendUpdates,
         cx: &mut Context<Self>,
@@ -319,13 +319,14 @@ impl CalendarView {
                 .write_errors
                 .insert("event", format!("{title} was not changed: {why}"));
         };
-        let Some((master, excluded)) = master.filter(|(m, _)| m["status"] != "cancelled") else {
+        let Some(parts) = master.filter(|p| p.master["status"] != "cancelled") else {
             fail(
                 self,
                 "its series is not stored here yet; try again after the next sync",
             );
             return;
         };
+        let (master, excluded, changed) = (parts.master, parts.cancelled, parts.changed);
         let master_id = master_id(&i.t);
         let etag = master
             .get("etag")
@@ -378,6 +379,13 @@ impl CalendarView {
                     return;
                 };
                 let body = edit::following_body(&master, cut.following, &to, zone_name.as_deref());
+                let at = i.t.original_start;
+                let by = at.map_or_else(edit::WallShift::default, |at| {
+                    edit::instance_moved(at, &to, &zone).0
+                });
+                let carry = edit::carried(&changed, at, &new_id, by, &zone);
+                let carry_back =
+                    edit::carried(&changed, at, &master_id, edit::WallShift::default(), &zone);
                 let (write, undo) = split(
                     &i.key,
                     i.t.cal,
@@ -387,6 +395,7 @@ impl CalendarView {
                     recurrence,
                     new_id,
                     body,
+                    (carry, carry_back),
                     (Shown::Time(to), Shown::Time(i.o.time.clone())),
                     &title,
                 );
@@ -417,8 +426,8 @@ impl CalendarView {
                     }
                     Err(CutError::AtFirst) => recurrence.clone(),
                 };
-                // Its deleted and changed instances stay out at their new
-                // slots.
+                // Its deleted instances stay out at their new slots; the ones
+                // changed on their own, which Google drops, are made again.
                 let mut rule = rule;
                 rule.extend(edit::exdates_moved(&excluded, by, &zone));
                 let mut changes = edit::time_changes(&moved, zone_name.as_deref());
@@ -428,16 +437,30 @@ impl CalendarView {
                     back["recurrence"] = json!(recurrence);
                 }
                 let write = master_write(
-                    WriteOp::Patch {
-                        etag: etag.clone(),
-                        changes,
+                    WriteOp::Series {
+                        master_id: master_id.clone(),
+                        master_etag: etag.clone(),
+                        master_changes: changes.clone(),
+                        restore: back.clone(),
+                        rest: None,
+                        carry: edit::carried(&changed, None, &master_id, by, &zone),
                     },
                     Shown::Time(to),
                 );
                 let undo = master_write(
-                    WriteOp::Patch {
-                        etag,
-                        changes: back,
+                    WriteOp::Series {
+                        master_id: master_id.clone(),
+                        master_etag: etag,
+                        master_changes: back,
+                        restore: changes,
+                        rest: None,
+                        carry: edit::carried(
+                            &changed,
+                            None,
+                            &master_id,
+                            edit::WallShift::default(),
+                            &zone,
+                        ),
                     },
                     Shown::Time(i.o.time.clone()),
                 );
@@ -502,7 +525,7 @@ impl CalendarView {
                     wanted
                         .into_iter()
                         .map(|(cal, id)| library.series_master(cal, &id).ok().flatten())
-                        .collect::<Vec<Option<(Value, Vec<OriginalStart>)>>>()
+                        .collect::<Vec<Option<edit::SeriesParts>>>()
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
@@ -521,7 +544,7 @@ impl CalendarView {
         key: EventKey,
         o: Occurrence,
         t: Target,
-        master: Option<(Value, Vec<OriginalStart>)>,
+        master: Option<edit::SeriesParts>,
         edit: &FieldEdit,
         scope: Scope,
         send: SendUpdates,
@@ -533,13 +556,14 @@ impl CalendarView {
             .as_deref()
             .and_then(|z| jiff::tz::TimeZone::get(z).ok())
             .unwrap_or_else(|| self.zone.clone());
-        let Some((master, excluded)) = master.filter(|(m, _)| m["status"] != "cancelled") else {
+        let Some(parts) = master.filter(|p| p.master["status"] != "cancelled") else {
             self.status.write_errors.insert(
                 "event",
                 format!("{title} was not changed: its series is not stored here yet; try again after the next sync"),
             );
             return;
         };
+        let (master, excluded, changed) = (parts.master, parts.cancelled, parts.changed);
         let master_id = master_id(&t);
         let etag = master
             .get("etag")
@@ -629,6 +653,10 @@ impl CalendarView {
                         }
                     }
                 }
+                let at = t.original_start;
+                let carry = edit::carried(&changed, at, &new_id, edit::WallShift::default(), &zone);
+                let carry_back =
+                    edit::carried(&changed, at, &master_id, edit::WallShift::default(), &zone);
                 let (write, undo) = split(
                     &key,
                     t.cal,
@@ -638,6 +666,7 @@ impl CalendarView {
                     recurrence,
                     new_id,
                     body,
+                    (carry, carry_back),
                     (
                         edit.shown.clone(),
                         Shown::Fields {
@@ -806,8 +835,10 @@ impl CalendarView {
 }
 
 /// "This and following" as one write (the master is cut, then the rest
-/// is created, or the master is made whole again), and the write that
-/// takes it back. `shown`: the occurrence after, and before.
+/// is created, or the master is made whole again; then the instances
+/// changed on their own are made again in the rest, `carry.0`), and the
+/// write that takes it back (`carry.1` in the whole series). `shown`: the
+/// occurrence after, and before.
 #[allow(clippy::too_many_arguments)]
 fn split(
     key: &EventKey,
@@ -818,6 +849,7 @@ fn split(
     whole: Vec<String>,
     new_id: String,
     body: Value,
+    carry: (Carry, Carry),
     shown: (Shown, Shown),
     title: &str,
 ) -> (Planned, Planned) {
@@ -825,12 +857,13 @@ fn split(
         key: key.clone(),
         cal,
         event_id: new_id.clone(),
-        op: WriteOp::Split {
+        op: WriteOp::Series {
             master_id: master_id.to_owned(),
             master_etag: master_etag.clone(),
             master_changes: json!({"recurrence": cut}),
             restore: json!({"recurrence": whole}),
-            body,
+            rest: Some(body),
+            carry: carry.0,
         },
         shown: shown.0,
         title: title.to_owned(),
@@ -843,12 +876,16 @@ fn split(
             master_id: master_id.to_owned(),
             master_etag,
             restore: json!({"recurrence": whole}),
+            carry: carry.1,
         },
         shown: shown.1,
         title: title.to_owned(),
     };
     (write, undo)
 }
+
+/// Changes to make again on instances: `(instance id, changes)`.
+type Carry = Vec<(String, Value)>;
 
 /// One occurrence in a series change.
 struct Item {

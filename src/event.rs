@@ -158,10 +158,12 @@ impl EditFacts {
     }
 
     /// Whether a change of its time or details made through this copy
-    /// reaches the event (and not just this copy): the organiser's copy,
-    /// or a guest's when guests may modify it.
+    /// reaches the event (and not just this copy): only the organiser's.
+    /// A guest's copy, even with `guestsCanModify`, keeps a change to
+    /// itself through the API: the organiser's event and the other guests
+    /// never see it (checked live, 2026-11-16).
     pub fn changes_reach_everyone(&self) -> bool {
-        self.organizer_self || self.guests_can_modify
+        self.organizer_self
     }
 }
 
@@ -703,7 +705,10 @@ mod tests {
         );
         assert!(facts.changes_reach_everyone());
         let guest = EditFacts::of(&json!({"organizer": {"email": "o@x"}, "guestsCanModify": true}));
-        assert!(guest.changes_reach_everyone() && !guest.organizer_self);
+        assert!(
+            guest.guests_can_modify && !guest.changes_reach_everyone(),
+            "a guest's change stays in the guest's copy"
+        );
         assert_eq!(
             EditFacts::of(&json!({"organizer": "odd"})),
             EditFacts::default()

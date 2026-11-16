@@ -104,24 +104,30 @@ pub enum WriteOp {
         destination: CalendarKey,
         destination_id: String,
     },
-    /// "This and following": the series `master_id` takes
-    /// `master_changes` (its rule ends before the occurrence), then the
-    /// new series `body` is created under `event_id`. The new series goes
-    /// only when the master took the change; when it then fails, the
-    /// master gets `restore` back, so the series is whole either way.
-    Split {
+    /// A series reshaped: "all events" moved, or "this and following"
+    /// split off. The series `master_id` takes `master_changes`; then, for
+    /// a split, the new series `rest` is created under `event_id` (only
+    /// when the master took the change; when it fails, the master gets
+    /// `restore` back, so the series is whole either way). Last, `carry`
+    /// makes again the changes of instances changed on their own, which
+    /// Google drops when a series moves or is cut: `(instance id,
+    /// changes)`.
+    Series {
         master_id: String,
         master_etag: Option<String>,
         master_changes: Value,
         restore: Value,
-        body: Value,
+        rest: Option<Value>,
+        carry: Vec<(String, Value)>,
     },
     /// Takes a split back: deletes the new series `event_id`, then gives
-    /// the master `restore` (only when the delete went through).
+    /// the master `restore` (only when the delete went through) and makes
+    /// again its instances' own changes (`carry`).
     Join {
         master_id: String,
         master_etag: Option<String>,
         restore: Value,
+        carry: Vec<(String, Value)>,
     },
 }
 
@@ -397,43 +403,53 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
                 stored.push((cal, serde_json::json!({"id": id, "status": "cancelled"})));
                 stored.push((*destination, event));
             }
-            WriteOp::Split {
+            WriteOp::Series {
                 master_id,
                 master_etag,
                 master_changes,
                 restore,
-                body,
+                rest,
+                carry,
             } => {
                 let cut = self
                     .patch_seen(write, master_id, master_etag.clone(), None, master_changes)
                     .await?;
                 let cut_version = Etag::of(&cut).map(|e| e.0);
                 stored.push((cal, cut));
-                match self.insert_once(write, id, body).await {
-                    Ok(event) => stored.push((cal, event)),
-                    Err(error) => {
-                        // The series must not stay cut short: whole again.
-                        let back = self
-                            .patch_seen(write, master_id, cut_version, None, restore)
-                            .await;
-                        return match back {
-                            Ok(event) => {
-                                stored.push((cal, event));
-                                Err(error)
-                            }
-                            Err(_) => Err(Error::HalfDone {
-                                what: format!(
-                                    "the series ends before this event, but its rest could not be created ({error})"
-                                ),
-                            }),
-                        };
+                if let Some(body) = rest {
+                    match self.insert_once(write, id, body).await {
+                        Ok(event) => stored.push((cal, event)),
+                        Err(error) => {
+                            // The series must not stay cut short: whole again.
+                            let back = self
+                                .patch_seen(write, master_id, cut_version, None, restore)
+                                .await;
+                            return match back {
+                                Ok(event) => {
+                                    stored.push((cal, event));
+                                    Err(error)
+                                }
+                                Err(_) => Err(Error::HalfDone {
+                                    what: format!(
+                                        "the series ends before this event, but its rest could not be created ({error})"
+                                    ),
+                                }),
+                            };
+                        }
                     }
                 }
+                // The instances belong to the new series after a split.
+                let (series, known) = match rest {
+                    Some(_) => (id, None),
+                    None => (master_id.as_str(), master_etag.clone()),
+                };
+                self.carry(write, series, known, carry, stored).await?;
             }
             WriteOp::Join {
                 master_id,
                 master_etag,
                 restore,
+                carry,
             } => {
                 let v = self.version_for(write, id, None, None).await?;
                 self.api(write)?
@@ -454,9 +470,56 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
                         });
                     }
                 }
+                self.carry(write, master_id, master_etag.clone(), carry, stored)
+                    .await?;
             }
         }
         Ok(())
+    }
+
+    /// Makes again the changes of instances changed on their own (see
+    /// [`WriteOp::Series`]); the instance's version is read first. One
+    /// that fails is said, the others still go.
+    ///
+    /// Changing an instance makes a new version of its series (`series`,
+    /// at `known` before): that version is read back and taken as the
+    /// poller's own, so the next change of the series (its `Ctrl+Z`)
+    /// is no conflict.
+    async fn carry(
+        &mut self,
+        write: &Write,
+        series: &str,
+        known: Option<String>,
+        carry: &[(String, Value)],
+        stored: &mut Vec<(CalendarKey, Value)>,
+    ) -> Result<(), Error> {
+        if carry.is_empty() {
+            return Ok(());
+        }
+        let before = self.current(write.calendar, series, known);
+        let mut failed = 0;
+        for (instance, changes) in carry {
+            match self.patch_seen(write, instance, None, None, changes).await {
+                Ok(event) => stored.push((write.calendar, event)),
+                Err(_) => failed += 1,
+            }
+        }
+        let calendar_id = write.calendar_id.clone();
+        if let Ok(Some(now)) = self.api(write)?.event(&calendar_id, series).await
+            && let Some(to) = Etag::of(&now)
+        {
+            self.record(write.calendar, series, &[before], to.0);
+            stored.push((write.calendar, now));
+        }
+        if failed == 0 {
+            Ok(())
+        } else {
+            Err(Error::HalfDone {
+                what: format!(
+                    "the series changed, but {failed} event(s) changed on their own lost their own details"
+                ),
+            })
+        }
     }
 
     fn api(&mut self, write: &Write) -> Result<&mut CalendarApi<T, C>, Error> {
@@ -1285,12 +1348,13 @@ mod tests {
                 calendar,
                 calendar_id: entry.id.clone(),
                 event_id: "abcdefghij".into(),
-                op: WriteOp::Split {
+                op: WriteOp::Series {
                     master_id: "m".into(),
                     master_etag: Some(master_etag.into()),
                     master_changes: serde_json::json!({"recurrence": ["RRULE:FREQ=DAILY;UNTIL=20261116T225959Z"]}),
                     restore: serde_json::json!({"recurrence": ["RRULE:FREQ=DAILY"]}),
-                    body: serde_json::json!({"summary": "rest"}),
+                    rest: Some(serde_json::json!({"summary": "rest"})),
+                    carry: Vec::new(),
                 },
                 send: SendUpdates::None,
                 seen: None,
@@ -1370,6 +1434,125 @@ mod tests {
             }
         ));
         assert_eq!(sent().len(), 4, "nothing written over it");
+        stop(commands, handle);
+    }
+
+    #[test]
+    fn a_moved_series_makes_its_changed_instances_again_and_keeps_its_own_version() {
+        let google = FakeGoogle::new(|r| match r.path.as_str() {
+            "/users/me/calendarList" => ok(calendar_list(&[ACCOUNT])),
+            path if path.ends_with("/events") => ok(last_page(vec![], "s1")),
+            path if path.ends_with("/events/m_20261118T081500Z") => {
+                let mut e = timed(
+                    "m_20261118T081500Z",
+                    "2026-11-18T09:15:00+01:00",
+                    "2026-11-18T10:15:00+01:00",
+                );
+                e["etag"] = "\"i1\"".into();
+                ok(e)
+            }
+            // The series after its instance changed: a newer version.
+            path if path.ends_with("/events/m") => {
+                let mut e = timed(
+                    "m",
+                    "2026-11-16T09:15:00+01:00",
+                    "2026-11-16T10:15:00+01:00",
+                );
+                e["etag"] = "\"m3\"".into();
+                ok(e)
+            }
+            other => panic!("unexpected request {other}"),
+        });
+        google.answer_writes(|w| {
+            let mut e: serde_json::Value =
+                serde_json::from_str(w.body.as_deref().unwrap()).unwrap();
+            e["status"] = "confirmed".into();
+            e["start"] = serde_json::json!({"dateTime": "2026-11-16T09:15:00+01:00"});
+            e["end"] = serde_json::json!({"dateTime": "2026-11-16T10:15:00+01:00"});
+            match w.if_match.as_deref() {
+                Some("\"m1\"") => {
+                    e["id"] = "m".into();
+                    e["etag"] = "\"m2\"".into();
+                }
+                Some("\"i1\"") => {
+                    e["id"] = "m_20261118T081500Z".into();
+                    e["etag"] = "\"i2\"".into();
+                }
+                Some("\"m3\"") => {
+                    e["id"] = "m".into();
+                    e["etag"] = "\"m4\"".into();
+                }
+                other => panic!("unexpected If-Match {other:?}"),
+            }
+            ok(e)
+        });
+        let (commands, updates, handle) = start();
+        add(&commands, &google, FakeCredentials::default());
+        let first = take(&updates, 3);
+        let Update::CalendarList { list, .. } = &first[1] else {
+            panic!("expected the calendar list");
+        };
+        let (calendar, entry) = list.calendars[0].clone();
+        let write = |request, op| {
+            Command::Write(Box::new(Write {
+                request,
+                account: ACCOUNT.into(),
+                calendar,
+                calendar_id: entry.id.clone(),
+                event_id: "m".into(),
+                op,
+                send: SendUpdates::None,
+                seen: None,
+            }))
+        };
+        commands
+            .send_blocking(write(
+                1,
+                WriteOp::Series {
+                    master_id: "m".into(),
+                    master_etag: Some("\"m1\"".into()),
+                    master_changes: serde_json::json!({"start": {"dateTime": "2026-11-16T09:15:00+01:00"}}),
+                    restore: serde_json::json!({}),
+                    rest: None,
+                    carry: vec![(
+                        "m_20261118T081500Z".into(),
+                        serde_json::json!({"summary": "changed"}),
+                    )],
+                },
+            ))
+            .unwrap();
+        assert!(matches!(
+            written(&updates),
+            Update::Written {
+                request: 1,
+                result: Ok(())
+            }
+        ));
+        // Ctrl+Z, based on the version the user saw: it goes out on the
+        // series' version after the instance was made again.
+        commands
+            .send_blocking(write(
+                2,
+                WriteOp::Patch {
+                    etag: Some("\"m1\"".into()),
+                    changes: serde_json::json!({"summary": "back"}),
+                },
+            ))
+            .unwrap();
+        assert!(matches!(
+            written(&updates),
+            Update::Written {
+                request: 2,
+                result: Ok(())
+            }
+        ));
+        let sent = google.sent.lock().unwrap().clone();
+        let matches: Vec<_> = sent
+            .iter()
+            .map(|w| w.if_match.clone().unwrap_or_default())
+            .collect();
+        assert_eq!(matches, ["\"m1\"", "\"i1\"", "\"m3\""]);
+        assert!(sent[1].body.as_deref().unwrap().contains("changed"));
         stop(commands, handle);
     }
 

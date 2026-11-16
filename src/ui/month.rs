@@ -58,7 +58,7 @@ pub fn render(
         .children(
             months
                 .iter()
-                .map(|m| month_block(view, items, &p, m, month_h, col_w)),
+                .map(|m| month_block(view, items, &p, m, month_h, col_w, cx)),
         );
 
     div()
@@ -78,16 +78,18 @@ fn month_block(
     month: &Period,
     h: f32,
     col_w: f32,
+    cx: &mut Context<CalendarView>,
 ) -> Div {
     let weeks = month.weeks();
     let row_h = h / weeks.len().max(1) as f32;
-    div().h(px(h)).flex().flex_col().children(
-        weeks
-            .iter()
-            .map(|week| week_row(view, items, p, month, week, row_h, col_w)),
-    )
+    let mut rows = Vec::with_capacity(weeks.len());
+    for week in &weeks {
+        rows.push(week_row(view, items, p, month, week, row_h, col_w, cx));
+    }
+    div().h(px(h)).flex().flex_col().children(rows)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn week_row(
     view: &CalendarView,
     items: &[Occurrence],
@@ -96,6 +98,7 @@ fn week_row(
     week: &[Date],
     row_h: f32,
     col_w: f32,
+    cx: &mut Context<CalendarView>,
 ) -> Div {
     let mw = month_week(items, week, &view.zone);
     let lines = ((row_h - DAY_NUMBER_PX - 2.0) / style::ROW_PX)
@@ -104,74 +107,91 @@ fn week_row(
     let fit = month_fit(&mw, lines);
     let list_top = DAY_NUMBER_PX + fit.bar_rows as f32 * style::ROW_PX;
 
-    let cells = week.iter().enumerate().map(|(i, &d)| {
+    let mut cells = Vec::with_capacity(week.len());
+    for (i, &d) in week.iter().enumerate() {
         let in_month = month.contains(d);
         let today = d == view.today;
         let shown = &mw.timed[i][..fit.timed_shown[i]];
         let more = fit.more[i];
-        div()
-            .relative()
-            .flex_none()
-            .w(px(col_w))
-            .h_full()
-            .border_l_1()
-            .border_color(p.border)
-            .when(style::is_weekend(d), |e| e.bg(p.weekend))
-            .child(
-                div()
-                    .absolute()
-                    .top(px(3.0))
-                    .left(px(4.0))
-                    .px(px(5.0))
-                    .rounded(px(9.0))
-                    .text_size(px(11.0))
-                    .text_color(if in_month { p.foreground } else { p.muted })
-                    .when(today, |e| e.bg(p.today).text_color(gpui_kit::white()))
-                    .child(day_label(d)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(list_top))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .flex_col()
-                    .children(shown.iter().map(|&k| timed_line(view, p, &items[k])))
-                    .when(more > 0, |e| {
-                        e.child(
-                            div()
-                                .h(px(style::ROW_PX))
-                                .px(px(6.0))
-                                .text_size(px(11.0))
-                                .text_color(p.muted)
-                                .child(format!("+{more} more")),
-                        )
-                    }),
-            )
-    });
+        let mut lines = Vec::with_capacity(shown.len());
+        for &k in shown {
+            lines.push(timed_line(view, p, &items[k], cx));
+        }
+        cells.push(
+            div()
+                .relative()
+                .on_mouse_move(cx.listener(|v, _: &MouseMoveEvent, _, cx| v.event_hover(None, cx)))
+                .flex_none()
+                .w(px(col_w))
+                .h_full()
+                .border_l_1()
+                .border_color(p.border)
+                .when(style::is_weekend(d), |e| e.bg(p.weekend))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(3.0))
+                        .left(px(4.0))
+                        .px(px(5.0))
+                        .rounded(px(9.0))
+                        .text_size(px(11.0))
+                        .text_color(if in_month { p.foreground } else { p.muted })
+                        .when(today, |e| e.bg(p.today).text_color(gpui_kit::white()))
+                        .child(day_label(d)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(list_top))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .flex_col()
+                        .children(lines)
+                        .when(more > 0, |e| {
+                            e.child(
+                                div()
+                                    .h(px(style::ROW_PX))
+                                    .px(px(6.0))
+                                    .text_size(px(11.0))
+                                    .text_color(p.muted)
+                                    .child(format!("+{more} more")),
+                            )
+                        }),
+                ),
+        );
+    }
 
-    let bars = mw.bars.iter().filter(|b| b.row < fit.bar_rows).map(|b| {
+    let mut bars = Vec::new();
+    for b in mw.bars.iter().filter(|b| b.row < fit.bar_rows) {
         let o = &items[b.item];
         let accent = style::accent(&view.snapshot, p, o);
-        div()
-            .absolute()
-            .top(px(DAY_NUMBER_PX + b.row as f32 * style::ROW_PX))
-            .left(px(b.first as f32 * col_w + 2.0))
-            .w(px(((b.end - b.first) as f32 * col_w - 4.0).max(4.0)))
-            .h(px(style::ROW_PX - 2.0))
-            .px_1()
-            .overflow_hidden()
-            .rounded(px(4.0))
-            .bg(style::block_fill(accent))
-            .border_l_2()
-            .border_color(accent)
-            .line_height(px(style::ROW_PX - 2.0))
-            .text_size(px(11.0))
-            .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
-            .when(o.declined, |e| e.opacity(0.45).line_through())
-            .child(style::title(o))
-    });
+        let selected = view.selection.contains(o);
+        bars.push(
+            super::select::event_handlers(div(), o, cx)
+                .absolute()
+                .top(px(DAY_NUMBER_PX + b.row as f32 * style::ROW_PX))
+                .left(px(b.first as f32 * col_w + 2.0))
+                .w(px(((b.end - b.first) as f32 * col_w - 4.0).max(4.0)))
+                .h(px(style::ROW_PX - 2.0))
+                .px_1()
+                .overflow_hidden()
+                .rounded(px(4.0))
+                .bg(if selected {
+                    Hsla { a: 0.85, ..accent }
+                } else {
+                    style::block_fill(accent)
+                })
+                .when(selected, |e| e.text_color(p.background))
+                .border_l_2()
+                .border_color(accent)
+                .line_height(px(style::ROW_PX - 2.0))
+                .text_size(px(11.0))
+                .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
+                .when(o.declined, |e| e.opacity(0.45).line_through())
+                .child(style::title(o)),
+        );
+    }
 
     div()
         .relative()
@@ -192,8 +212,14 @@ fn day_label(d: Date) -> String {
     }
 }
 
-fn timed_line(view: &CalendarView, p: &Palette, o: &Occurrence) -> Div {
+fn timed_line(
+    view: &CalendarView,
+    p: &Palette,
+    o: &Occurrence,
+    cx: &mut Context<CalendarView>,
+) -> Div {
     let accent = style::accent(&view.snapshot, p, o);
+    let selected = view.selection.contains(o);
     let time = match &o.time {
         EventTime::Timed { start, .. } => start
             .to_zoned(view.zone.clone())
@@ -201,13 +227,17 @@ fn timed_line(view: &CalendarView, p: &Palette, o: &Occurrence) -> Div {
             .to_string(),
         EventTime::AllDay { .. } => String::new(),
     };
-    div()
+    let id = o.id.clone();
+    super::select::event_handlers(div(), o, cx)
+        .debug_selector(move || format!("month-event-{id}"))
         .h(px(style::ROW_PX))
         .px(px(6.0))
         .flex()
         .items_center()
         .gap_1()
         .overflow_hidden()
+        .rounded(px(3.0))
+        .when(selected, |e| e.bg(p.selection))
         .text_size(px(11.0))
         .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
         .when(o.declined, |e| e.opacity(0.45).line_through())

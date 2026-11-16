@@ -3,10 +3,10 @@
 //!
 //! A merged occurrence holds every calendar's copy of one event
 //! ([`Occurrence::copies`]). A change goes to the copy whose change
-//! reaches the event: the organiser's (`organizer.self`), else a guest's
-//! that may modify it (`guestsCanModify`), on a calendar the account may
-//! write; never just to the copy shown. A guest's copy without that right
-//! takes only an answer (RSVP), which is not an edit here.
+//! reaches the event: the organiser's (`organizer.self`), on a calendar
+//! the account may write; never just to the copy shown. A guest's copy
+//! takes only an answer (RSVP): even with `guestsCanModify`, Google keeps
+//! a guest's change to that guest's copy.
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -94,9 +94,10 @@ pub fn target(o: &Occurrence, writable: impl Fn(CalendarKey) -> bool) -> Result<
     if writable.is_empty() {
         return Err(Refused::ReadOnly);
     }
-    let pick = |want: fn(&EditFacts) -> bool| writable.iter().find(|t| want(&t.edit)).cloned();
-    pick(|e| e.organizer_self)
-        .or_else(|| pick(|e| e.guests_can_modify))
+    writable
+        .iter()
+        .find(|t| t.edit.changes_reach_everyone())
+        .cloned()
         .ok_or(Refused::Guest)
 }
 
@@ -524,6 +525,116 @@ pub fn shift_recurrence(
     Ok(out)
 }
 
+/// A series as the store has it: its master's JSON and the instances that
+/// differ from what its rule makes.
+#[derive(Debug, Clone, Default)]
+pub struct SeriesParts {
+    pub master: Value,
+    /// Instances deleted on their own (and ones this version cannot read,
+    /// kept out like them).
+    pub cancelled: Vec<OriginalStart>,
+    /// Instances changed on their own, with their JSON.
+    pub changed: Vec<(OriginalStart, Value)>,
+}
+
+/// The fields of an instance changed on its own that go with it when its
+/// series is moved or cut (Google drops such instances then: checked
+/// live, 2026-11-16).
+const CARRIED: &[&str] = &[
+    "summary",
+    "description",
+    "location",
+    "colorId",
+    "transparency",
+    "visibility",
+    "reminders",
+    "attendees",
+    "attachments",
+];
+
+/// The id Google gives the instance of series `series_id` that starts at
+/// `at` (`<id>_<UTC start>`, or `<id>_<date>` all day).
+pub fn instance_id(series_id: &str, at: OriginalStart) -> String {
+    match at {
+        OriginalStart::Timed(t) => format!("{series_id}_{}", t.strftime("%Y%m%dT%H%M%SZ")),
+        OriginalStart::AllDay(d) => format!("{series_id}_{}", d.strftime("%Y%m%d")),
+    }
+}
+
+/// The changes to make again, after a series' instances moved by `by`
+/// (or were cut into the series `series_id`), to its instances changed on
+/// their own from `from` on: `(instance id, changes)`. Each keeps its own
+/// fields; its own time too when it had been moved on its own, else it
+/// moves with the series.
+pub fn carried(
+    changed: &[(OriginalStart, Value)],
+    from: Option<OriginalStart>,
+    series_id: &str,
+    by: WallShift,
+    zone: &TimeZone,
+) -> Vec<(String, Value)> {
+    let instant = |o: OriginalStart| match o {
+        OriginalStart::Timed(t) => t,
+        OriginalStart::AllDay(d) => super::period::start_of_day(d, zone),
+    };
+    let mut out = Vec::new();
+    for (original, raw) in changed {
+        if from.is_some_and(|f| instant(*original) < instant(f)) {
+            continue;
+        }
+        let moved = match *original {
+            OriginalStart::Timed(t) => {
+                let Some(at) = t
+                    .to_zoned(zone.clone())
+                    .checked_add(by.days.days())
+                    .ok()
+                    .and_then(|z| z.checked_add(by.minutes.minutes()).ok())
+                else {
+                    continue;
+                };
+                OriginalStart::Timed(at.timestamp())
+            }
+            OriginalStart::AllDay(d) => match d.checked_add(by.days.days()) {
+                Ok(d) => OriginalStart::AllDay(d),
+                Err(_) => continue,
+            },
+        };
+        let mut changes = Map::new();
+        if let Some(fields) = raw.as_object() {
+            for key in CARRIED {
+                if let Some(v) = fields.get(*key) {
+                    changes.insert((*key).to_owned(), v.clone());
+                }
+            }
+        }
+        // Moved on its own: it keeps its own time.
+        let start = raw.get("start");
+        let own_start = start
+            .and_then(|s| s.get("dateTime"))
+            .and_then(Value::as_str)
+            .and_then(|t| t.parse::<Timestamp>().ok())
+            .map(OriginalStart::Timed)
+            .or_else(|| {
+                start
+                    .and_then(|s| s.get("date"))
+                    .and_then(Value::as_str)
+                    .and_then(|d| d.parse::<Date>().ok())
+                    .map(OriginalStart::AllDay)
+            });
+        if own_start.is_some_and(|s| s != *original) {
+            for key in ["start", "end"] {
+                if let Some(v) = raw.get(key) {
+                    changes.insert(key.to_owned(), v.clone());
+                }
+            }
+        }
+        if !changes.is_empty() {
+            out.push((instance_id(series_id, moved), Value::Object(changes)));
+        }
+    }
+    out
+}
+
 /// `EXDATE` lines that keep the instances in `excluded` (deleted, or
 /// changed on their own) out of a series whose instances move by `by` on
 /// the wall clock of `zone`: at their new slots. Moving a whole series
@@ -850,7 +961,8 @@ mod tests {
             Err(Refused::Guest)
         );
         assert_eq!(target(&o, |_| false), Err(Refused::ReadOnly));
-        // A guest may change it when the organiser allows.
+        // Even where guests may modify it: a guest's change would stay in
+        // the guest's copy.
         let mut free = occurrence(
             1,
             EditFacts {
@@ -859,10 +971,7 @@ mod tests {
             },
         );
         free.copies.clear();
-        assert_eq!(
-            target(&free, |_| true).unwrap().cal,
-            CalendarKey::for_test(1)
-        );
+        assert_eq!(target(&free, |_| true), Err(Refused::Guest));
         // Alone, organised here, no guests: no questions.
         let mine = occurrence(
             3,
@@ -1136,6 +1245,59 @@ mod tests {
                 &z
             ),
             ["EXDATE:20261119T221500Z", "EXDATE;VALUE=DATE:20261121"]
+        );
+    }
+
+    #[test]
+    fn instances_changed_on_their_own_are_made_again_after_a_move() {
+        let z = prague();
+        let retitled = json!({"summary": "x", "location": "Room",
+            "start": {"dateTime": "2026-11-23T16:00:00+01:00"},
+            "end": {"dateTime": "2026-11-23T17:00:00+01:00"}});
+        let moved = json!({"summary": "y",
+            "start": {"dateTime": "2026-11-30T18:00:00+01:00"},
+            "end": {"dateTime": "2026-11-30T19:00:00+01:00"}});
+        let changed = vec![
+            (
+                OriginalStart::Timed(at(date(2026, 11, 23), 16, 0)),
+                retitled,
+            ),
+            (
+                OriginalStart::Timed(at(date(2026, 11, 30), 16, 0)),
+                moved.clone(),
+            ),
+        ];
+        let carry = carried(&changed, None, "s", WallShift::minutes(15), &z);
+        assert_eq!(
+            carry,
+            vec![
+                // It moves with the series; its own fields go with it.
+                (
+                    "s_20261123T151500Z".to_owned(),
+                    json!({"summary": "x", "location": "Room"})
+                ),
+                // Moved on its own: its own time stays.
+                (
+                    "s_20261130T151500Z".to_owned(),
+                    json!({"summary": "y", "start": moved["start"], "end": moved["end"]})
+                ),
+            ]
+        );
+        assert_eq!(
+            carried(
+                &changed,
+                Some(OriginalStart::Timed(at(date(2026, 11, 24), 16, 0))),
+                "n",
+                WallShift::default(),
+                &z
+            )
+            .len(),
+            1,
+            "only from the cut on"
+        );
+        assert_eq!(
+            instance_id("s", OriginalStart::AllDay(date(2026, 11, 23))),
+            "s_20261123"
         );
     }
 

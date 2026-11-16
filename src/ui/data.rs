@@ -251,27 +251,36 @@ impl Library {
         Ok(store.raw_event(cal, id)?)
     }
 
-    /// A series' master as Google sent it, and the original starts of
-    /// its instances that were deleted or changed on their own. Blocking:
-    /// call on the background executor.
+    /// A series' master as Google sent it, and its instances that were
+    /// deleted or changed on their own. Blocking: call on the background
+    /// executor.
     pub fn series_master(
         &self,
         cal: CalendarKey,
         master_id: &str,
-    ) -> Result<Option<(serde_json::Value, Vec<chronos::event::OriginalStart>)>, LoadError> {
+    ) -> Result<Option<chronos::view::edit::SeriesParts>, LoadError> {
         let store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
-        let Some(raw) = store.raw_event(cal, master_id)? else {
+        let Some(master) = store.raw_event(cal, master_id)? else {
             return Ok(None);
         };
         let ex = store.series_exceptions(cal, master_id)?;
-        let excluded = ex
-            .changed
+        let mut changed = Vec::new();
+        for e in &ex.changed {
+            if let (Some(at), Some(raw)) = (e.original_start, store.raw_event(cal, &e.id)?) {
+                changed.push((at, raw));
+            }
+        }
+        let cancelled = ex
+            .cancelled
             .iter()
-            .filter_map(|e| e.original_start)
-            .chain(ex.cancelled.iter().filter_map(|t| t.original_start))
-            .chain(ex.unreadable.iter().filter_map(|t| t.original_start))
+            .chain(&ex.unreadable)
+            .filter_map(|t| t.original_start)
             .collect();
-        Ok(Some((raw, excluded)))
+        Ok(Some(chronos::view::edit::SeriesParts {
+            master,
+            cancelled,
+            changed,
+        }))
     }
 
     /// Queues a change from the sidebar for [`Library::save_changes`].

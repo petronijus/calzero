@@ -130,3 +130,22 @@ impl CalendarView {
         cx.notify();
     }
 }
+
+/// A press on `o`'s element selects it (`Shift`/`Ctrl` add or remove),
+/// a double click opens its panel; the mouse over it is remembered for
+/// `X`. The month's events; the time grid adds dragging to the same.
+pub(super) fn event_handlers(
+    e: Div,
+    o: &chronos::view::occurrence::Occurrence,
+    cx: &mut Context<CalendarView>,
+) -> Div {
+    let (press, hover) = (EventKey::of(o), EventKey::of(o));
+    e.on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |v, ev: &MouseDownEvent, w, cx| {
+            v.event_press(press.clone(), ev, w, cx);
+            cx.stop_propagation();
+        }),
+    )
+    .on_mouse_move(cx.listener(move |v, _: &MouseMoveEvent, _, cx| v.event_hover(Some(&hover), cx)))
+}

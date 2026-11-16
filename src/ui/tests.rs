@@ -1480,6 +1480,20 @@ fn a_series_changes_this_all_or_the_following_events(cx: &mut TestAppContext) {
     h.library
         .with_store_mut(|s| s.put_written(cal, weekly).expect("put"));
     h.reload();
+    // An instance changed on its own (its title).
+    let mut changed = timed(
+        "weekly_20261123T150000Z",
+        "2026-11-23T16:00:00+01:00",
+        "2026-11-23T17:00:00+01:00",
+    );
+    changed["summary"] = json!("weekly, changed");
+    changed["recurringEventId"] = json!("weekly");
+    changed["originalStartTime"] = json!({"dateTime": "2026-11-23T16:00:00+01:00"});
+    changed.as_object_mut().unwrap().remove("organizer");
+    changed.as_object_mut().unwrap().remove("etag");
+    h.library
+        .with_store_mut(|s| s.put_written(cal, changed).expect("put"));
+    h.reload();
     let instance = "weekly_20261116T150000Z";
     assert!(
         time_of(&mut h, instance).is_some(),
@@ -1493,16 +1507,36 @@ fn a_series_changes_this_all_or_the_following_events(cx: &mut TestAppContext) {
     assert!(h.read(|v| v.ask.as_ref().is_some_and(|a| a.recurring)));
     h.keys("a enter");
     let w = next_write(&mut h);
-    assert_eq!(w.event_id, "weekly");
-    let chronos::sync::poller::WriteOp::Patch { etag, changes } = &w.op else {
-        panic!("a patch")
+    let chronos::sync::poller::WriteOp::Series {
+        master_id,
+        master_etag,
+        master_changes,
+        rest,
+        carry,
+        ..
+    } = &w.op
+    else {
+        panic!("a series write: {:?}", w.op)
     };
+    assert_eq!(master_id, "weekly");
     assert_eq!(
-        etag.as_deref(),
+        master_etag.as_deref(),
         Some("\"v1\""),
         "the master's stored version"
     );
-    assert_eq!(changes["start"]["dateTime"], "2026-11-02T16:15:00+01:00");
+    assert_eq!(
+        master_changes["start"]["dateTime"],
+        "2026-11-02T16:15:00+01:00"
+    );
+    assert!(rest.is_none());
+    // The instance changed on its own is made again at its new slot.
+    assert_eq!(
+        carry,
+        &vec![(
+            "weekly_20261123T151500Z".to_owned(),
+            json!({"summary": "weekly, changed"})
+        )]
+    );
     answer(&mut h, w.request, Ok(()));
     h.keys("escape");
 
@@ -1511,16 +1545,25 @@ fn a_series_changes_this_all_or_the_following_events(cx: &mut TestAppContext) {
     h.cx.simulate_click(at, gpui::Modifiers::none());
     h.keys("alt-down f enter");
     let split = next_write(&mut h);
-    let chronos::sync::poller::WriteOp::Split {
+    let chronos::sync::poller::WriteOp::Series {
         master_id,
         master_changes,
         restore,
-        body,
+        rest: Some(body),
+        carry,
         ..
     } = &split.op
     else {
         panic!("one split write: {:?}", split.op)
     };
+    assert_eq!(
+        carry,
+        &vec![(
+            format!("{}_20261123T151500Z", split.event_id),
+            json!({"summary": "weekly, changed"})
+        )],
+        "made again in the rest"
+    );
     assert_eq!(master_id, "weekly");
     assert_eq!(
         master_changes,
@@ -1855,4 +1898,24 @@ fn an_invitation_is_answered_on_the_accounts_own_copy(cx: &mut TestAppContext) {
     };
     assert_eq!(changes["attendees"][1]["responseStatus"], "accepted");
     assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+}
+
+#[gpui::test]
+fn the_months_events_are_selected_and_deleted_too(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("m");
+    let line =
+        h.cx.debug_bounds("month-event-mine")
+            .expect("mine in the month");
+    h.cx.simulate_click(line.center(), gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert_eq!(selected(&mut h), ["mine"]);
+    h.keys("delete");
+    assert_eq!(
+        time_of(&mut h, "mine"),
+        None,
+        "gone at once, sent after the window"
+    );
+    h.keys("ctrl-z");
+    assert!(time_of(&mut h, "mine").is_some());
 }
