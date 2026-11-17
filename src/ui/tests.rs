@@ -2718,6 +2718,12 @@ fn a_note_without_an_answer_to_an_invitation_sends_nothing_and_says_so(cx: &mut 
     h.cx.simulate_click(at, gpui::Modifiers::none());
     h.keys("enter");
     h.cx.update(|window, cx| {
+        // The pen opens the note field.
+        h.view.update(cx, |v, _| {
+            if let Some(p) = &mut v.panel {
+                p.note_open = true;
+            }
+        });
         let note = h
             .view
             .read(cx)
@@ -2757,6 +2763,12 @@ fn a_note_goes_with_the_answer_given_before(cx: &mut TestAppContext) {
     h.cx.simulate_click(at, gpui::Modifiers::none());
     h.keys("enter");
     h.cx.update(|window, cx| {
+        // The pen opens the note field.
+        h.view.update(cx, |v, _| {
+            if let Some(p) = &mut v.panel {
+                p.note_open = true;
+            }
+        });
         let note = h
             .view
             .read(cx)

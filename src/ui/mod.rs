@@ -529,52 +529,57 @@ pub fn run() {
     let requests = control::listen();
     // Reads /etc/localtime and the zone file: before the UI loop starts.
     let zone = jiff::tz::TimeZone::system();
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
-        // The components (the "go to date" field) follow the views' dark
-        // look until the theme setting exists (phase 4).
-        gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
-        cx.bind_keys(key_bindings());
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            app_id: Some("chronos".into()),
-            titlebar: Some(TitlebarOptions {
-                title: Some("chronos".into()),
+    // The Lucide icons the event card draws (`icons/<name>.svg`).
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::AllAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            // The components (the "go to date" field) follow the views' dark
+            // look until the theme setting exists (phase 4).
+            gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
+            cx.bind_keys(key_bindings());
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                app_id: Some("chronos".into()),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("chronos".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let opened = gpui_kit::open_window(options, cx, |window, cx| {
-            let view = cx.new(|cx| CalendarView::new(zone, window, cx));
-            let focus = view.read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
-            view
-        });
-        match opened {
-            Ok(handle) => {
-                if let Some(requests) = requests {
-                    cx.spawn(async move |cx| {
-                        while let Ok((request, reply)) = requests.recv().await {
-                            let (window_handle, view) = &handle;
-                            let view = view.clone();
-                            let late = reply.clone();
-                            let gone = window_handle.update(cx, |_, window, cx| {
-                                view.update(cx, |v, cx| v.on_request(request, reply, window, cx))
-                            });
-                            if gone.is_err() {
-                                let _ = late.send("error: the window is gone".into()).await;
+            };
+            let opened = gpui_kit::open_window(options, cx, |window, cx| {
+                let view = cx.new(|cx| CalendarView::new(zone, window, cx));
+                let focus = view.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+                view
+            });
+            match opened {
+                Ok(handle) => {
+                    if let Some(requests) = requests {
+                        cx.spawn(async move |cx| {
+                            while let Ok((request, reply)) = requests.recv().await {
+                                let (window_handle, view) = &handle;
+                                let view = view.clone();
+                                let late = reply.clone();
+                                let gone = window_handle.update(cx, |_, window, cx| {
+                                    view.update(cx, |v, cx| {
+                                        v.on_request(request, reply, window, cx)
+                                    })
+                                });
+                                if gone.is_err() {
+                                    let _ = late.send("error: the window is gone".into()).await;
+                                }
                             }
-                        }
-                    })
-                    .detach();
+                        })
+                        .detach();
+                    }
+                }
+                Err(e) => {
+                    eprintln!("chronos: cannot open a window: {e}");
+                    cx.quit();
                 }
             }
-            Err(e) => {
-                eprintln!("chronos: cannot open a window: {e}");
-                cx.quit();
-            }
-        }
-    });
+        });
 }

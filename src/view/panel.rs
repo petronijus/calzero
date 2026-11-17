@@ -357,6 +357,93 @@ pub fn call_service(url: &str) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
+/// A person's initials for an avatar: the first letters of the first and
+/// last word of the name, else of the address's local part (`jana.novak`
+/// is "JN"); upper case, at most two.
+pub fn initials(name: Option<&str>, email: &str) -> String {
+    let source = name
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| email.split('@').next().unwrap_or(email));
+    let words: Vec<&str> = source
+        .split(|c: char| c.is_whitespace() || c == '.' || c == '_' || c == '-')
+        .filter(|w| w.chars().next().is_some_and(char::is_alphanumeric))
+        .collect();
+    let first = |w: &str| {
+        w.chars()
+            .next()
+            .map(|c| c.to_uppercase().collect::<String>())
+    };
+    match words.as_slice() {
+        [] => "?".into(),
+        [one] => first(one).unwrap_or_default(),
+        [a, .., b] => format!(
+            "{}{}",
+            first(a).unwrap_or_default(),
+            first(b).unwrap_or_default()
+        ),
+    }
+}
+
+/// A hue for someone's avatar, the same for the same address every time
+/// (0.0 to 1.0).
+pub fn avatar_hue(email: &str) -> f32 {
+    let hash = email
+        .to_ascii_lowercase()
+        .bytes()
+        .fold(2166136261u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(16777619)
+        });
+    (hash % 360) as f32 / 360.0
+}
+
+/// What a call is known by beside its service's name: Google Meet's code
+/// (`ecb-wfus-cpw`), a Zoom meeting's number; `None` for anything else.
+pub fn meeting_code(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_once('/')?;
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let host = host.to_ascii_lowercase();
+    if host == "meet.google.com" {
+        let code = path.trim_end_matches('/');
+        return (!code.is_empty() && !code.contains('/')).then(|| code.to_owned());
+    }
+    if host == "zoom.us" || host.ends_with(".zoom.us") {
+        let id = path.strip_prefix("j/")?.trim_end_matches('/');
+        return (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_owned());
+    }
+    None
+}
+
+/// How long something lasts, as the panel says it beside the times:
+/// "30 min", "1h", "1h 30m", "2 days".
+pub fn duration_label(minutes: i64) -> String {
+    let m = minutes.max(0);
+    if m >= 24 * 60 && m % (24 * 60) == 0 {
+        let d = m / (24 * 60);
+        return format!("{d} day{}", if d == 1 { "" } else { "s" });
+    }
+    match (m / 60, m % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}m"),
+    }
+}
+
+impl Details {
+    /// The guests as the panel lists them: the organiser first, then the
+    /// others in their order, rooms last; the account's own entry apart
+    /// (it has its answer buttons). Indices into `guests`.
+    pub fn people_order(&self) -> (Vec<usize>, Option<usize>) {
+        let me = self.guests.iter().position(|g| g.is_self);
+        let mut rest: Vec<usize> = (0..self.guests.len()).filter(|&i| Some(i) != me).collect();
+        rest.sort_by_key(|&i| {
+            let g = &self.guests[i];
+            (!g.organizer, g.resource)
+        });
+        (rest, me)
+    }
+}
+
 /// The guest list with `email` marked optional (or required again).
 pub fn guest_optional(raw: &Value, email: &str, optional: bool) -> Value {
     let mut list = attendees(raw);
@@ -771,6 +858,40 @@ mod tests {
     use super::*;
     use crate::view::clock::Clock;
     use jiff::civil::date;
+
+    #[test]
+    fn avatars_calls_and_lengths_read_as_the_panel_shows_them() {
+        assert_eq!(initials(Some("Felix Schmidt"), "f@x"), "FS");
+        assert_eq!(initials(Some("Anna Marie Kutikova"), "a@x"), "AK");
+        assert_eq!(initials(None, "jana.novak@example.com"), "JN");
+        assert_eq!(initials(Some("  "), "pat@example.com"), "P");
+        assert_eq!(initials(Some("František"), "f@x"), "F");
+        assert_eq!(avatar_hue("A@x"), avatar_hue("a@x"));
+        assert!((0.0..1.0).contains(&avatar_hue("someone@example.com")));
+        assert_eq!(
+            meeting_code("https://meet.google.com/ecb-wfus-cpw?authuser=1").as_deref(),
+            Some("ecb-wfus-cpw")
+        );
+        assert_eq!(
+            meeting_code("https://us02web.zoom.us/j/8123456?pwd=x").as_deref(),
+            Some("8123456")
+        );
+        assert_eq!(meeting_code("https://teams.microsoft.com/l/meetup"), None);
+        assert_eq!(duration_label(30), "30 min");
+        assert_eq!(duration_label(420), "7h");
+        assert_eq!(duration_label(90), "1h 30m");
+        assert_eq!(duration_label(2 * 24 * 60), "2 days");
+        // The organiser first, rooms last, the account apart.
+        let d = Details::of(&meeting());
+        let (rest, me) = d.people_order();
+        assert_eq!(me, Some(0));
+        assert_eq!(
+            rest.iter()
+                .map(|&i| d.guests[i].email.as_str())
+                .collect::<Vec<_>>(),
+            ["a@x", "room@x"]
+        );
+    }
 
     #[test]
     fn the_answers_are_counted_rooms_left_out() {

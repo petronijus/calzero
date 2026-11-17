@@ -562,6 +562,16 @@ The two things that can sink the project are checked before anything else.
     next one makes an event). "Dock" in its header puts it back at the
     right with the days beside it, "Float" floats it again; the choice is
     stored (`view.panel_docked`).
+  - The event card laid out as the old app's, most used first: the
+    title; the times with their length, the day, zone and repeat; the
+    participants (how many and how they answered, the organiser and the
+    next two with an avatar and a badge for their answer, "See all N"),
+    the account's own Yes | No | Maybe with a pen for a note, a field to
+    add one; the call (its service, code and Join); the agenda; then
+    place, links, calendar, busy, visibility, reminders. Lucide icons
+    (the kit's bundled set) mark each row; the keys stay at the end of
+    each row. Avatars are initials for now: names and portraits from the
+    People API are the next step.
   - The event panel heads the guests with how they answered: "4 guests ·
     2 yes · 1 no · 1 awaiting" (rooms not counted); each guest's answer
     and note were already there.

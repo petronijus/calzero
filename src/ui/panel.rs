@@ -95,6 +95,10 @@ pub struct EventPanel {
     pub waiting: Option<PanelAction>,
     /// Where the event was clicked: a floating panel sits beside it.
     pub anchor: Option<Point<Pixels>>,
+    /// Every guest listed, not the first few.
+    pub all_guests: bool,
+    /// The field for a note with the answer is shown.
+    pub note_open: bool,
     _subscriptions: Vec<Subscription>,
     _load: Option<Task<()>>,
 }
@@ -385,6 +389,8 @@ impl CalendarView {
             picker: None,
             waiting: None,
             anchor: None,
+            all_guests: false,
+            note_open: false,
             _subscriptions: subs,
             _load: load,
         });
@@ -1238,23 +1244,6 @@ pub fn render(
     let d = &panel.details;
     let o = view.shown(&panel.key);
     let read_only = panel.target.as_ref().err().map(|why| why.message());
-    let row = |label: &'static str, keys: &'static str| {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().w(px(84.0)).text_color(p.muted).child(label))
-            .child(div().flex_1())
-            .child(div().text_size(px(10.0)).text_color(p.faint).child(keys))
-    };
-    let field = |label: &'static str, keys: &'static str, el: AnyElement| {
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(row(label, keys))
-            .child(el)
-    };
     let calendar = o
         .as_ref()
         .and_then(|o| view.row(o.cal))
@@ -1278,6 +1267,7 @@ pub fn render(
         .is_some_and(|o| matches!(o.time, EventTime::AllDay { .. }));
     let docked = view.prefs.panel_docked;
     let card = view.card_box(window);
+    let editable = panel.target.is_ok();
     let mut col = div()
         .id("event-panel")
         .debug_selector(|| "event-panel-card".to_owned())
@@ -1301,7 +1291,8 @@ pub fn render(
                 .shadow_lg()
         })
         .w(px(PANEL_PX))
-        .p_3()
+        .px_3()
+        .pb_3()
         .flex()
         .flex_col()
         .gap_3()
@@ -1318,26 +1309,27 @@ pub fn render(
                 }
             }),
         )
+        // The header: what it is, docked or floating, close.
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Event"))
+                .gap_1()
+                .pt_2()
+                .child(div().text_color(p.muted).child("Event"))
                 .child(div().flex_1())
-                .child(
-                    div()
-                        .text_color(p.muted)
-                        .text_size(px(10.0))
-                        .child("Esc closes"),
-                )
-                .child(chip(
+                .child(div().text_color(p.faint).text_size(px(10.0)).child("Esc"))
+                .child(icon_button(
                     &p,
-                    if docked { "Float" } else { "Dock" }.into(),
+                    if docked {
+                        "panel-right-close"
+                    } else {
+                        "panel-right"
+                    },
                     cx,
                     |v, _, cx| v.toggle_panel_dock(cx),
                 ))
-                .child(chip(&p, "×".into(), cx, |v, w, cx| v.close_panel(w, cx))),
+                .child(icon_button(&p, "x", cx, |v, w, cx| v.close_panel(w, cx))),
         )
         .when_some(read_only, |e, why| {
             e.child(
@@ -1346,273 +1338,361 @@ pub fn render(
                     .child(format!("Read only: {why}")),
             )
         })
-        .child(field(
-            "Title",
-            "E T",
-            Input::new(&panel.title).into_any_element(),
-        ))
         .child(
             div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(row("Calendar", "E C"))
-                .child(chip(
-                    &p,
-                    format!("{calendar} · {color_name}"),
-                    cx,
-                    |v, w, cx| v.open_list(PanelList::Calendar(0), w, cx),
-                ))
-                .when_some(
-                    match panel.picker {
-                        Some(PanelList::Calendar(at)) => Some((at, None)),
-                        Some(PanelList::Color(at)) => Some((usize::MAX, Some(at))),
-                        _ => None,
-                    },
-                    |e, (cal_at, color_at)| {
-                        let choices = view.move_choices();
-                        e.child(list(
-                            &p,
-                            choices
-                                .iter()
-                                .map(|k| {
-                                    format!(
-                                        "Move to {}",
-                                        view.row(*k).map(|r| r.name.clone()).unwrap_or_default()
-                                    )
-                                })
-                                .chain(
-                                    std::iter::once("Calendar's colour".to_owned())
-                                        .chain(EVENT_COLORS.iter().map(|c| c.1.to_owned())),
-                                )
-                                .collect(),
-                            if cal_at == usize::MAX {
-                                choices.len() + color_at.unwrap_or(0)
-                            } else {
-                                cal_at
-                            },
-                        ))
-                    },
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(row("When", "E D · E S · E Q · E A"))
-                .child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .child(div().flex_1().child(Input::new(&panel.day)))
-                        .when(!all_day, |e| {
-                            e.child(div().w(px(64.0)).child(Input::new(&panel.start)))
-                                .child(div().w(px(64.0)).child(Input::new(&panel.end)))
-                        })
-                        .when(all_day, |e| {
-                            e.child(div().flex_1().child(Input::new(&panel.end)))
-                        }),
-                )
-                .child(chip(
-                    &p,
-                    if all_day {
-                        "All day · make it timed".into()
-                    } else {
-                        "Make it all day".into()
-                    },
-                    cx,
-                    |v, w, cx| v.panel_action(PanelAction::AllDay, w, cx),
-                )),
-        )
-        .when(!all_day, |e| {
-            e.child(field(
-                "Time zone",
-                "E Z",
-                Input::new(&panel.zone).into_any_element(),
+                .text_size(px(15.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(Input::new(&panel.title)),
+        );
+
+    // When: the times and their length, the day, the zone, the repeat.
+    let length = o.as_ref().and_then(|o| match &o.time {
+        EventTime::Timed { start, end, .. } => Some(chronos::view::panel::duration_label(
+            (end.as_second() - start.as_second()) / 60,
+        )),
+        EventTime::AllDay { start, end } => start
+            .until(*end)
+            .ok()
+            .map(|s| chronos::view::panel::duration_label(i64::from(s.get_days()) * 24 * 60)),
+    });
+    col = col.child(
+        section(&p)
+            .child(line(
+                &p,
+                "clock",
+                "E S · E Q",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(!all_day, |e| {
+                        e.child(div().w(px(62.0)).child(Input::new(&panel.start)))
+                            .child(icon("arrow-right", p.faint))
+                            .child(div().w(px(62.0)).child(Input::new(&panel.end)))
+                    })
+                    .when(all_day, |e| {
+                        e.child(div().text_color(p.muted).child("All day · until"))
+                            .child(div().flex_1().child(Input::new(&panel.end)))
+                    })
+                    .when_some(length, |e, l| e.child(div().text_color(p.muted).child(l))),
             ))
-        })
-        .child(
+            .child(line(&p, "calendar-days", "E D", Input::new(&panel.day)))
+            .when(!all_day, |e| {
+                e.child(line(&p, "globe", "E Z", Input::new(&panel.zone)))
+            })
+            .child(line(
+                &p,
+                "repeat",
+                "E R",
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(chip(&p, repeat_label, cx, |v, w, cx| {
+                        v.open_list(PanelList::Repeat(0), w, cx)
+                    }))
+                    .child(chip(
+                        &p,
+                        if all_day { "Make it timed" } else { "All day" }.into(),
+                        cx,
+                        |v, w, cx| v.panel_action(PanelAction::AllDay, w, cx),
+                    )),
+            ))
+            .when_some(
+                match panel.picker {
+                    Some(PanelList::Repeat(at)) => Some(at),
+                    _ => None,
+                },
+                |e, at| {
+                    e.child(list(
+                        &p,
+                        Repeat::ALL.iter().map(|r| r.label(start_date)).collect(),
+                        at,
+                    ))
+                    .child(Input::new(&panel.repeat))
+                },
+            ),
+    );
+
+    // People: how many and how they answered, the first few (all on
+    // request), then the account's own answer, then a field to add one.
+    let (others, me) = d.people_order();
+    let mut people = section(&p);
+    if !d.guests.is_empty() {
+        let n = d.guests.iter().filter(|g| !g.resource).count();
+        let summary = d.answers_summary().unwrap_or_default();
+        let detail = summary
+            .split_once(" · ")
+            .map(|(_, rest)| rest.replace(" · ", ", "))
+            .unwrap_or_default();
+        people = people.child(line(
+            &p,
+            "users",
+            "E P",
             div()
                 .flex()
-                .flex_col()
+                .items_center()
                 .gap_1()
-                .child(row("Repeat", "E R"))
-                .child(chip(&p, repeat_label, cx, |v, w, cx| {
-                    v.open_list(PanelList::Repeat(0), w, cx)
-                }))
-                .when_some(
-                    match panel.picker {
-                        Some(PanelList::Repeat(at)) => Some(at),
-                        _ => None,
-                    },
-                    |e, at| {
-                        e.child(list(
-                            &p,
-                            Repeat::ALL.iter().map(|r| r.label(start_date)).collect(),
-                            at,
-                        ))
-                    },
-                )
-                .child(Input::new(&panel.repeat)),
-        );
-    // Guests and the account's own answer.
-    let mut guests = div().flex().flex_col().gap_1().child(row(
-        "Guests",
-        "E P · ↑↓ Alt+O Alt+X · E Y/N/M · E ⇧Y · E F · E E",
-    ));
-    if let Some(summary) = d.answers_summary() {
-        guests = guests.child(
-            div()
-                .debug_selector(|| "guest-answers".to_owned())
-                .text_color(p.muted)
-                .child(summary),
-        );
-    }
-    let editable = panel.target.is_ok();
-    for (i, g) in d.guests.iter().enumerate() {
-        let who = match &g.name {
-            Some(n) => format!("{n} <{}>", g.email),
-            None => g.email.clone(),
-        };
-        let tag = match (g.organizer, g.is_self, g.optional) {
-            (true, _, _) => " · organiser",
-            (_, true, _) => " · you",
-            (_, _, true) => " · optional",
-            _ => "",
-        };
-        let answer = match g.response.as_str() {
-            "accepted" => "Yes",
-            "declined" => "No",
-            "tentative" => "Maybe",
-            _ => "Awaiting",
-        };
-        let chosen = panel.guest_at == Some(i);
-        guests = guests.child(
-            div()
-                .flex()
-                .flex_col()
-                .rounded(px(3.0))
-                .when(chosen, |e| e.bg(p.selection))
                 .child(
                     div()
+                        .flex_1()
                         .flex()
-                        .items_center()
-                        .gap_2()
+                        .flex_col()
+                        .child(format!("{n} participant{}", if n == 1 { "" } else { "s" }))
                         .child(
                             div()
-                                .flex_1()
-                                .overflow_hidden()
-                                .child(format!("{who}{tag}")),
-                        )
-                        .child(div().text_color(p.muted).child(answer))
-                        .when(editable && !g.is_self && !g.organizer, |e| {
-                            e.child(chip(
-                                &p,
-                                if g.optional { "Required" } else { "Optional" }.into(),
-                                cx,
-                                move |v, w, cx| {
-                                    v.panel_action(PanelAction::ToggleOptional(i), w, cx)
-                                },
-                            ))
-                            .child(chip(
-                                &p,
-                                "×".into(),
-                                cx,
-                                move |v, w, cx| v.panel_action(PanelAction::RemoveGuest(i), w, cx),
-                            ))
-                        }),
+                                .debug_selector(|| "guest-answers".to_owned())
+                                .text_color(p.muted)
+                                .child(detail),
+                        ),
                 )
-                .when_some(g.comment.clone(), |e, c| {
-                    e.child(div().pl_2().text_color(p.muted).child(format!("“{c}”")))
-                }),
-        );
+                .child(icon_button(&p, "mail", cx, |v, w, cx| {
+                    v.panel_action(PanelAction::MailGuests, w, cx)
+                }))
+                .child(icon_button(&p, "layers", cx, |v, _, cx| {
+                    v.toggle_guest_overlay(cx)
+                })),
+        ));
+        const FEW: usize = 3;
+        let shown: Vec<usize> = if panel.all_guests || others.len() <= FEW + 1 {
+            others.clone()
+        } else {
+            others.iter().copied().take(FEW).collect()
+        };
+        for i in shown {
+            let g = &d.guests[i];
+            let tag = if g.organizer {
+                Some("Organizer")
+            } else if g.optional {
+                Some("Optional")
+            } else if g.resource {
+                Some("Room")
+            } else {
+                None
+            };
+            let chosen = panel.guest_at == Some(i);
+            people = people.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(4.0))
+                    .when(chosen, |e| e.bg(p.selection))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(avatar(g.name.as_deref(), &g.email, &g.response))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .overflow_hidden()
+                                    .flex()
+                                    .flex_col()
+                                    .child(g.name.clone().unwrap_or_else(|| g.email.clone()))
+                                    .when_some(tag, |e, t| {
+                                        e.child(
+                                            div().text_color(p.muted).text_size(px(11.0)).child(t),
+                                        )
+                                    }),
+                            )
+                            // The chosen guest's actions (↑↓ in the field,
+                            // Alt+O, Alt+X).
+                            .when(chosen && editable && !g.organizer, |e| {
+                                e.child(chip(
+                                    &p,
+                                    if g.optional { "Required" } else { "Optional" }.into(),
+                                    cx,
+                                    move |v, w, cx| {
+                                        v.panel_action(PanelAction::ToggleOptional(i), w, cx)
+                                    },
+                                ))
+                                .child(icon_button(
+                                    &p,
+                                    "x",
+                                    cx,
+                                    move |v, w, cx| {
+                                        v.panel_action(PanelAction::RemoveGuest(i), w, cx)
+                                    },
+                                ))
+                            }),
+                    )
+                    .when_some(g.comment.clone(), |e, c| {
+                        e.child(
+                            div()
+                                .pl(px(30.0))
+                                .text_color(p.muted)
+                                .child(format!("“{c}”")),
+                        )
+                    }),
+            );
+        }
+        if !panel.all_guests && others.len() > FEW + 1 {
+            people = people.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .text_color(p.muted)
+                    .hover(|e| e.text_color(p.foreground))
+                    .child(
+                        div()
+                            .w(px(22.0))
+                            .flex()
+                            .justify_center()
+                            .child(icon("ellipsis-vertical", p.muted)),
+                    )
+                    .child(format!(
+                        "See all {} participants",
+                        others.len() + usize::from(me.is_some())
+                    ))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|v, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(p) = &mut v.panel {
+                                p.all_guests = true;
+                            }
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
     }
-    guests = guests.child(
-        div()
-            .key_context(super::PEOPLE_FIELD_CONTEXT)
-            .child(Input::new(&panel.guest)),
-    );
-    if let Some(list) = super::people::suggestions(view, super::people::SearchFor::Guest, &p) {
-        guests = guests.child(list);
-    }
-    if d.own_response().is_some() {
-        guests = guests
+    if let Some(i) = me {
+        let g = &d.guests[i];
+        let current = g.response.as_str();
+        people = people
             .child(
                 div()
                     .flex()
-                    .gap_1()
-                    .child(div().text_color(p.muted).child("Going?"))
-                    .child(chip(&p, "Yes".into(), cx, |v, w, cx| {
-                        v.panel_action(PanelAction::Answer("accepted"), w, cx)
-                    }))
-                    .child(chip(&p, "No".into(), cx, |v, w, cx| {
-                        v.panel_action(PanelAction::Answer("declined"), w, cx)
-                    }))
-                    .child(chip(&p, "Maybe".into(), cx, |v, w, cx| {
-                        v.panel_action(PanelAction::Answer("tentative"), w, cx)
-                    })),
+                    .items_center()
+                    .gap_2()
+                    .child(avatar(g.name.as_deref(), &g.email, current))
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .child(g.name.clone().unwrap_or_else(|| g.email.clone())),
+                    ),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .when_some(panel.note_for, |e, r| {
-                        e.child(div().text_color(p.muted).child(match r {
-                            "accepted" => "Yes, with",
-                            "declined" => "No, with",
-                            _ => "Maybe, with",
-                        }))
-                    })
-                    .child(div().flex_1().child(Input::new(&panel.note))),
+                    .child(answers(&p, current, cx))
+                    .child(icon_button(&p, "pen-line", cx, |v, _, cx| {
+                        if let Some(p) = &mut v.panel {
+                            p.note_open = !p.note_open;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_color(p.faint)
+                            .text_size(px(10.0))
+                            .child("E Y/N/M"),
+                    ),
+            )
+            .when(
+                panel.note_open || panel.note_for.is_some() || g.comment.is_some(),
+                |e| {
+                    e.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when_some(panel.note_for, |e, r| {
+                                e.child(div().text_color(p.muted).child(match r {
+                                    "accepted" => "Yes, with",
+                                    "declined" => "No, with",
+                                    _ => "Maybe, with",
+                                }))
+                            })
+                            .child(div().flex_1().child(Input::new(&panel.note))),
+                    )
+                },
             );
     }
-    col = col.child(guests);
-    let call = match (&d.join, d.conference_pending) {
-        (Some(url), _) => format!("Join {url} · Ctrl+J"),
-        (None, true) => "Google Meet is being set up".into(),
-        (None, false) => "Add Google Meet".into(),
-    };
-    col = col
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(row("Video call", "E J"))
-                .child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .child(chip(&p, call, cx, |v, w, cx| {
-                            let has = v.panel.as_ref().is_some_and(|p| p.details.join.is_some());
-                            v.panel_action(
-                                if has {
-                                    PanelAction::Join
-                                } else {
-                                    PanelAction::Meet
-                                },
-                                w,
-                                cx,
-                            )
+    people = people.child(line(
+        &p,
+        "user-plus",
+        "E P",
+        div()
+            .key_context(super::PEOPLE_FIELD_CONTEXT)
+            .child(Input::new(&panel.guest)),
+    ));
+    if let Some(list) = super::people::suggestions(view, super::people::SearchFor::Guest, &p) {
+        people = people.child(list);
+    }
+    col = col.child(people);
+
+    // The call: its service and code, Join.
+    let mut call = section(&p);
+    call = match (&d.join, d.conference_pending) {
+        (Some(url), _) => {
+            let service = chronos::view::panel::call_service(url).unwrap_or("Video call");
+            let code = chronos::view::panel::meeting_code(url);
+            call.child(line(
+                &p,
+                "video",
+                "Ctrl+J · E J",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().child(service))
+                    .when_some(code, |e, c| e.child(div().text_color(p.muted).child(c)))
+                    .child(div().flex_1())
+                    .child(primary("Join", cx, |v, w, cx| {
+                        v.panel_action(PanelAction::Join, w, cx)
+                    }))
+                    .when(d.conference && editable, |e| {
+                        e.child(icon_button(&p, "x", cx, |v, w, cx| {
+                            v.panel_action(PanelAction::Meet, w, cx)
                         }))
-                        .when(d.conference, |e| {
-                            e.child(chip(&p, "Remove".into(), cx, |v, w, cx| {
-                                v.panel_action(PanelAction::Meet, w, cx)
-                            }))
-                        }),
-                ),
-        )
-        .child(field(
-            "Location",
-            "E L",
-            Input::new(&panel.location).into_any_element(),
-        ));
-    let mut links = div().flex().flex_col().gap_1().child(row("Links", "E K"));
+                    }),
+            ))
+        }
+        (None, true) => call.child(line(
+            &p,
+            "video",
+            "E J",
+            div()
+                .text_color(p.muted)
+                .child("Google Meet is being set up…"),
+        )),
+        (None, false) => call.child(line(
+            &p,
+            "video",
+            "E J",
+            chip(&p, "Add Google Meet".into(), cx, |v, w, cx| {
+                v.panel_action(PanelAction::Meet, w, cx)
+            }),
+        )),
+    };
+    col = col.child(call);
+
+    // The agenda (the description), then where and the links.
+    col = col.child(
+        section(&p)
+            .child(line(
+                &p,
+                "text-align-start",
+                "E W",
+                Textarea::new(&panel.description),
+            ))
+            .child(line(&p, "map-pin", "E L", Input::new(&panel.location))),
+    );
+    let mut links = section(&p);
     for (i, (title, url)) in d.links.iter().enumerate() {
         let url = url.clone();
-        links = links.child(
+        links = links.child(line(
+            &p,
+            "paperclip",
+            "",
             div()
                 .flex()
                 .items_center()
@@ -1621,57 +1701,297 @@ pub fn render(
                     cx.open_url(&url)
                 }))
                 .child(div().flex_1())
-                .child(chip(&p, "×".into(), cx, move |v, w, cx| {
+                .child(icon_button(&p, "x", cx, move |v, w, cx| {
                     v.panel_action(PanelAction::RemoveLink(i), w, cx)
                 })),
-        );
+        ));
     }
-    col = col
-        .child(links.child(Input::new(&panel.link)))
-        .child(field(
-            "Description",
-            "E W",
-            Textarea::new(&panel.description).into_any_element(),
-        ))
-        .child(field(
-            "Reminders",
-            "E H",
-            Input::new(&panel.reminders).into_any_element(),
-        ))
+    col = col.child(links.child(line(&p, "link", "E K", Input::new(&panel.link))));
+
+    // Where it lives and how it shows: calendar and colour, busy,
+    // visibility, reminders, Google Calendar.
+    let dot = o
+        .as_ref()
+        .map(|o| style::accent(&view.snapshot, &p, o))
+        .unwrap_or(p.fallback_event);
+    col = col.child(
+        section(&p)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(14.0))
+                            .flex()
+                            .justify_center()
+                            .child(div().size(px(10.0)).rounded(px(3.0)).bg(dot)),
+                    )
+                    .child(div().flex_1().overflow_hidden().child(chip(
+                        &p,
+                        format!("{calendar} · {color_name}"),
+                        cx,
+                        |v, w, cx| v.open_list(PanelList::Calendar(0), w, cx),
+                    )))
+                    .child(div().text_color(p.faint).text_size(px(10.0)).child("E C")),
+            )
+            .when_some(
+                match panel.picker {
+                    Some(PanelList::Calendar(at)) => Some((at, None)),
+                    Some(PanelList::Color(at)) => Some((usize::MAX, Some(at))),
+                    _ => None,
+                },
+                |e, (cal_at, color_at)| {
+                    let choices = view.move_choices();
+                    e.child(list(
+                        &p,
+                        choices
+                            .iter()
+                            .map(|k| {
+                                format!(
+                                    "Move to {}",
+                                    view.row(*k).map(|r| r.name.clone()).unwrap_or_default()
+                                )
+                            })
+                            .chain(
+                                std::iter::once("Calendar's colour".to_owned())
+                                    .chain(EVENT_COLORS.iter().map(|c| c.1.to_owned())),
+                            )
+                            .collect(),
+                        if cal_at == usize::MAX {
+                            choices.len() + color_at.unwrap_or(0)
+                        } else {
+                            cal_at
+                        },
+                    ))
+                },
+            )
+            .child(line(
+                &p,
+                "eye",
+                "E B · E V",
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(chip(
+                        &p,
+                        if d.busy { "Busy" } else { "Free" }.into(),
+                        cx,
+                        |v, w, cx| v.panel_action(PanelAction::Busy, w, cx),
+                    ))
+                    .child(chip(
+                        &p,
+                        match d.visibility {
+                            Visibility::Default => "Default visibility",
+                            Visibility::Public => "Public",
+                            Visibility::Private => "Private",
+                        }
+                        .into(),
+                        cx,
+                        |v, w, cx| v.panel_action(PanelAction::Visibility, w, cx),
+                    )),
+            ))
+            .child(line(&p, "bell", "E H", Input::new(&panel.reminders)))
+            .when(d.web.is_some(), |e| {
+                e.child(line(
+                    &p,
+                    "external-link",
+                    "E O",
+                    chip(&p, "Open in Google Calendar".into(), cx, |v, w, cx| {
+                        v.panel_action(PanelAction::OpenWeb, w, cx)
+                    }),
+                ))
+            }),
+    );
+    Some(col.into_any_element())
+}
+
+/// A Lucide icon from the bundled assets.
+pub(super) fn icon(name: &str, color: Hsla) -> Svg {
+    svg()
+        .path(SharedString::from(format!("icons/{name}.svg")))
+        .size(px(14.0))
+        .flex_none()
+        .text_color(color)
+}
+
+/// A part of the card, set off from the one above by a line.
+fn section(p: &Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .pt_3()
+        .border_t_1()
+        .border_color(p.border)
+}
+
+/// A row of a section: its icon, `content`, and the keys that reach it,
+/// faint at the end.
+fn line(p: &Palette, icon_name: &str, keys: &'static str, content: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(icon(icon_name, p.muted))
+        .child(div().flex_1().min_w_0().child(content))
+        .when(!keys.is_empty(), |e| {
+            e.child(
+                div()
+                    .flex_none()
+                    .text_color(p.faint)
+                    .text_size(px(10.0))
+                    .child(keys),
+            )
+        })
+}
+
+/// A square button with an icon.
+fn icon_button(
+    p: &Palette,
+    name: &str,
+    cx: &mut Context<CalendarView>,
+    on_click: impl Fn(&mut CalendarView, &mut Window, &mut Context<CalendarView>) + 'static,
+) -> Div {
+    div()
+        .flex_none()
+        .size(px(22.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(|e| e.bg(p.hover))
+        .child(icon(name, p.muted))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |v, _, w, cx| {
+                cx.stop_propagation();
+                on_click(v, w, cx);
+            }),
+        )
+}
+
+/// The one button that stands out (Join).
+fn primary(
+    label: &'static str,
+    cx: &mut Context<CalendarView>,
+    on_click: impl Fn(&mut CalendarView, &mut Window, &mut Context<CalendarView>) + 'static,
+) -> Div {
+    div()
+        .flex_none()
+        .px_3()
+        .py(px(3.0))
+        .rounded(px(5.0))
+        // Blue, as a call to join is everywhere; red would read as a
+        // warning.
+        .bg(hsla(0.6, 0.75, 0.5, 1.0))
+        .text_color(hsla(0.0, 0.0, 1.0, 1.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .child(label)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |v, _, w, cx| {
+                cx.stop_propagation();
+                on_click(v, w, cx);
+            }),
+        )
+}
+
+/// Someone's avatar: their initials on a colour of their own, and a
+/// badge for their answer (none while it is awaited).
+fn avatar(name: Option<&str>, email: &str, response: &str) -> Div {
+    use chronos::view::panel::{avatar_hue, initials};
+    let badge = match response {
+        "accepted" => Some(("check", hsla(0.38, 0.6, 0.42, 1.0))),
+        "declined" => Some(("x", hsla(0.0, 0.65, 0.5, 1.0))),
+        "tentative" => Some(("", hsla(0.11, 0.8, 0.5, 1.0))),
+        _ => None,
+    };
+    div()
+        .relative()
+        .flex_none()
+        .size(px(22.0))
         .child(
             div()
+                .size_full()
+                .rounded_full()
                 .flex()
-                .gap_1()
-                .child(chip(
-                    &p,
-                    if d.busy {
-                        "Busy · E B".into()
-                    } else {
-                        "Free · E B".into()
-                    },
-                    cx,
-                    |v, w, cx| v.panel_action(PanelAction::Busy, w, cx),
-                ))
-                .child(chip(
-                    &p,
-                    format!(
-                        "Visibility: {} · E V",
-                        match d.visibility {
-                            Visibility::Default => "default",
-                            Visibility::Public => "public",
-                            Visibility::Private => "private",
-                        }
-                    ),
-                    cx,
-                    |v, w, cx| v.panel_action(PanelAction::Visibility, w, cx),
-                ))
-                .when(d.web.is_some(), |e| {
-                    e.child(chip(&p, "Google Calendar · E O".into(), cx, |v, w, cx| {
-                        v.panel_action(PanelAction::OpenWeb, w, cx)
-                    }))
+                .items_center()
+                .justify_center()
+                .bg(hsla(avatar_hue(email), 0.45, 0.42, 1.0))
+                .text_color(hsla(0.0, 0.0, 1.0, 1.0))
+                .text_size(px(9.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(initials(name, email)),
+        )
+        .when_some(badge, |e, (name, color)| {
+            e.child(
+                div()
+                    .absolute()
+                    .right(px(-3.0))
+                    .bottom(px(-3.0))
+                    .size(px(12.0))
+                    .rounded_full()
+                    .bg(color)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    // Maybe has no icon of its own: a question mark.
+                    .when(name.is_empty(), |e| {
+                        e.text_size(px(8.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(hsla(0.0, 0.0, 1.0, 1.0))
+                            .child("?")
+                    })
+                    .when(!name.is_empty(), |e| {
+                        e.child(
+                            svg()
+                                .path(SharedString::from(format!("icons/{name}.svg")))
+                                .size(px(8.0))
+                                .text_color(hsla(0.0, 0.0, 1.0, 1.0)),
+                        )
+                    }),
+            )
+        })
+}
+
+/// Yes | No | Maybe, the account's answer marked.
+fn answers(p: &Palette, current: &str, cx: &mut Context<CalendarView>) -> Div {
+    let choice = |label: &'static str, response: &'static str, cx: &mut Context<CalendarView>| {
+        div()
+            .flex_1()
+            .flex()
+            .justify_center()
+            .py(px(4.0))
+            .cursor_pointer()
+            .when(current == response, |e| {
+                e.bg(p.selection).font_weight(FontWeight::SEMIBOLD)
+            })
+            .hover(|e| e.bg(p.hover))
+            .child(label)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |v, _, w, cx| {
+                    cx.stop_propagation();
+                    v.panel_action(PanelAction::Answer(response), w, cx);
                 }),
-        );
-    Some(col.into_any_element())
+            )
+    };
+    div()
+        .flex_1()
+        .flex()
+        .rounded(px(5.0))
+        .border_1()
+        .border_color(p.border)
+        .overflow_hidden()
+        .child(choice("Yes", "accepted", cx))
+        .child(div().w(px(1.0)).bg(p.border))
+        .child(choice("No", "declined", cx))
+        .child(div().w(px(1.0)).bg(p.border))
+        .child(choice("Maybe", "tentative", cx))
 }
 
 /// A small clickable label.
