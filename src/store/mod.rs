@@ -828,9 +828,16 @@ impl Store {
         cal: CalendarKey,
         master_id: &str,
     ) -> Result<SeriesExceptions, Error> {
+        // Through `events_series`, named: without statistics SQLite takes
+        // the primary key's `cal` instead and reads the calendar's whole
+        // table for every series (most of a second for a few hundred
+        // series, on every view). The partial index needs the `IS NOT
+        // NULL` spelled out.
         let sql = format!(
-            "SELECT {EVENT_COLUMNS} FROM events e JOIN calendars c ON c.cal = e.cal
+            "SELECT {EVENT_COLUMNS} FROM events e INDEXED BY events_series
+             JOIN calendars c ON c.cal = e.cal
              WHERE e.cal = ?1 AND e.recurring_event_id = ?2
+               AND e.recurring_event_id IS NOT NULL
                AND e.status IN ('confirmed', 'tentative')
              ORDER BY e.original_start_date, e.original_start_utc, e.id"
         );
@@ -840,8 +847,10 @@ impl Store {
             .collect::<Result<_, _>>()?;
 
         let mut stmt = self.conn.prepare_cached(
-            "SELECT status, id, original_start_utc, original_start_date FROM events
-             WHERE cal = ?1 AND recurring_event_id = ?2 AND status IN ('cancelled', 'invalid')
+            "SELECT status, id, original_start_utc, original_start_date
+             FROM events INDEXED BY events_series
+             WHERE cal = ?1 AND recurring_event_id = ?2 AND recurring_event_id IS NOT NULL
+               AND status IN ('cancelled', 'invalid')
              ORDER BY original_start_date, original_start_utc, id",
         )?;
         let mut rows = stmt.query(params![cal.0, master_id])?;
