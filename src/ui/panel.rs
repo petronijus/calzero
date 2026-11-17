@@ -1335,6 +1335,14 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
         "Guests",
         "E P · ↑↓ Alt+O Alt+X · E Y/N/M · E ⇧Y · E F · E E",
     ));
+    if let Some(summary) = d.answers_summary() {
+        guests = guests.child(
+            div()
+                .debug_selector(|| "guest-answers".to_owned())
+                .text_color(p.muted)
+                .child(summary),
+        );
+    }
     let editable = panel.target.is_ok();
     for (i, g) in d.guests.iter().enumerate() {
         let who = match &g.name {

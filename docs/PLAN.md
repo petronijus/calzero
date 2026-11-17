@@ -528,6 +528,20 @@ The two things that can sink the project are checked before anything else.
     the answers already checked live do) and the optional/required
     toggle (mouse only so far).
 
+- [x] Parity with the old app's meeting flow (asked for 2026-11-17).
+  - People picked with `F` (Meet with) or `P` (teammates) become the
+    guests of an event made on the grid by click, drag or `C`, with a
+    Google Meet call where the calendar allows one; creating it asks
+    whether to e-mail them, as Meet with's suggested times do.
+  - Meetings can start late and end early: `Ctrl+,` "Meetings start" /
+    "Meetings end", on time, 5 or 10 minutes (off by default). It trims a
+    new event with guests as its draft opens (so it shows and can still
+    be moved); a meeting left under 10 minutes, an all-day one and a time
+    typed in quick add stay as they are.
+  - The event panel heads the guests with how they answered: "4 guests ·
+    2 yes · 1 no · 1 awaiting" (rooms not counted); each guest's answer
+    and note were already there.
+
 ## Phase 4 — command menu, search and the rest of the GUI
 
 - [x] Command menu (`Mod+K`) with every action; searchable shortcut panel

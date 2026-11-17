@@ -3463,3 +3463,80 @@ fn the_bar_answers_an_event_of_a_week_not_shown(cx: &mut TestAppContext) {
     h.cx.run_until_parked();
     assert_eq!(rx.try_recv().as_deref(), Ok("error: no such event ahead"));
 }
+
+#[gpui::test]
+fn an_event_made_on_the_grid_beside_a_teammate_invites_them(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let _asks = lookups(&mut h);
+    h.keys("p");
+    h.cx.simulate_input("pat@example.com");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    assert_eq!(
+        h.read(|v| v.people.side.as_ref().map(|s| s.people.len())),
+        Some(1)
+    );
+    // `C` (or a click or drag on the grid) while Pat's calendar is beside
+    // the user's: a meeting with Pat.
+    h.cx.update(|window, cx| h.view.update(cx, |v, cx| v.create_by_key(window, cx)));
+    let guests: Vec<String> = h.read(|v| {
+        v.draft
+            .as_ref()
+            .map(|d| d.guests.iter().map(|g| g.email.clone()).collect())
+            .unwrap_or_default()
+    });
+    assert_eq!(guests, ["pat@example.com"]);
+    assert!(h.read(|v| v.people.side.is_none()), "the panel closes");
+    h.cx.simulate_input("Catch-up");
+    h.keys("enter");
+    assert!(h.read(|v| v.ask.is_some()), "asked about the invitation");
+    h.keys("enter");
+    let insert = next_insert(&mut h);
+    assert_eq!(insert.send, chronos::google::write::SendUpdates::None);
+    let event = body(&insert);
+    assert_eq!(event["attendees"][1]["email"], "pat@example.com");
+    assert_eq!(
+        event["conferenceData"]["createRequest"]["conferenceSolutionKey"]["type"],
+        "hangoutsMeet"
+    );
+}
+
+#[gpui::test]
+fn an_event_made_on_the_grid_with_nobody_picked_has_no_guests(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("c");
+    assert!(h.read(|v| v.draft.as_ref().is_some_and(|d| d.guests.is_empty())));
+}
+
+#[gpui::test]
+fn a_new_meeting_starts_late_and_ends_early_as_set(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let _asks = lookups(&mut h);
+    // Ctrl+, : rows 3 and 4 are the meeting trims.
+    h.keys("ctrl-, down down down right down right escape");
+    assert_eq!(h.read(|v| (v.prefs.start_late, v.prefs.end_early)), (5, 5));
+    let span = |h: &mut Harness| {
+        h.read(|v| {
+            v.draft.as_ref().and_then(|d| match &d.time {
+                chronos::view::create::DraftTime::Timed { start, end } => Some((
+                    start.minute(),
+                    (end.timestamp().as_second() - start.timestamp().as_second()) / 60,
+                )),
+                chronos::view::create::DraftTime::AllDay { .. } => None,
+            })
+        })
+    };
+    // Alone: an event, not a meeting, keeps its slot.
+    h.cx.update(|window, cx| h.view.update(cx, |v, cx| v.create_by_key(window, cx)));
+    let (minute, length) = span(&mut h).unwrap();
+    assert_eq!((minute % 15, length), (0, 30));
+    h.keys("escape");
+    // With someone picked: five minutes late, five early.
+    h.keys("p");
+    h.cx.simulate_input("pat@example.com");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    h.cx.update(|window, cx| h.view.update(cx, |v, cx| v.create_by_key(window, cx)));
+    let (minute, length) = span(&mut h).unwrap();
+    assert_eq!((minute % 15, length), (5, 20));
+}

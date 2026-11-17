@@ -1034,6 +1034,36 @@ impl CalendarView {
         self.close_side(window, cx);
     }
 
+    /// The people picked in the side panel, for a new event made on the
+    /// grid: the panel closes as it does for a suggested time, and their
+    /// time stays on the grid while the draft is open. None picked: the
+    /// panel stays as it is.
+    pub(super) fn side_people_to_draft(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Found> {
+        let picked = self
+            .people
+            .side
+            .as_ref()
+            .map(|s| s.people.clone())
+            .unwrap_or_default();
+        if picked.is_empty() {
+            return picked;
+        }
+        if let Some(s) = self.people.side.take() {
+            window.focus(&s.back, cx);
+        }
+        self.people.search = None;
+        if let Some(o) = &mut self.people.overlay
+            && o.to == OverlayFor::Side
+        {
+            o.to = OverlayFor::Draft;
+        }
+        picked
+    }
+
     fn close_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(s) = self.people.side.take() {
             window.focus(&s.back, cx);

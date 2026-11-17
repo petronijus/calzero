@@ -266,6 +266,34 @@ impl Details {
             .map(|g| g.response.as_str())
     }
 
+    /// How the people invited have answered, as the panel heads its guest
+    /// list: "4 guests · 2 yes · 1 no · 1 awaiting" (rooms not counted;
+    /// an answer nobody gave is left out). `None` without guests.
+    pub fn answers_summary(&self) -> Option<String> {
+        let people: Vec<&Guest> = self.guests.iter().filter(|g| !g.resource).collect();
+        if people.is_empty() {
+            return None;
+        }
+        let count = |r: &str| people.iter().filter(|g| g.response == r).count();
+        let awaiting = people.len() - count("accepted") - count("declined") - count("tentative");
+        let mut parts = vec![format!(
+            "{} {}",
+            people.len(),
+            if people.len() == 1 { "guest" } else { "guests" }
+        )];
+        for (n, word) in [
+            (count("accepted"), "yes"),
+            (count("declined"), "no"),
+            (count("tentative"), "maybe"),
+            (awaiting, "awaiting"),
+        ] {
+            if n > 0 {
+                parts.push(format!("{n} {word}"));
+            }
+        }
+        Some(parts.join(" · "))
+    }
+
     /// Everyone to e-mail: the guests but the account and rooms.
     pub fn mail_to(&self) -> Vec<&str> {
         self.guests
@@ -743,6 +771,24 @@ mod tests {
     use super::*;
     use crate::view::clock::Clock;
     use jiff::civil::date;
+
+    #[test]
+    fn the_answers_are_counted_rooms_left_out() {
+        assert_eq!(
+            Details::of(&meeting()).answers_summary().as_deref(),
+            Some("2 guests · 1 yes · 1 maybe")
+        );
+        let mut more = meeting();
+        more["attendees"].as_array_mut().unwrap().extend([
+            json!({"email": "b@x", "responseStatus": "declined"}),
+            json!({"email": "c@x"}),
+        ]);
+        assert_eq!(
+            Details::of(&more).answers_summary().as_deref(),
+            Some("4 guests · 1 yes · 1 no · 1 maybe · 1 awaiting")
+        );
+        assert_eq!(Details::of(&json!({})).answers_summary(), None);
+    }
 
     fn meeting() -> Value {
         json!({

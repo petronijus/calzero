@@ -161,14 +161,17 @@ impl CalendarView {
         }
     }
 
-    /// Opens a draft for `time` on the default calendar.
+    /// Opens a draft for `time` on the default calendar. People picked in
+    /// the side panel (Meet with, teammates) come along as its guests, as
+    /// a click or drag beside their calendars means a meeting with them.
     pub(super) fn open_draft(
         &mut self,
         time: DraftTime,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_draft_with(time, Vec::new(), window, cx);
+        let guests = self.side_people_to_draft(window, cx);
+        self.open_draft_with(time, guests, window, cx);
     }
 
     /// Opens a draft for `time` with `guests` (Meet with).
@@ -196,6 +199,13 @@ impl CalendarView {
             );
             cx.notify();
             return;
+        };
+        // A meeting starts late and ends early as the settings say; the
+        // draft shows it so, and it can still be moved.
+        let time = if guests.is_empty() {
+            time
+        } else {
+            create::trimmed(time, self.prefs.start_late, self.prefs.end_early)
         };
         let back = self.current_focus(window);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));

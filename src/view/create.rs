@@ -133,6 +133,34 @@ pub fn lasting(time: DraftTime, minutes: i64) -> DraftTime {
     }
 }
 
+/// A meeting's time as the settings trim it: starting `late` minutes
+/// after its slot and ending `early` minutes before it (speedy meetings,
+/// room to get from one call to the next). A meeting that would be left
+/// shorter than [`SHORTEST_TRIMMED`] minutes, and an all-day one, stay as
+/// they are.
+pub fn trimmed(time: DraftTime, late: i64, early: i64) -> DraftTime {
+    match time {
+        DraftTime::Timed { start, end } => {
+            let (Ok(s), Ok(e)) = (
+                start.checked_add(late.minutes()),
+                end.checked_sub(early.minutes()),
+            ) else {
+                return DraftTime::Timed { start, end };
+            };
+            let left = (e.timestamp().as_second() - s.timestamp().as_second()) / 60;
+            if left < SHORTEST_TRIMMED {
+                DraftTime::Timed { start, end }
+            } else {
+                DraftTime::Timed { start: s, end: e }
+            }
+        }
+        all_day => all_day,
+    }
+}
+
+/// The shortest a trimmed meeting may get, in minutes.
+pub const SHORTEST_TRIMMED: i64 = 10;
+
 /// A drag from the exact point pressed to the exact point the mouse is
 /// at (either direction, across days). The pressed slot's edge stays put
 /// (its start dragging down, its end dragging up) and the other edge goes
@@ -385,6 +413,42 @@ mod tests {
 
     fn prague() -> TimeZone {
         TimeZone::get("Europe/Prague").unwrap()
+    }
+
+    #[test]
+    fn a_meeting_is_trimmed_unless_too_little_is_left() {
+        let at = |h: i8, m: i8| {
+            date(2026, 11, 18)
+                .at(h, m, 0, 0)
+                .to_zoned(prague())
+                .unwrap()
+        };
+        let half = DraftTime::Timed {
+            start: at(10, 0),
+            end: at(10, 30),
+        };
+        assert_eq!(
+            trimmed(half.clone(), 5, 5),
+            DraftTime::Timed {
+                start: at(10, 5),
+                end: at(10, 25)
+            }
+        );
+        assert_eq!(trimmed(half.clone(), 0, 0), half);
+        let quarter = DraftTime::Timed {
+            start: at(10, 0),
+            end: at(10, 15),
+        };
+        assert_eq!(
+            trimmed(quarter.clone(), 5, 5),
+            quarter,
+            "5 minutes would be left"
+        );
+        let day = DraftTime::AllDay {
+            start: date(2026, 11, 18),
+            end: date(2026, 11, 19),
+        };
+        assert_eq!(trimmed(day.clone(), 5, 5), day);
     }
 
     fn times(d: &DraftTime) -> (String, String) {

@@ -1,10 +1,11 @@
 //! Settings (`Ctrl+,`): the first day of the week, the clock, how long a
-//! new event is, the theme, declined events and weekends. `↑`/`↓`
+//! new event is, how much later a new meeting starts and how much earlier
+//! it ends, the theme, declined events and weekends. `↑`/`↓`
 //! choose a row, `←`/`→` (or `Enter`, `Space`) change it, `Esc` closes.
 //! A change applies at once and is stored with the other preferences.
 
 use chronos::view::clock::Clock;
-use chronos::view::prefs::{DEFAULT_LENGTHS, Theme};
+use chronos::view::prefs::{DEFAULT_LENGTHS, TRIMS, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::civil::Weekday;
@@ -17,7 +18,7 @@ use super::widgets;
 pub const SETTINGS_CONTEXT: &str = "Settings";
 
 /// The rows, in order.
-const ROWS: usize = 6;
+const ROWS: usize = 8;
 
 /// The open dialog: the chosen row.
 pub struct SettingsDialog {
@@ -88,14 +89,16 @@ impl CalendarView {
                 let next = (i + if forward { 1 } else { -1 }).rem_euclid(n);
                 self.prefs.default_minutes = DEFAULT_LENGTHS[next as usize];
             }
-            3 => {
+            3 => self.prefs.start_late = step_trim(self.prefs.start_late, forward),
+            4 => self.prefs.end_early = step_trim(self.prefs.end_early, forward),
+            5 => {
                 self.prefs.theme = match self.prefs.theme {
                     Theme::Dark => Theme::Light,
                     Theme::Light => Theme::Dark,
                 };
                 self.apply_look(cx);
             }
-            4 => {
+            6 => {
                 self.prefs.show_declined = !self.prefs.show_declined;
                 self.reload(cx);
             }
@@ -139,6 +142,13 @@ impl CalendarView {
     }
 }
 
+/// The next of [`TRIMS`] after `now`, forward or back.
+fn step_trim(now: i64, forward: bool) -> i64 {
+    let i = TRIMS.iter().position(|m| *m == now).unwrap_or(0) as isize;
+    let n = TRIMS.len() as isize;
+    TRIMS[(i + if forward { 1 } else { -1 }).rem_euclid(n) as usize]
+}
+
 /// The dialog, over the views.
 pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<AnyElement> {
     let s = view.settings.as_ref()?;
@@ -165,6 +175,20 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
         (
             "New events last",
             format!("{} minutes", prefs.default_minutes),
+        ),
+        (
+            "Meetings start",
+            match prefs.start_late {
+                0 => "On time".into(),
+                m => format!("{m} minutes late"),
+            },
+        ),
+        (
+            "Meetings end",
+            match prefs.end_early {
+                0 => "On time".into(),
+                m => format!("{m} minutes early"),
+            },
         ),
         (
             "Theme",

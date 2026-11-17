@@ -14,6 +14,11 @@ pub const KEY_WEEK_START: &str = "view.week_start";
 pub const KEY_CLOCK: &str = "view.clock";
 pub const KEY_THEME: &str = "view.theme";
 pub const KEY_DEFAULT_MINUTES: &str = "event.default_minutes";
+pub const KEY_START_LATE: &str = "event.meeting_start_late";
+pub const KEY_END_EARLY: &str = "event.meeting_end_early";
+
+/// How many minutes a new meeting can start late or end early.
+pub const TRIMS: [i64; 3] = [0, 5, 10];
 
 /// The lengths a new event can have by default, in minutes.
 pub const DEFAULT_LENGTHS: [i64; 6] = [15, 30, 45, 60, 90, 120];
@@ -135,6 +140,11 @@ pub struct Prefs {
     /// How long a new event is when nothing says (one of
     /// [`DEFAULT_LENGTHS`]).
     pub default_minutes: i64,
+    /// A new meeting (an event with guests) starts this many minutes after
+    /// its slot (one of [`TRIMS`]).
+    pub start_late: i64,
+    /// ... and ends this many minutes before its slot's end.
+    pub end_early: i64,
 }
 
 impl Default for Prefs {
@@ -148,6 +158,8 @@ impl Default for Prefs {
             clock: Clock::H24,
             theme: Theme::Dark,
             default_minutes: 30,
+            start_late: 0,
+            end_early: 0,
         }
     }
 }
@@ -182,6 +194,8 @@ impl Prefs {
                 .and_then(|s| s.parse().ok())
                 .filter(|m| DEFAULT_LENGTHS.contains(m))
                 .unwrap_or(30),
+            start_late: trim(get(KEY_START_LATE)),
+            end_early: trim(get(KEY_END_EARLY)),
         }
     }
 
@@ -206,6 +220,8 @@ impl Prefs {
                 before.default_minutes,
                 stored.default_minutes,
             ),
+            start_late: pick(now.start_late, before.start_late, stored.start_late),
+            end_early: pick(now.end_early, before.end_early, stored.end_early),
         }
     }
 
@@ -240,8 +256,18 @@ impl Prefs {
                 .to_owned(),
             ),
             (KEY_DEFAULT_MINUTES, self.default_minutes.to_string()),
+            (KEY_START_LATE, self.start_late.to_string()),
+            (KEY_END_EARLY, self.end_early.to_string()),
         ]
     }
+}
+
+/// A stored trim, one of [`TRIMS`]; anything else is none.
+fn trim(stored: Option<String>) -> i64 {
+    stored
+        .and_then(|s| s.parse().ok())
+        .filter(|m| TRIMS.contains(m))
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -300,6 +326,8 @@ mod tests {
             clock: Clock::H12,
             theme: Theme::Light,
             default_minutes: 45,
+            start_late: 5,
+            end_early: 10,
             ..Prefs::default()
         };
         p.hidden_days.toggle_weekends();
