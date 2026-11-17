@@ -36,6 +36,7 @@ use crate::store::{self, CalendarKey, Store, SyncPass};
 
 pub mod poller;
 pub mod schedule;
+pub mod wake;
 
 #[derive(Debug)]
 pub enum Error {

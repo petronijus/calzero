@@ -453,6 +453,10 @@ impl CalendarView {
             let polling = cx
                 .background_executor()
                 .spawn(poller.run(command_rx, update_tx));
+            // The network back, or the machine awake: everything polled.
+            let waking = cx
+                .background_executor()
+                .spawn(chronos::sync::wake::watch(commands.clone()));
             let adding = cx.background_executor().spawn(data::add_accounts(
                 opened.accounts.clone(),
                 commands.clone(),
@@ -477,6 +481,7 @@ impl CalendarView {
                 }
                 v.status.account_order = accounts;
                 v._tasks.push(polling);
+                v._tasks.push(waking);
                 let store = std::mem::take(&mut v.zones_touched);
                 v.zones_changed(store, cx);
             });
