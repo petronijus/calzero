@@ -231,7 +231,7 @@ pub fn render(
                                 .id(("all-day-more", i))
                                 .debug_selector(move || format!("all-day-more-{i}"))
                                 // Its click shows more, never a new event.
-                                .occlude()
+                                .block_mouse_except_scroll()
                                 .absolute()
                                 .top(px(2.0 + shown_rows as f32 * style::ROW_PX))
                                 .left(px(i as f32 * col_w + 6.0))
@@ -492,7 +492,9 @@ fn selectable(e: Div, c: &Ctx, o: &Occurrence, cx: &mut Context<CalendarView>) -
     let key = EventKey::of(o);
     let selected = c.view.selection.contains(o);
     let (press, hover) = (key.clone(), key);
+    let selector = format!("event-{}", o.id);
     let e = e
+        .debug_selector(move || selector)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |v, ev: &MouseDownEvent, w, cx| {
@@ -556,8 +558,9 @@ fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence, cx: &mut Context<CalendarView>
     );
     outer
         .absolute()
-        // A click on an event is the event's, never a new one.
-        .occlude()
+        // A click on an event is the event's, never a new one; the wheel
+        // still scrolls the grid under it.
+        .block_mouse_except_scroll()
         .top(px(b.start as f32 * px_per_min + 1.0))
         .left(relative(b.placement.left))
         .w(relative(b.placement.width()))
@@ -575,6 +578,11 @@ fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence, cx: &mut Context<CalendarView>
                 .border_l_2()
                 .border_color(accent)
                 .bg(event_fill(accent, selected))
+                .when(style::awaiting(o, selected), |e| {
+                    e.bg(gpui_kit::transparent_black())
+                        .border_1()
+                        .border_dashed()
+                })
                 .text_color(text)
                 .line_height(px(style::LINE_PX))
                 .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
@@ -606,7 +614,7 @@ fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence, cx: &mut Context<CalendarView>) ->
     let (outer, selected) = selectable(div(), c, o, cx);
     outer
         .absolute()
-        .occlude()
+        .block_mouse_except_scroll()
         .top(px(2.0 + b.row as f32 * style::ROW_PX))
         .left(px(left))
         .w(px(width.max(4.0)))
@@ -618,6 +626,11 @@ fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence, cx: &mut Context<CalendarView>) ->
         .when(selected, |e| e.text_color(c.p.background))
         .border_l_2()
         .border_color(accent)
+        .when(style::awaiting(o, selected), |e| {
+            e.bg(gpui_kit::transparent_black())
+                .border_1()
+                .border_dashed()
+        })
         .line_height(px(style::ROW_PX - 2.0))
         .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
         .when(o.declined, |e| e.opacity(0.45).line_through())

@@ -519,6 +519,13 @@ impl CalendarView {
         let Some(at) = self.minute_under(day, e.position) else {
             return;
         };
+        // A click beside a floating event card closes it, as a click
+        // outside a popover does; the next one makes an event.
+        if self.panel.is_some() && !self.prefs.panel_docked && !e.modifiers.shift {
+            self.close_panel(window, cx);
+            window.focus(&self.grid_focus(), cx);
+            return;
+        }
         window.focus(&self.grid_focus(), cx);
         if e.modifiers.shift {
             // A box selecting events, not a new one.

@@ -17,6 +17,7 @@ pub const KEY_DEFAULT_MINUTES: &str = "event.default_minutes";
 pub const KEY_START_LATE: &str = "event.meeting_start_late";
 pub const KEY_END_EARLY: &str = "event.meeting_end_early";
 pub const KEY_AUTO_MEET: &str = "event.auto_meet";
+pub const KEY_PANEL_DOCKED: &str = "view.panel_docked";
 
 /// Which new meetings (events with guests) get a Google Meet call by
 /// themselves, where their calendar allows one.
@@ -190,6 +191,9 @@ pub struct Prefs {
     /// ... and ends this many minutes before its slot's end.
     pub end_early: i64,
     pub auto_meet: AutoMeet,
+    /// The event panel sits at the right of the window, the days beside
+    /// it; else it floats as a card next to the event, over the days.
+    pub panel_docked: bool,
 }
 
 impl Default for Prefs {
@@ -206,6 +210,7 @@ impl Default for Prefs {
             start_late: 0,
             end_early: 0,
             auto_meet: AutoMeet::Every,
+            panel_docked: false,
         }
     }
 }
@@ -245,6 +250,7 @@ impl Prefs {
             auto_meet: get(KEY_AUTO_MEET)
                 .map(|s| AutoMeet::from_setting(&s))
                 .unwrap_or_default(),
+            panel_docked: get(KEY_PANEL_DOCKED).as_deref() == Some("1"),
         }
     }
 
@@ -272,6 +278,7 @@ impl Prefs {
             start_late: pick(now.start_late, before.start_late, stored.start_late),
             end_early: pick(now.end_early, before.end_early, stored.end_early),
             auto_meet: pick(now.auto_meet, before.auto_meet, stored.auto_meet),
+            panel_docked: pick(now.panel_docked, before.panel_docked, stored.panel_docked),
         }
     }
 
@@ -309,6 +316,10 @@ impl Prefs {
             (KEY_START_LATE, self.start_late.to_string()),
             (KEY_END_EARLY, self.end_early.to_string()),
             (KEY_AUTO_MEET, self.auto_meet.as_setting().to_owned()),
+            (
+                KEY_PANEL_DOCKED,
+                if self.panel_docked { "1" } else { "0" }.to_owned(),
+            ),
         ]
     }
 }
@@ -387,6 +398,7 @@ mod tests {
             start_late: 5,
             end_early: 10,
             auto_meet: AutoMeet::WorkOnly,
+            panel_docked: true,
             ..Prefs::default()
         };
         p.hidden_days.toggle_weekends();

@@ -1208,7 +1208,11 @@ pub fn render_side(view: &CalendarView, cx: &mut Context<CalendarView>) -> Optio
         .top(px(super::style::TOOLBAR_PX))
         .bottom_0()
         // Left of the event panel when both are open.
-        .right(px(if view.panel.is_some() { PANEL_PX } else { 0.0 }))
+        .right(px(if view.panel.is_some() && view.prefs.panel_docked {
+            PANEL_PX
+        } else {
+            0.0
+        }))
         .w(px(PANEL_PX))
         .overflow_hidden()
         .occlude()

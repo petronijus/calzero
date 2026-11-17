@@ -118,6 +118,13 @@ pub fn block_fill(accent: Hsla) -> Hsla {
     Hsla { a: 0.28, ..accent }
 }
 
+/// An invitation the account has not answered (and not declined): drawn
+/// as the old app draws it, a dashed outline in the calendar's colour with
+/// no fill, unless it is selected.
+pub fn awaiting(o: &Occurrence, selected: bool) -> bool {
+    o.unanswered && !o.declined && !selected
+}
+
 /// The colour of an occurrence: its own (`colorId`), else its calendar's.
 pub fn accent(snapshot: &super::data::Snapshot, p: &Palette, o: &Occurrence) -> Hsla {
     if let Some(own) = o

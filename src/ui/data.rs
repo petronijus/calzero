@@ -461,6 +461,23 @@ impl Library {
     }
 }
 
+impl Library {
+    /// The invitations the inbox no longer lists; `None` when the inbox
+    /// has never stored any (its first reading). Blocking.
+    pub fn inbox_seen(&self) -> Result<Option<chronos::view::inbox::Seen>, LoadError> {
+        use chronos::view::inbox::Seen;
+        let store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
+        Ok(store.setting(Seen::KEY)?.map(|s| Seen::from_setting(&s)))
+    }
+
+    /// Stores them. Blocking.
+    pub fn save_inbox_seen(&self, seen: &chronos::view::inbox::Seen) -> Result<(), LoadError> {
+        let mut store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
+        store.set_setting(chronos::view::inbox::Seen::KEY, &seen.to_setting())?;
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub enum LoadError {
     Store(store::Error),

@@ -1211,6 +1211,9 @@ fn clicks_and_keys_select_events(cx: &mut TestAppContext) {
         h.read(|v| v.draft.is_none()),
         "a click on an event makes none"
     );
+    // ... and opens its card beside it, over the next days.
+    assert!(h.read(|v| v.panel.as_ref().is_some_and(|p| p.key.id == "mine")));
+    h.cx.update(|w, cx| h.view.update(cx, |v, cx| v.close_panel(w, cx)));
     h.cx.simulate_click(standup, gpui::Modifiers::shift());
     h.cx.run_until_parked();
     assert_eq!(selected(&mut h), ["mine", "team-standup"]);
@@ -3562,4 +3565,65 @@ fn a_meeting_on_a_personal_calendar_gets_no_call_when_set_to_work_only(cx: &mut 
     let event = body(&insert);
     assert_eq!(event["attendees"][1]["email"], "pat@example.com");
     assert!(event.get("conferenceData").is_none(), "{event}");
+}
+
+#[gpui::test]
+fn an_invitation_put_aside_leaves_the_inbox_and_stays_unanswered(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    h.store_put(
+        cal,
+        invitation(
+            "once",
+            "2026-11-20T15:00:00+01:00",
+            "2026-11-20T16:00:00+01:00",
+            "needsAction",
+        ),
+    );
+    h.reload();
+    h.keys("i");
+    h.cx.run_until_parked();
+    assert_eq!(h.read(|v| v.invites.list.len()), 1, "new: listed");
+    h.keys("delete");
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.invites.list.is_empty()));
+    assert!(h.commands.try_recv().is_err(), "nothing goes to Google");
+    assert!(
+        h.setting("inbox.seen").is_some_and(|s| s.contains("once")),
+        "remembered"
+    );
+    // Read again (as after a sync): still put aside.
+    h.keys("escape i");
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.invites.list.is_empty()));
+}
+
+#[gpui::test]
+fn a_click_opens_a_floating_card_and_a_click_beside_it_closes_it(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    let width_before = h.cx.debug_bounds("day-2026-11-16").unwrap().size.width;
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.panel.is_some()));
+    // Floating: the days keep their width.
+    let card = h.cx.debug_bounds("event-panel-card").expect("the card");
+    let column = h.cx.debug_bounds("day-2026-11-16").expect("Monday");
+    assert!(
+        card.origin.x >= column.origin.x + column.size.width,
+        "beside Monday's column: {card:?} {column:?}"
+    );
+    assert_eq!(column.size.width, width_before);
+    // A click on empty grid closes it and makes no event.
+    let empty = at_hour(&mut h, "2026-11-20", 20.0);
+    h.cx.simulate_click(empty, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.panel.is_none() && v.draft.is_none()));
+    // Docked: the panel takes the right and the days fit beside it.
+    h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.toggle_panel_dock(cx)));
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    let day = h.cx.debug_bounds("day-2026-11-22").expect("Sunday");
+    let card = h.cx.debug_bounds("event-panel-card").expect("the panel");
+    assert!(day.origin.x + day.size.width <= card.origin.x + gpui::px(1.0));
 }

@@ -541,6 +541,27 @@ The two things that can sink the project are checked before anything else.
   - Which new meetings get a Google Meet call by themselves: `Ctrl+,`
     "Google Meet", on every calendar (the default), on work (Workspace)
     accounts only, or by hand (`E J`).
+  - The toolbar has buttons for what the keys do, as the old app's
+    header: Today (`T`), the previous and next period (`K`/`J`), the views
+    (Day, 3 days, Week, Month, and the number of days shown when it is
+    another), Settings (`Ctrl+,`) and the command menu (`Ctrl+K`).
+  - The mouse wheel scrolls the grid over an event too (its block takes
+    clicks, not the wheel).
+  - An invitation not answered yet is drawn as the old app draws it: a
+    dashed outline in its calendar's colour, no fill (grid, all-day lane,
+    month).
+  - The inbox lists what is new, as the old app's notifications: what
+    already waited when it first read the invitations counts as seen, and
+    `Delete` puts one aside (nothing goes to Google; the grid still shows
+    it unanswered). Before, it listed every series never answered (16 on
+    the work calendar, some from 2025).
+  - The event panel is a card that floats beside the event, over the
+    days, as the old app's (they keep their width): a click on an event
+    opens it next to that day's column (right of it, else left), `Enter`
+    next to the selected event's day; a click on empty grid closes it (the
+    next one makes an event). "Dock" in its header puts it back at the
+    right with the days beside it, "Float" floats it again; the choice is
+    stored (`view.panel_docked`).
   - The event panel heads the guests with how they answered: "4 guests ·
     2 yes · 1 no · 1 awaiting" (rooms not counted); each guest's answer
     and note were already there.
@@ -649,8 +670,10 @@ The two things that can sink the project are checked before anything else.
     checkout with the OAuth clients (the package is never committed or
     published). Built 2026-11-17.
 - [x] Install on the desktop (2026-11-17, Petr's choice): the package
-  (`pacman -U`), autostart (`o.launch_on_start("chronos")` in
-  `~/.config/hypr/autostart.lua`), and the bar widget linked from the
+  (`pacman -U`), autostart as Notion Calendar's (an XDG entry,
+  `~/.config/autostart/chronos.desktop`) with its window in the same tile,
+  tabbed with it (`["chronos"] = "4"` in `hypr/zones_apps.lua`; both kept
+  in the `omarchy-setup` kit), and the bar widget linked from the
   package (`just install-bar-widget`) next to the clock. Its first
   version showed nothing: it passed the glyph and the meeting together as
   the icon of a fixed one-slot button; now the meeting is the button's

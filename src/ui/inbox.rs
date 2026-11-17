@@ -1,8 +1,11 @@
 //! The invite inbox (`I`): the invitations not answered yet, the next four
 //! months of the shown calendars (`chronos::view::inbox`). `↑`/`↓`
 //! choose, `Y`/`N`/`M` answer (for a series, after asking whether this
-//! event or all of them, as Google Calendar does), `Enter` shows
-//! the event, `Esc` closes. The toolbar counts them.
+//! event or all of them, as Google Calendar does), `Delete` puts one
+//! aside (nothing goes to Google), `Enter` shows the event, `Esc` closes.
+//! The toolbar counts them. Only what is new is listed
+//! (`chronos::view::inbox::Seen`): what already waited the first time,
+//! and what was put aside, is not.
 //!
 //! The events are read off the UI thread: when the inbox opens, and after
 //! the views reload, at most once a minute. An answer goes as the panel's
@@ -34,6 +37,8 @@ const REFRESH: Duration = Duration::from_secs(60);
 #[derive(Default)]
 pub struct Invites {
     pub list: Rc<Vec<Occurrence>>,
+    /// What is not listed (see the module notes); `None` until read.
+    seen: Option<chronos::view::inbox::Seen>,
     read_at: Option<Instant>,
     task: Option<Task<()>>,
 }
@@ -66,21 +71,30 @@ impl CalendarView {
             let list = cx
                 .background_executor()
                 .spawn(async move {
+                    use chronos::view::inbox;
                     let Ok(snapshot) = library.load(today, end, &zone, false) else {
                         return None;
                     };
                     let items = snapshot.occurrences.items;
-                    let keep = chronos::view::inbox::pending(&items, now, &zone);
-                    Some(
-                        keep.into_iter()
-                            .map(|i| items[i].clone())
-                            .collect::<Vec<_>>(),
-                    )
+                    let waiting: Vec<Occurrence> = inbox::pending(&items, now, &zone)
+                        .into_iter()
+                        .map(|i| items[i].clone())
+                        .collect();
+                    let keys: Vec<String> = waiting.iter().map(inbox::invite_key).collect();
+                    let stored = library.inbox_seen().ok()?;
+                    let (listed, seen) = inbox::sort_out(&keys, stored.as_ref());
+                    if stored.as_ref() != Some(&seen) {
+                        // Not stored: the same is worked out next time.
+                        let _ = library.save_inbox_seen(&seen);
+                    }
+                    let list = listed.into_iter().map(|i| waiting[i].clone()).collect();
+                    Some((list, seen))
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
                 v.invites.task = None;
-                if let Some(list) = list {
+                if let Some((list, seen)) = list {
+                    v.invites.seen = Some(seen);
                     v.invites.list = Rc::new(list);
                     v.invites.read_at = Some(Instant::now());
                     if let Some(d) = &mut v.inbox {
@@ -159,6 +173,27 @@ impl CalendarView {
             return;
         };
         self.respond(o, response, None, window, cx);
+    }
+
+    /// `Delete`: the chosen invitation is put aside; it is still
+    /// unanswered (the grid shows it so) and nothing goes to Google.
+    pub(super) fn inbox_dismiss(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = self.inbox_chosen() else {
+            return;
+        };
+        let Some(seen) = &mut self.invites.seen else {
+            return;
+        };
+        seen.0.insert(chronos::view::inbox::invite_key(&o));
+        let seen = seen.clone();
+        self.drop_invite(&o, true, cx);
+        if let Some(library) = self.library.clone() {
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = library.save_inbox_seen(&seen);
+                })
+                .detach();
+        }
     }
 
     /// An answer sent: its row leaves the inbox (all of the series' rows
@@ -253,14 +288,14 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                             if view.invites.task.is_some() {
                                 "Reading…"
                             } else {
-                                "Nothing waits for an answer"
+                                "No new invitations"
                             },
                         ))
                     })
                     .children(rows)
                     .child(
                         div().pt_2().text_color(p.muted).text_size(px(11.0)).child(
-                            "↑↓ choose · Y yes · N no · M maybe · Enter shows it · Esc closes",
+                            "↑↓ choose · Y yes · N no · M maybe · Delete puts it aside · Enter shows it · Esc closes",
                         ),
                     ),
             )

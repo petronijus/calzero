@@ -185,6 +185,11 @@ fn week_row(
                 .when(selected, |e| e.text_color(p.background))
                 .border_l_2()
                 .border_color(accent)
+                .when(style::awaiting(o, selected), |e| {
+                    e.bg(gpui_kit::transparent_black())
+                        .border_1()
+                        .border_dashed()
+                })
                 .line_height(px(style::ROW_PX - 2.0))
                 .text_size(px(11.0))
                 .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
@@ -235,6 +240,9 @@ fn timed_line(
         .overflow_hidden()
         .rounded(px(3.0))
         .when(selected, |e| e.bg(p.selection))
+        .when(style::awaiting(o, selected), |e| {
+            e.border_1().border_dashed().border_color(accent)
+        })
         .text_size(px(11.0))
         .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
         .when(o.declined, |e| e.opacity(0.45).line_through())

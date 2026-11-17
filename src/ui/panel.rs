@@ -93,6 +93,8 @@ pub struct EventPanel {
     pub picker: Option<PanelList>,
     /// A chord's action waiting for the JSON.
     pub waiting: Option<PanelAction>,
+    /// Where the event was clicked: a floating panel sits beside it.
+    pub anchor: Option<Point<Pixels>>,
     _subscriptions: Vec<Subscription>,
     _load: Option<Task<()>>,
 }
@@ -120,6 +122,95 @@ impl CalendarView {
             }
         }
         cx.notify();
+    }
+
+    /// A click on an event: its panel, beside the point clicked when it
+    /// floats. The keyboard stays on the grid, as after any click there.
+    pub(super) fn open_panel_at(
+        &mut self,
+        key: EventKey,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel.as_ref().is_none_or(|p| p.key != key) {
+            self.open_panel(key, window, cx);
+            window.focus(&self.grid_focus(), cx);
+        }
+        if let Some(p) = &mut self.panel {
+            p.anchor = Some(at);
+        }
+        cx.notify();
+    }
+
+    /// The panel's header button: docked at the right, or floating.
+    pub(super) fn toggle_panel_dock(&mut self, cx: &mut Context<Self>) {
+        self.prefs.panel_docked = !self.prefs.panel_docked;
+        self.prefs_changed(cx);
+    }
+
+    /// Where a floating panel goes: beside the day column of the point
+    /// clicked (right of it, else left), its top near the point, as tall
+    /// as the window lets it be. Left, top and the most height, in
+    /// window pixels.
+    fn card_box(&self, window: &Window) -> (f32, f32, f32) {
+        let (vw, vh) = (
+            f32::from(window.viewport_size().width),
+            f32::from(window.viewport_size().height),
+        );
+        let gap = 8.0;
+        let w = PANEL_PX;
+        let top_min = style::TOOLBAR_PX + gap;
+        // Clicked: beside that point. Opened from the keyboard: beside the
+        // event's day, near the top.
+        let (x, y) = match self.panel.as_ref().and_then(|p| p.anchor) {
+            Some(at) => (f32::from(at.x), f32::from(at.y)),
+            None => {
+                let day = self
+                    .panel
+                    .as_ref()
+                    .and_then(|p| self.shown(&p.key))
+                    .map(|o| o.start(&self.zone).to_zoned(self.zone.clone()).date());
+                let column = day.and_then(|d| self.column_bounds.borrow().get(&d).copied());
+                match column {
+                    Some(b) => (f32::from(b.origin.x + b.size.width / 2.0), top_min + 60.0),
+                    None => return (vw - w - 2.0 * gap, top_min, vh - top_min - gap),
+                }
+            }
+        };
+        let sidebar = if self.prefs.sidebar {
+            style::SIDEBAR_PX
+        } else {
+            0.0
+        };
+        let time_grid = self.period.kind().is_time_grid();
+        let grid_left = sidebar + if time_grid { self.gutter_px() } else { 0.0 };
+        let columns = if time_grid {
+            self.period.days().len().max(1) as f32
+        } else {
+            7.0
+        };
+        let grid_w = self.content_width(window) - if time_grid { self.gutter_px() } else { 0.0 };
+        let col_w = (grid_w / columns).max(1.0);
+        let i = ((x - grid_left) / col_w).floor().clamp(0.0, columns - 1.0);
+        // The day columns as last drawn, where there are; else worked out.
+        let (col_l, col_r) = self
+            .column_bounds
+            .borrow()
+            .values()
+            .map(|b| (f32::from(b.origin.x), f32::from(b.origin.x + b.size.width)))
+            .find(|(l, r)| *l <= x && x < *r)
+            .unwrap_or((grid_left + i * col_w, grid_left + (i + 1.0) * col_w));
+        let left = if col_r + gap + w <= vw - gap {
+            col_r + gap
+        } else if col_l - gap - w >= gap {
+            col_l - gap - w
+        } else {
+            vw - w - gap
+        };
+        // Its top a little above the click, but room below for most of it.
+        let top = (y - 60.0).clamp(top_min, (vh - 480.0).max(top_min));
+        (left, top, vh - top - gap)
     }
 
     /// Opens the panel for `key`, reading its JSON off the UI thread.
@@ -293,6 +384,7 @@ impl CalendarView {
             description,
             picker: None,
             waiting: None,
+            anchor: None,
             _subscriptions: subs,
             _load: load,
         });
@@ -370,6 +462,14 @@ impl CalendarView {
                 let d = p.description.clone();
                 d.update(cx, |s, cx| s.focus(window, cx));
             }
+        }
+    }
+
+    /// The panel's ×: closed, the keyboard back where it was.
+    pub(super) fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.panel.take() {
+            window.focus(&p.back, cx);
+            cx.notify();
         }
     }
 
@@ -1128,7 +1228,11 @@ pub enum PanelAction {
 }
 
 /// The panel, on the right of the grid.
-pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<AnyElement> {
+pub fn render(
+    view: &CalendarView,
+    window: &Window,
+    cx: &mut Context<CalendarView>,
+) -> Option<AnyElement> {
     let panel = view.panel.as_ref()?;
     let p = palette();
     let d = &panel.details;
@@ -1172,14 +1276,30 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
     let all_day = o
         .as_ref()
         .is_some_and(|o| matches!(o.time, EventTime::AllDay { .. }));
+    let docked = view.prefs.panel_docked;
+    let card = view.card_box(window);
     let mut col = div()
         .id("event-panel")
+        .debug_selector(|| "event-panel-card".to_owned())
         .key_context(PANEL_CONTEXT)
         .track_focus(&panel.focus)
         .absolute()
-        .top(px(style::TOOLBAR_PX))
-        .right_0()
-        .bottom_0()
+        .when(docked, |e| {
+            e.top(px(style::TOOLBAR_PX))
+                .right_0()
+                .bottom_0()
+                .border_l_1()
+        })
+        // Floating: a card beside the event, over the days.
+        .when(!docked, |e| {
+            let (left, top, max_h) = card;
+            e.left(px(left))
+                .top(px(top))
+                .max_h(px(max_h))
+                .rounded(px(10.0))
+                .border_1()
+                .shadow_lg()
+        })
         .w(px(PANEL_PX))
         .p_3()
         .flex()
@@ -1187,7 +1307,6 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
         .gap_3()
         .overflow_y_scroll()
         .bg(p.background)
-        .border_l_1()
         .border_color(p.border)
         .occlude()
         .text_size(px(12.0))
@@ -1211,7 +1330,14 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                         .text_color(p.muted)
                         .text_size(px(10.0))
                         .child("Esc closes"),
-                ),
+                )
+                .child(chip(
+                    &p,
+                    if docked { "Float" } else { "Dock" }.into(),
+                    cx,
+                    |v, _, cx| v.toggle_panel_dock(cx),
+                ))
+                .child(chip(&p, "×".into(), cx, |v, w, cx| v.close_panel(w, cx))),
         )
         .when_some(read_only, |e, why| {
             e.child(

@@ -950,9 +950,10 @@ impl CalendarView {
         } else {
             0.0
         };
-        // The event panel takes the right of the window: the days fit
-        // beside it.
-        let panel = (u8::from(self.panel.is_some()) + u8::from(self.people.side.is_some())) as f32
+        // A docked event panel and the people panel take the right of the
+        // window: the days fit beside them. A floating panel is over them.
+        let docked = self.panel.is_some() && self.prefs.panel_docked;
+        let panel = (u8::from(docked) + u8::from(self.people.side.is_some())) as f32
             * super::panel::PANEL_PX;
         (f32::from(window.viewport_size().width) - sidebar - panel).max(1.0)
     }
@@ -1006,14 +1007,91 @@ impl CalendarView {
         cx.notify();
     }
 
-    fn toolbar(&self) -> impl IntoElement {
+    /// The toolbar: Today and the period's steps, its title, the views
+    /// (each with its key), what is waiting, settings and the command
+    /// menu. Every button does what its key does.
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette();
-        let kind = match self.period.kind() {
-            ViewKind::Days(1) => "Day".to_owned(),
-            ViewKind::Days(n) => format!("{n} days"),
-            ViewKind::Week => "Week".to_owned(),
-            ViewKind::Month => "Month".to_owned(),
+        let current = self.period.kind();
+        // Days other than one, three or seven show as a fourth choice.
+        let other_days = match current {
+            ViewKind::Days(n) if n != 1 && n != 3 => Some(n),
+            _ => None,
         };
+        let view = |id: &'static str,
+                    label: String,
+                    key: &'static str,
+                    on: bool,
+                    kind: ViewKind,
+                    cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .h(px(22.0))
+                .text_size(px(11.0))
+                .cursor_pointer()
+                .when(on, |e| e.bg(p.selection))
+                .hover(|e| e.bg(p.hover))
+                .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    v.show(kind, cx);
+                }))
+                .child(label)
+                .child(div().text_color(p.muted).child(key))
+        };
+        let views = div()
+            .flex()
+            .flex_none()
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(p.border)
+            .overflow_hidden()
+            .child(view(
+                "view-day",
+                "Day".into(),
+                "D",
+                current == ViewKind::Days(1),
+                ViewKind::Days(1),
+                cx,
+            ))
+            .child(view(
+                "view-3days",
+                "3 days".into(),
+                "3",
+                current == ViewKind::Days(3),
+                ViewKind::Days(3),
+                cx,
+            ))
+            .when_some(other_days, |e, n| {
+                e.child(view(
+                    "view-days",
+                    format!("{n} days"),
+                    "",
+                    true,
+                    ViewKind::Days(n),
+                    cx,
+                ))
+            })
+            .child(view(
+                "view-week",
+                "Week".into(),
+                "W",
+                current == ViewKind::Week,
+                ViewKind::Week,
+                cx,
+            ))
+            .child(view(
+                "view-month",
+                "Month".into(),
+                "M",
+                current == ViewKind::Month,
+                ViewKind::Month,
+                cx,
+            ));
         let mut flags: Vec<String> = Vec::new();
         if let Some(zone) = self.zones.travelling() {
             flags.push(format!("in {} (Esc: home)", zone.replace('_', " ")));
@@ -1033,13 +1111,31 @@ impl CalendarView {
             .items_center()
             .border_b_1()
             .border_color(p.border)
+            .child(widgets::button(
+                "today",
+                "Today",
+                "T",
+                &p,
+                cx,
+                |v, w, cx| v.go_to_today(&GoToToday, w, cx),
+            ))
+            .child(widgets::button(
+                "previous",
+                "‹",
+                "K",
+                &p,
+                cx,
+                |v, w, cx| v.previous_period(&PreviousPeriod, w, cx),
+            ))
+            .child(widgets::button("next", "›", "J", &p, cx, |v, w, cx| {
+                v.next_period(&NextPeriod, w, cx)
+            }))
             .child(
                 div()
                     .text_size(px(16.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.period.title()),
             )
-            .child(div().text_size(px(12.0)).text_color(p.muted).child(kind))
             .when(!flags.is_empty(), |e| {
                 e.child(
                     div()
@@ -1072,6 +1168,23 @@ impl CalendarView {
                     .text_color(p.warning)
                     .child(self.status_line()),
             )
+            .child(views)
+            .child(widgets::button(
+                "settings",
+                "Settings",
+                "Ctrl+,",
+                &p,
+                cx,
+                |v, w, cx| v.open_settings(w, cx),
+            ))
+            .child(widgets::button(
+                "commands",
+                "Commands",
+                "Ctrl+K",
+                &p,
+                cx,
+                |v, w, cx| v.open_commands(false, w, cx),
+            ))
     }
 
     /// One line about anything that keeps the view from being current.
@@ -1242,7 +1355,7 @@ impl Render for CalendarView {
         let picker = super::zones::picker(self, cx);
         let draft = super::create::panel(self, cx);
         let ask = self.ask_panel(cx);
-        let event_panel = super::panel::render(self, cx);
+        let event_panel = super::panel::render(self, window, cx);
         let side = super::people::render_side(self, cx);
         let menu = super::menu::render(self, cx);
         let commands_menu = super::commands::render(self, cx);
@@ -1432,6 +1545,7 @@ impl Render for CalendarView {
             .on_action(cx.listener(|v, _: &InboxYes, w, cx| v.inbox_answer("accepted", w, cx)))
             .on_action(cx.listener(|v, _: &InboxNo, w, cx| v.inbox_answer("declined", w, cx)))
             .on_action(cx.listener(|v, _: &InboxMaybe, w, cx| v.inbox_answer("tentative", w, cx)))
+            .on_action(cx.listener(|v, _: &InboxDismiss, _, cx| v.inbox_dismiss(cx)))
             .on_action(cx.listener(|v, _: &InboxShow, w, cx| v.inbox_show(w, cx)))
             .on_action(cx.listener(|v, _: &CloseInbox, w, cx| v.close_inbox(w, cx)))
             .on_action(cx.listener(|v, _: &OpenSettings, w, cx| v.open_settings(w, cx)))
@@ -1546,7 +1660,7 @@ impl Render for CalendarView {
             .bg(p.background)
             .text_color(p.foreground)
             .text_size(px(style::TEXT_PX))
-            .child(self.toolbar())
+            .child(self.toolbar(cx))
             .children(super::zones::zone_offer(self, cx))
             .child(
                 div().flex().flex_1().min_h_0().children(sidebar).child(

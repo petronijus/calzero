@@ -28,6 +28,8 @@ pub struct EventDrag {
     pub from: (Date, f64),
     pub to: (Date, f64),
     pressed_y: Pixels,
+    /// Where it was pressed: a click opens the event's panel there.
+    pressed_at: Point<Pixels>,
     /// Past [`DRAG_SLOP_PX`]: a drag, not a click.
     pub moved: bool,
     pub snap: Snap,
@@ -52,6 +54,7 @@ impl CalendarView {
             from: at,
             to: at,
             pressed_y: e.position.y,
+            pressed_at: e.position,
             moved: false,
             snap: Snap::from_modifiers(e.modifiers.alt && e.modifiers.control, false),
             copies: e.modifiers.alt && !e.modifiers.control,
@@ -93,7 +96,8 @@ impl CalendarView {
     }
 
     /// The button went up: a drag sends its change (or makes its copies);
-    /// a click was only the selection. `Ctrl` held: at once, nobody told.
+    /// a click on an event's body opens its panel beside it (as the old
+    /// app does). `Ctrl` held: at once, nobody told.
     pub(super) fn event_drag_release(
         &mut self,
         instant: bool,
@@ -104,6 +108,9 @@ impl CalendarView {
             return;
         };
         if !drag.moved {
+            if drag.grip == Grip::Move && !drag.copies {
+                self.open_panel_at(drag.key, drag.pressed_at, window, cx);
+            }
             return;
         }
         let moves = carried(
