@@ -522,13 +522,62 @@ The two things that can sink the project are checked before anything else.
 
 ## Phase 4 — command menu, search and the rest of the GUI
 
-- [ ] Command menu (`Mod+K`) with every action; searchable shortcut panel
+- [x] Command menu (`Mod+K`) with every action; searchable shortcut panel
   (`?`).
-- [ ] Event search (`/`, `Mod+F`) with select and go to.
-- [ ] Local natural-language quick add ("Lunch tomorrow 12", "1:1 w/ alice
+  - `Ctrl+K` works from anywhere, a text field included, and gives the
+    keyboard back to where it was. Every command is listed with the key
+    the keymap has for it (read from the keymap, so it never names a key
+    that does something else); words match as starts of words, initials
+    ("gtd" → Go to date) or inside a word. Calendars are shown and hidden
+    from it too. `?` opens the same list as the keyboard shortcuts.
+- [x] Event search (`/`, `Mod+F`) with select and go to.
+  - The shown calendars a year back and ahead, series occurrence by
+    occurrence, read off the UI thread when it opens; titles and calendar
+    names, accents and case ignored. Today first, then upcoming soonest
+    first, then past latest first. `Enter` selects the event and shows its
+    day, with the keyboard on the grid.
+- [x] Local natural-language quick add ("Lunch tomorrow 12", "1:1 w/ alice
   mon 10 weekly").
-- [ ] Agenda view; ICS export; open in Google Calendar.
-- [ ] Settings (week start, time format, default duration, theme).
+  - `Q`: days as go to date reads them, times (`12`, `9:30`, `3pm`,
+    `at 7`), ranges (`10-11:30`, `14 to 15`), lengths (`for 45 min`,
+    `1.5h`), `all day`, repeats (`weekly`, `every weekday`,
+    `every tue and thu`) and people (`w/ anna and bob`, from the guests
+    of the user's events or typed addresses). What it reads shows under
+    the field as it is typed. Without guests the event is created at
+    once; with them the question about e-mailing the invitations comes
+    first. A name nobody matches is said, not guessed.
+- [x] Agenda view; ICS export; open in Google Calendar.
+  - Agenda (`L`): the shown period as a list by day; events are selected,
+    opened and changed as on the grid; a view key goes back to the grid.
+  - Export (`E X`, the command menu, the context menu): the selected
+    events as an `.ics` file in the downloads folder, never over an
+    existing file. Open in Google Calendar is `E O` (phase 2).
+- [x] Settings (week start, time format, default duration, theme).
+  - `Ctrl+,`: the first day of the week (Monday or Sunday), the clock
+    (24 or 12 hours, typed times read on either), how long a new event is
+    (15 to 120 minutes, for `C`, a click and quick add), the theme (dark
+    or light), declined events and weekends. Each change applies at once
+    and is stored with the other preferences.
+- Also in this phase: the guests of an event are chosen with `↑`/`↓` in
+  the guest field and made optional (`Alt+O`) or removed (`Alt+X`) from
+  the keyboard.
+- Checked live 2026-11-17 on the real accounts (read only): the command
+  menu, search ("daily" found every occurrence of the work dailies, today
+  first), quick add's preview, the agenda and the light theme.
+- After the integrity review: ranges read as people mean them ("2-3pm",
+  "12-1", "9-5"; an end on the next day is shown with its date); a name
+  several people match is refused with the candidates, never guessed;
+  bare hours typed on the 12-hour clock take the half of the day of the
+  event; the command menu, search and settings wait while a question is
+  open; a changed occurrence exported to ICS carries its
+  `RECURRENCE-ID`; exports find the downloads folder in
+  `user-dirs.dirs` and never leave a half-written file.
+- Quick add live 2026-11-17 in "chronos test": "Standup every weekday
+  9:15" made a series on weekdays only; "Party sat 22-1" ended at 01:00
+  the next day; "Sync w/ chronos.guest@example.com fri 10 weekly" asked
+  first, then made a weekly series with the guest and a Meet call and no
+  e-mail. Cleaned up afterwards. Not run live: invitations sent by e-mail
+  (`S` in the question).
 
 ## Phase 5 — desktop integration
 

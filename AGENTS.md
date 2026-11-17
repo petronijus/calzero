@@ -76,6 +76,7 @@ src/google/    Calendar API: authorized reads with retries and backoff; writes
                people.rs: People API searches (contacts, other contacts,
                Workspace directory), freeBusy, another calendar's events
 src/http.rs    the shared HTTP client (ureq on the blocking pool, system CAs)
+src/ics.rs     events as an iCalendar file (RFC 5545), for export
 src/layout.rs  side-by-side layout of overlapping events in a day column
 src/lookup.rs  per-account lookup workers (one per People source, one for
                calendar reads), apart from the poller, newest question wins
@@ -94,7 +95,8 @@ src/view/      views' logic without a window: periods (hidden days), occurrences
                the accounts dialog, time zone columns and travel, new events
                (snapping, default calendar, the insert body), selection,
                edits (the copy a change goes to, times, series cuts) and the
-               event panel's fields
+               event panel's fields, the agenda list, 12/24-hour clock,
+               the command list, quick-add parsing and event search
 src/main.rs    entry point; starts the GPUI app in src/ui/
 src/ui/        the window: data loading off the UI thread, poller, keymap,
                time grid, month, sidebar, accounts and time zones dialogs,
@@ -102,7 +104,10 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                the question a change asks, the event panel (state to
                elements only), people.rs (guest suggestions, free/busy
                overlay, Meet with and teammates side panel), menu.rs (an
-               event's context menu);
+               event's context menu), agenda.rs (the agenda list),
+               commands.rs (command menu and shortcuts overlay),
+               quickadd.rs, search.rs, settings.rs (`Ctrl+,`), export.rs
+               (`E X`, iCalendar file);
                headless UI tests in src/ui/tests.rs
 examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, poll,
                writes)

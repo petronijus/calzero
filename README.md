@@ -6,17 +6,30 @@ as fits, events created and edited from the keyboard in seconds, guests and
 their availability, for several Google accounts at once — at a fraction of
 the memory an Electron calendar needs.
 
-**Status:** phase 3, people (2026-11-17): on top of the read-only views,
-events are created, edited, moved, copied and deleted from the keyboard,
-and guests are suggested as you type, with their answers, free/busy and
-suggested meeting times. Accounts are added, signed in again and signed out
-in the app's accounts dialog (`A`); see [`docs/PLAN.md`](docs/PLAN.md).
+**Status:** phase 4, power features (2026-11-17): on top of the read-only
+views, events are created, edited, moved, copied and deleted from the
+keyboard, guests are suggested as you type, and a command menu, search,
+quick add, an agenda list, export and settings are in. Accounts are added,
+signed in again and signed out in the app's accounts dialog (`A`); see
+[`docs/PLAN.md`](docs/PLAN.md).
+
+## Keys for power features
+
+| Key | Does |
+|---|---|
+| `Ctrl+K` | command menu: every action by name, with its key |
+| `?` | shortcuts overlay |
+| `/` or `Ctrl+F` | search events |
+| `Q` | quick add: type an event in one line |
+| `L` | toggle the agenda list |
+| `E X` | export the selected events as an iCalendar file |
+| `Ctrl+,` | settings |
 
 ## Keys for people
 
 | Key | Does |
 |---|---|
-| `E P` | edit guests; `↑`/`↓` choose a suggestion, `Enter` takes it, `Esc` closes |
+| `E P` | edit guests; `↑`/`↓` choose a guest or suggestion, `Enter` takes it, `Alt+O` optional/required, `Alt+X` remove, `Esc` closes |
 | `F` | Meet with: pick people, see their calendars and suggested times |
 | `P` | teammates' calendars (Workspace) |
 | `E F` | overlay the guests' free/busy on the grid (`Esc` hides it) |
