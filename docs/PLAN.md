@@ -581,16 +581,71 @@ The two things that can sink the project are checked before anything else.
 
 ## Phase 5 — desktop integration
 
-- [ ] Reminder notifications with snooze; upcoming-meeting notification
+- [x] Reminder notifications with snooze; upcoming-meeting notification
   with Join.
+  - Each popup reminder of the shown calendars' events (the event's own,
+    else its calendar's `defaultReminders`) is a desktop notification
+    when it comes due; a meeting with a call also gets one a minute before
+    it starts. Buttons: Join (when there is a call), Snooze 5 min, Open.
+    Worked out off the UI thread every half minute; a reminder that came
+    due while the machine slept is dropped after ten minutes. Shown with
+    `notify-send` (arguments, never a shell; markup escaped).
 - [ ] "Next meeting" in the Omarchy bar (widget) with join and RSVP; global
   shortcuts for show/hide and join.
-- [ ] Invite inbox (pending invites).
+  - Built: `chronos --next` (the meetings ahead as JSON, read from the
+    store, no running chronos needed), `chronos --join` (opens the call of
+    the meeting on now or within 15 minutes), `chronos --answer <calendar>
+    <event id> yes|no|maybe [--all]` (through the running chronos; this
+    event, or every event of its series). In the bar's panel `y/n/m`
+    answer the row's event, `Shift+Y/N/M` every event of its series. The bar widget `petronijus.chronos` is in
+    `integrations/omarchy/` (`just install-bar-widget` links it into the
+    shell's user plugins). Not yet installed on the desktop, and the
+    Hyprland shortcuts are not set: both change the desktop's own config.
+- [x] Invite inbox (pending invites).
+  - `I`: the invitations not answered yet, the next four months; a series
+    once, by its next event. `Y`/`N`/`M` answer (nobody e-mailed,
+    `Ctrl+Z` takes it back), `Enter` shows the event. The toolbar counts
+    them.
+  - An answer to an event of a series, from the inbox or the event panel,
+    asks first as Google Calendar does: "This event" (`T`, the default)
+    or "All events" (`A`). All events patches the master, which also
+    replaces answers given to single events of the series (checked live
+    2026-11-17: a "yes" to all turned an occurrence declined on its own
+    into "yes", as Google Calendar's own "All events" does; after the
+    change, live: `--answer … yes` answered that event alone and left an
+    occurrence declined on its own as it was, `--answer … maybe --all`
+    made all three "maybe").
+  - The bar and `--answer` reach events outside the week on screen: one
+    not shown is read from the store (from yesterday, four months ahead).
 - [ ] Single instance, autostart, an Arch package built from this repo.
-- [ ] Ask to change the primary time zone when the system's zone changes
+  - Single instance: a second `chronos` brings the running window forward
+    through the control socket (`$XDG_RUNTIME_DIR/chronos.sock`,
+    owner-only) and ends at once (checked live: 14 ms).
+  - Arch package: `just package` builds `packaging/arch` from the
+    checkout with the OAuth clients (the package is never committed or
+    published). Built 2026-11-17.
+  - Autostart: not set yet (the desktop's config).
+- After the integrity review (2026-11-17): `--next`/`--join` read the store read-only, without
+  migrating it (a store of another version is an error). One chronos is
+  held by a lock in the runtime directory, which must be the user's own
+  and closed to others; the socket reads one short line. Call links are
+  web links only, everywhere. A meeting with a call is announced a minute
+  before even without a reminder of its own; all-day events' reminders
+  count from the start of their day; reminders due up to ten minutes
+  before chronos started still come. The bar's answers wait their turn,
+  and a failed one is said on the desktop.
+- [x] Ask to change the primary time zone when the system's zone changes
   while chronos runs (a `local` primary follows it only at start).
+  - The system's zone is read once a minute; a new one is offered under
+    the toolbar, `Alt+Y` takes it (a `local` primary follows, a named one
+    gives way and stays as a secondary zone), `Alt+N` keeps the zone and
+    does not ask about that one again.
 
 ## Later / maybe
+
+- [ ] `chronos --next` reads the store and expands every series each
+  time (about a second): let the running chronos keep the bar's JSON
+  fresh in the runtime directory for it to read.
 
 - [ ] Pin a teammate's calendar to the calendar list (`calendarList.insert`)
   and remove it again.
