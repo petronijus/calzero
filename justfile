@@ -75,3 +75,16 @@ poll-spike seconds="120":
 # Write to two test calendars end to end: insert, patch, move, etag conflicts, delete (phase 2 spike)
 write-spike email calendar second:
     tools/dev/with-oauth.sh cargo run --locked --example write_spike -- {{email}} {{calendar}} {{second}}
+
+# ── desktop ──────────────────────────────────────────────────────────────
+
+# Build the Arch package from this checkout, OAuth clients from 1Password (packaging/arch)
+package:
+    cd packaging/arch && ../../tools/dev/with-oauth.sh makepkg --force --cleanbuild --nodeps
+
+# Link the Omarchy bar widget into the shell's user plugins (it reloads by itself); needs chronos on PATH
+install-bar-widget:
+    mkdir -p "$HOME/.config/omarchy/plugins"
+    src="$(pwd)/integrations/omarchy/petronijus.chronos"; dst="$HOME/.config/omarchy/plugins/petronijus.chronos"; \
+    if [[ -e "$dst" && ! -L "$dst" ]]; then echo "$dst exists and is not a link: left as it is" >&2; exit 1; fi; \
+    ln -sfn "$src" "$dst" && echo "linked $dst -> $src"

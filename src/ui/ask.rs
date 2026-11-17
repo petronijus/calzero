@@ -47,6 +47,15 @@ pub enum Asked {
     Undo(Vec<Planned>),
     /// A new event with guests (Meet with): whether they get invitations.
     Invite(Box<super::create::NewMeeting>),
+    /// An answer to an invitation of a series: this event or all of them.
+    Answer(Box<Answering>),
+}
+
+/// The answer waiting for its scope.
+pub struct Answering {
+    pub o: Occurrence,
+    pub response: &'static str,
+    pub note: Option<String>,
 }
 
 /// The open question.
@@ -242,6 +251,45 @@ impl CalendarView {
         cx.notify();
     }
 
+    /// An answer to an invitation of a series: as Google Calendar asks,
+    /// for this event or all events (`T`/`A`; "this and following" is not
+    /// an answer Google keeps). Nobody is e-mailed either way.
+    pub(super) fn ask_answer(
+        &mut self,
+        o: Occurrence,
+        response: &'static str,
+        note: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.question_pending(cx) {
+            return;
+        }
+        let focus = cx.focus_handle();
+        // Back where it was asked from: the panel, the inbox.
+        let back = window
+            .focused(cx)
+            .unwrap_or_else(|| self.focus_to_return(window, cx));
+        window.focus(&focus, cx);
+        let said = match response {
+            "accepted" => "Going: yes",
+            "declined" => "Going: no",
+            _ => "Going: maybe",
+        };
+        self.ask = Some(Ask {
+            asked: Asked::Answer(Box::new(Answering { o, response, note })),
+            recurring: true,
+            guests: false,
+            scope: Scope::This,
+            forced: None,
+            notify: false,
+            detail: Some(said.into()),
+            focus,
+            back,
+        });
+        cx.notify();
+    }
+
     /// Where the keyboard goes back to after the question: the event panel
     /// when it was there, else as [`Self::current_focus`] says.
     fn focus_to_return(&self, window: &Window, cx: &App) -> FocusHandle {
@@ -286,6 +334,7 @@ impl CalendarView {
     pub(super) fn ask_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         if let Some(ask) = &mut self.ask
             && ask.recurring
+            && !(scope == Scope::Following && matches!(ask.asked, Asked::Answer(_)))
         {
             ask.scope = scope;
             cx.notify();
@@ -327,6 +376,14 @@ impl CalendarView {
             (Asked::Fields(plan, edit), scope) => self.series_fields(plan, *edit, scope, send, cx),
             (Asked::Undo(writes), _) => self.send_back(writes, send, cx),
             (Asked::Invite(meeting), _) => self.insert_meeting(*meeting, send, cx),
+            (Asked::Answer(a), scope) => self.answer_invitation(
+                a.o,
+                a.response,
+                a.note,
+                scope == Scope::All,
+                cx,
+                |_, _, _| {},
+            ),
             (asked, scope) => self.series_change(asked, scope, send, cx),
         }
         cx.notify();
@@ -374,6 +431,11 @@ impl CalendarView {
             }
             Asked::Invite(meeting) => {
                 self.insert_meeting(*meeting, send, cx);
+                return;
+            }
+            Asked::Answer(a) => {
+                let all = scope == Scope::All;
+                self.answer_invitation(a.o, a.response, a.note, all, cx, |_, _, _| {});
                 return;
             }
         };
@@ -826,13 +888,14 @@ impl CalendarView {
             Asked::Times(plan) => plan.len(),
             Asked::Delete(plan) | Asked::Fields(plan, _) => plan.len(),
             Asked::Undo(writes) => writes.len().min(1),
-            Asked::Invite(_) => 1,
+            Asked::Invite(_) | Asked::Answer(_) => 1,
         };
         let verb = match ask.asked {
             Asked::Times(_) | Asked::Fields(..) => "Change",
             Asked::Delete(_) => "Delete",
             Asked::Undo(_) => "Undo",
             Asked::Invite(_) => "Create",
+            Asked::Answer(_) => "Answer",
         };
         let what = if count == 1 {
             match &ask.asked {
@@ -840,6 +903,7 @@ impl CalendarView {
                 Asked::Delete(plan) | Asked::Fields(plan, _) => title_of(&plan[0].1),
                 Asked::Undo(writes) => writes[0].title.clone(),
                 Asked::Invite(m) => m.shown_title(),
+                Asked::Answer(a) => title_of(&a.o),
             }
         } else {
             format!("{count} events")
@@ -882,6 +946,7 @@ impl CalendarView {
                     .child("It repeats by a rule chronos cannot show instance by instance: this changes every event of it."),
             );
         }
+        let answering = matches!(ask.asked, Asked::Answer(_));
         if ask.recurring {
             panel = panel
                 .child(div().text_color(p.muted).child("It repeats. Which events?"))
@@ -891,18 +956,20 @@ impl CalendarView {
                         cx.listener(|v, _, _, cx| v.ask_scope(Scope::This, cx)),
                     ),
                 )
-                .child(
-                    choice(
-                        "ask-following",
-                        "This and following events",
-                        "F",
-                        ask.scope == Scope::Following,
+                .when(!answering, |e| {
+                    e.child(
+                        choice(
+                            "ask-following",
+                            "This and following events",
+                            "F",
+                            ask.scope == Scope::Following,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|v, _, _, cx| v.ask_scope(Scope::Following, cx)),
+                        ),
                     )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|v, _, _, cx| v.ask_scope(Scope::Following, cx)),
-                    ),
-                )
+                })
                 .child(
                     choice("ask-all", "All events", "A", ask.scope == Scope::All).on_mouse_down(
                         MouseButton::Left,

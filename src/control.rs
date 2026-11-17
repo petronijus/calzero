@@ -1,0 +1,175 @@
+//! The running chronos, from outside: a Unix socket in the user's runtime
+//! directory (`$XDG_RUNTIME_DIR/chronos.sock`, owner-only like the
+//! directory) through which a second `chronos` shows the running window
+//! instead of opening another, and the bar answers an invitation.
+//!
+//! One request per connection, one line each way. A request names what to
+//! do; the answer is `ok`, or `error: <why>`:
+//! - `show` — the window comes forward;
+//! - `answer <calendar> <event id> yes|no|maybe [all]` — the account's
+//!   answer, as the event panel sends it (nobody e-mailed): to this event
+//!   alone, or with `all` to every event of its series (Google Calendar's
+//!   "All events", which also replaces answers given to single events).
+
+use std::path::PathBuf;
+
+/// A request to the running app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    Show,
+    Answer {
+        calendar: i64,
+        event_id: String,
+        response: &'static str,
+        /// Every event of the series, not this one alone.
+        all: bool,
+    },
+}
+
+impl Request {
+    /// The line that carries it.
+    pub fn to_line(&self) -> String {
+        match self {
+            Request::Show => "show".into(),
+            Request::Answer {
+                calendar,
+                event_id,
+                response,
+                all,
+            } => format!(
+                "answer {calendar} {event_id} {}{}",
+                match *response {
+                    "accepted" => "yes",
+                    "declined" => "no",
+                    _ => "maybe",
+                },
+                if *all { " all" } else { "" }
+            ),
+        }
+    }
+
+    /// Reads a request line; anything else is an error saying why.
+    pub fn parse(line: &str) -> Result<Self, String> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            ["show"] => Ok(Request::Show),
+            ["answer", calendar, id, answer, scope @ ..] => {
+                let all = match scope {
+                    [] | ["this"] => false,
+                    ["all"] => true,
+                    _ => return Err("the scope is `this` or `all`".into()),
+                };
+                let calendar = calendar
+                    .parse()
+                    .map_err(|_| format!("`{calendar}` is not a calendar number"))?;
+                if id.is_empty() || id.len() > 1024 || !id.bytes().all(|b| b.is_ascii_graphic()) {
+                    return Err("not an event id".into());
+                }
+                Ok(Request::Answer {
+                    calendar,
+                    event_id: (*id).to_owned(),
+                    response: response(answer)
+                        .ok_or_else(|| format!("`{answer}` is not an answer: yes, no or maybe"))?,
+                    all,
+                })
+            }
+            _ => Err(format!("unknown request `{}`", line.trim())),
+        }
+    }
+}
+
+/// `yes`, `no`, `maybe` as Google's answers.
+pub fn response(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "yes" | "accepted" => "accepted",
+        "no" | "declined" => "declined",
+        "maybe" | "tentative" => "tentative",
+        _ => return None,
+    })
+}
+
+/// Where the socket is: in `XDG_RUNTIME_DIR` (a per-user directory only
+/// its owner can enter); `None` without one, and then there is no single
+/// instance.
+pub fn socket_path() -> Option<PathBuf> {
+    runtime_dir().map(|d| d.join("chronos.sock"))
+}
+
+/// The lock a running chronos holds for its lifetime (see
+/// [`socket_path`]).
+pub fn lock_path() -> Option<PathBuf> {
+    runtime_dir().map(|d| d.join("chronos.lock"))
+}
+
+/// `XDG_RUNTIME_DIR` when it is what it should be: absolute, the user's
+/// own, and closed to everyone else (mode 0700).
+fn runtime_dir() -> Option<PathBuf> {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
+    if !dir.is_absolute() {
+        return None;
+    }
+    let meta = std::fs::metadata(&dir).ok()?;
+    let me = std::fs::metadata("/proc/self").ok()?.uid();
+    (meta.is_dir() && meta.uid() == me && meta.permissions().mode() & 0o077 == 0).then_some(dir)
+}
+
+/// Sends `request` to the running app and returns its answer line; `Err`
+/// when no app answers (none runs, or the socket is stale).
+pub fn send(request: &Request) -> std::io::Result<String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    let path = socket_path().ok_or_else(|| std::io::Error::other("no XDG_RUNTIME_DIR"))?;
+    let mut stream = UnixStream::connect(path)?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+    stream.write_all(format!("{}\n", request.to_line()).as_bytes())?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line)?;
+    Ok(line.trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_round_trip_and_nonsense_says_why() {
+        for r in [
+            Request::Show,
+            Request::Answer {
+                calendar: 3,
+                event_id: "abc_20261117T090000Z".into(),
+                response: "declined",
+                all: false,
+            },
+            Request::Answer {
+                calendar: 3,
+                event_id: "abc_20261117T090000Z".into(),
+                response: "accepted",
+                all: true,
+            },
+        ] {
+            assert_eq!(Request::parse(&r.to_line()), Ok(r));
+        }
+        assert!(
+            Request::parse("answer x y yes")
+                .unwrap_err()
+                .contains("calendar")
+        );
+        assert!(
+            Request::parse("answer 3 y perhaps")
+                .unwrap_err()
+                .contains("yes, no or maybe")
+        );
+        assert_eq!(
+            Request::parse("answer 3 abc yes this"),
+            Request::parse("answer 3 abc yes")
+        );
+        assert!(
+            Request::parse("answer 3 abc yes following")
+                .unwrap_err()
+                .contains("`this` or `all`")
+        );
+        assert!(Request::parse("rm -rf /").unwrap_err().contains("unknown"));
+    }
+}

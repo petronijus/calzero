@@ -5,6 +5,7 @@
 pub mod account;
 pub mod auth;
 pub mod calendar;
+pub mod control;
 pub mod event;
 pub mod google;
 mod http;
@@ -17,4 +18,5 @@ pub mod secrets;
 pub mod series;
 pub mod store;
 pub mod sync;
+pub mod upcoming;
 pub mod view;

@@ -1,0 +1,58 @@
+# Maintainer: Petr Parkan Janda
+#
+# chronos built from this repository's checkout (not from a release
+# tarball): `just package` runs makepkg here with the OAuth clients in the
+# environment (tools/dev/with-oauth.sh), so the package can sign accounts
+# in. The package is for this machine and the owner's other machines; it
+# carries the desktop OAuth clients' secrets, which Google does not treat
+# as confidential, but it is not published.
+
+pkgname=chronos
+pkgver=r45.8969a25
+pkgrel=1
+pkgdesc="Keyboard-first Google Calendar client for the Linux desktop"
+arch=('x86_64' 'aarch64')
+license=('custom')
+depends=('vulkan-icd-loader' 'wayland' 'libxkbcommon' 'fontconfig' 'freetype2' 'libnotify' 'xdg-utils')
+makedepends=('cargo' 'git')
+options=('!lto' '!debug')
+source=()
+
+_repo() { git -C "$startdir" rev-parse --show-toplevel; }
+
+pkgver() {
+    local repo
+    repo=$(_repo)
+    local dirty=""
+    # The working tree is what is built: uncommitted changes say so.
+    git -C "$repo" diff --quiet HEAD -- . ':!packaging/arch' || dirty=".dirty"
+    printf "r%s.%s%s" "$(git -C "$repo" rev-list --count HEAD)" "$(git -C "$repo" rev-parse --short HEAD)" "$dirty"
+}
+
+build() {
+    local repo
+    repo=$(_repo)
+    cd "$repo"
+    # The checkout's own target directory, so a package build reuses it.
+    cargo build --locked --release
+}
+
+check() {
+    cd "$(_repo)"
+    # The dev profile, as `just check` runs them: the UI tests find
+    # elements by their debug selectors, which a release build leaves out.
+    cargo test --locked
+}
+
+package() {
+    local repo
+    repo=$(_repo)
+    install -Dm755 "$repo/target/release/chronos" "$pkgdir/usr/bin/chronos"
+    install -Dm644 "$repo/packaging/chronos.desktop" "$pkgdir/usr/share/applications/chronos.desktop"
+    # The Omarchy bar widget: linked into ~/.config/omarchy/plugins by the
+    # user (`just install-bar-widget` does it), never placed there by pacman.
+    local plugin="$repo/integrations/omarchy/petronijus.chronos"
+    for f in "$plugin"/*; do
+        install -Dm644 "$f" "$pkgdir/usr/share/chronos/omarchy/petronijus.chronos/$(basename "$f")"
+    done
+}

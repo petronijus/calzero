@@ -915,6 +915,7 @@ mod tests {
             copies: Vec::new(),
             unexpanded_series: false,
             declined: false,
+            unanswered: false,
             etag: Some(format!("\"{cal}\"")),
             edit,
             color_id: None,

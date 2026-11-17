@@ -13,6 +13,7 @@ pub mod density;
 pub mod edit;
 pub mod goto;
 pub mod grid;
+pub mod inbox;
 pub mod list;
 pub mod occurrence;
 pub mod pan;

@@ -124,6 +124,7 @@ impl Pending {
             copies: Vec::new(),
             unexpanded_series: false,
             declined: false,
+            unanswered: false,
             etag: None,
             edit: Default::default(),
             color_id: None,
@@ -434,6 +435,12 @@ impl CalendarView {
         result: Result<(), sync::Error>,
         cx: &mut Context<Self>,
     ) {
+        // An answer the bar asked for: its failure is said on the desktop.
+        if self.outside_writes.remove(&request)
+            && let Err(e) = &result
+        {
+            super::notify::tell(&format!("chronos: the answer was not sent ({e})"));
+        }
         if self.change_written(request, &result, cx) {
             return;
         }

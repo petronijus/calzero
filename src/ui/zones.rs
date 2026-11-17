@@ -677,3 +677,109 @@ pub fn reference_day(view: &CalendarView) -> Date {
         view.period.first_day()
     }
 }
+
+/// How often the system's zone is looked at (it changes when the machine
+/// travels: `timedatectl set-timezone`, an automatic zone).
+pub const SYSTEM_ZONE_CHECK: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl CalendarView {
+    /// The system's zone as read just now (off the UI thread). When it is
+    /// not the one chronos started in, the toolbar asks whether to make
+    /// it the primary zone; each new zone is asked about once.
+    pub(super) fn system_zone_seen(&mut self, now: jiff::tz::TimeZone, cx: &mut Context<Self>) {
+        let (Some(new), Some(old)) = (now.iana_name(), self.system_zone.iana_name()) else {
+            return;
+        };
+        if new == old || self.zone_dismissed.as_deref() == Some(new) {
+            self.zone_offer = None;
+            return;
+        }
+        if self.zone_offer.as_ref().and_then(|z| z.iana_name()) != Some(new) {
+            self.zone_offer = Some(now);
+            cx.notify();
+        }
+    }
+
+    /// `Alt+Y`: the system's new zone becomes the primary one. A `local`
+    /// primary follows it; a named primary gives way to it (kept as a
+    /// secondary zone).
+    pub(super) fn accept_system_zone(&mut self, cx: &mut Context<Self>) {
+        let Some(new) = self.zone_offer.take() else {
+            return;
+        };
+        let Some(name) = new.iana_name().map(str::to_owned) else {
+            return;
+        };
+        self.system_zone = new;
+        if self.zones.primary() == chronos::view::zones::LOCAL {
+            self.zones_changed(false, cx);
+            return;
+        }
+        let at = self.zones.entries().iter().position(|e| e.name == name);
+        let index = match at {
+            Some(i) => i,
+            None => {
+                if let Err(e) = self.zones.add(&name) {
+                    self.status.notice = Some(format!("{name} could not be added: {e}"));
+                    cx.notify();
+                    return;
+                }
+                self.zones
+                    .entries()
+                    .iter()
+                    .position(|e| e.name == name)
+                    .unwrap_or(0)
+            }
+        };
+        self.zones.make_primary(index);
+        self.zones_changed(true, cx);
+    }
+
+    /// `Alt+N`: the zone stays as it is; this zone is not asked about
+    /// again.
+    pub(super) fn keep_zone(&mut self, cx: &mut Context<Self>) {
+        if let Some(z) = self.zone_offer.take() {
+            self.zone_dismissed = z.iana_name().map(str::to_owned);
+            cx.notify();
+        }
+    }
+}
+
+/// The question under the toolbar, while the system's zone is new.
+pub fn zone_offer(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Div> {
+    let new = view.zone_offer.as_ref()?;
+    let p = palette();
+    let name = new.iana_name().unwrap_or_default().to_owned();
+    Some(
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .px_4()
+            .py_1()
+            .border_b_1()
+            .border_color(p.border)
+            .bg(p.selection)
+            .text_size(px(12.0))
+            .child(div().flex_1().child(format!(
+                "The system's time zone is now {name}. Show the calendar in it?"
+            )))
+            .child(super::widgets::button(
+                "zone-yes",
+                "Use it",
+                "Alt+Y",
+                &p,
+                cx,
+                |v, _, cx| v.accept_system_zone(cx),
+            ))
+            .child(super::widgets::button(
+                "zone-no",
+                "Keep",
+                "Alt+N",
+                &p,
+                cx,
+                |v, _, cx| v.keep_zone(cx),
+            )),
+    )
+}

@@ -8,13 +8,16 @@ mod ask;
 mod calendar;
 mod clip;
 mod commands;
+mod control;
 mod create;
 mod data;
 mod drag;
 mod edit;
 mod export;
+mod inbox;
 mod menu;
 mod month;
+mod notify;
 mod panel;
 mod people;
 mod quickadd;
@@ -194,6 +197,16 @@ actions!(
         MeetLonger,
         GuestOptional,
         GuestRemove,
+        AcceptSystemZone,
+        KeepZone,
+        OpenInbox,
+        InboxUp,
+        InboxDown,
+        InboxYes,
+        InboxNo,
+        InboxMaybe,
+        InboxShow,
+        CloseInbox,
         OpenSettings,
         SettingsUp,
         SettingsDown,
@@ -236,6 +249,7 @@ fn key_bindings() -> Vec<KeyBinding> {
     let people_field = Some("PeopleField > Input");
     let menu = Some(menu::MENU_CONTEXT);
     let settings = Some(settings::SETTINGS_CONTEXT);
+    let inbox = Some(inbox::INBOX_CONTEXT);
     let commands_field = Some("CommandMenu > Input");
     let search_field = Some("EventSearch > Input");
     vec![
@@ -415,6 +429,19 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("/", SearchEvents, grid_or_list),
         KeyBinding::new("q", QuickAdd, grid),
         KeyBinding::new("l", ToggleAgenda, grid),
+        KeyBinding::new("i", OpenInbox, grid),
+        KeyBinding::new("alt-y", AcceptSystemZone, grid_or_list),
+        KeyBinding::new("alt-n", KeepZone, grid_or_list),
+        KeyBinding::new("up", InboxUp, inbox),
+        KeyBinding::new("k", InboxUp, inbox),
+        KeyBinding::new("down", InboxDown, inbox),
+        KeyBinding::new("j", InboxDown, inbox),
+        KeyBinding::new("y", InboxYes, inbox),
+        KeyBinding::new("n", InboxNo, inbox),
+        KeyBinding::new("m", InboxMaybe, inbox),
+        KeyBinding::new("enter", InboxShow, inbox),
+        KeyBinding::new("escape", CloseInbox, inbox),
+        KeyBinding::new("i", CloseInbox, inbox),
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("up", SettingsUp, settings),
         KeyBinding::new("k", SettingsUp, settings),
@@ -474,8 +501,29 @@ fn key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// Starts the app and blocks until it quits.
+pub use control::{join, print_next};
+
+/// Starts the app and blocks until it quits. When a chronos already runs,
+/// its window comes forward instead and this one ends at once.
 pub fn run() {
+    // One chronos: the lock says whether another runs; then this one only
+    // brings that one's window forward (it may still be starting).
+    let _lock = match control::lock() {
+        Ok(lock) => lock,
+        Err(()) => {
+            for _ in 0..50 {
+                if chronos::control::send(&chronos::control::Request::Show).is_ok_and(|a| a == "ok")
+                {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            eprintln!("chronos: another chronos runs but does not answer");
+            return;
+        }
+    };
+    // The socket other chronos processes and the bar reach this one by.
+    let requests = control::listen();
     // Reads /etc/localtime and the zone file: before the UI loop starts.
     let zone = jiff::tz::TimeZone::system();
     gpui_kit::application().run(move |cx| {
@@ -501,9 +549,29 @@ pub fn run() {
             window.focus(&focus, cx);
             view
         });
-        if let Err(e) = opened {
-            eprintln!("chronos: cannot open a window: {e}");
-            cx.quit();
+        match opened {
+            Ok(handle) => {
+                if let Some(requests) = requests {
+                    cx.spawn(async move |cx| {
+                        while let Ok((request, reply)) = requests.recv().await {
+                            let (window_handle, view) = &handle;
+                            let view = view.clone();
+                            let late = reply.clone();
+                            let gone = window_handle.update(cx, |_, window, cx| {
+                                view.update(cx, |v, cx| v.on_request(request, reply, window, cx))
+                            });
+                            if gone.is_err() {
+                                let _ = late.send("error: the window is gone".into()).await;
+                            }
+                        }
+                    })
+                    .detach();
+                }
+            }
+            Err(e) => {
+                eprintln!("chronos: cannot open a window: {e}");
+                cx.quit();
+            }
         }
     });
 }

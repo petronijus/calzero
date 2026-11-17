@@ -256,6 +256,7 @@ mod tests {
             copies: Vec::new(),
             unexpanded_series: false,
             declined: false,
+            unanswered: false,
             etag: None,
             edit: Default::default(),
             color_id: None,

@@ -3189,3 +3189,277 @@ fn a_new_week_start_keeps_today_in_sight(cx: &mut TestAppContext) {
     h.keys("ctrl-, right escape");
     assert!(h.read(|v| v.period.contains(today)));
 }
+
+#[gpui::test]
+fn the_inbox_lists_invitations_and_asks_this_event_or_all_for_a_series(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let mut weekly = invitation(
+        "weekly",
+        "2026-11-19T10:00:00+01:00",
+        "2026-11-19T10:30:00+01:00",
+        "needsAction",
+    );
+    weekly["recurrence"] = json!(["RRULE:FREQ=WEEKLY;COUNT=4"]);
+    weekly["etag"] = "\"w7\"".into();
+    h.store_put(cal, weekly);
+    h.store_put(
+        cal,
+        invitation(
+            "once",
+            "2026-11-20T15:00:00+01:00",
+            "2026-11-20T16:00:00+01:00",
+            "needsAction",
+        ),
+    );
+    h.store_put(
+        cal,
+        invitation(
+            "answered",
+            "2026-11-20T09:00:00+01:00",
+            "2026-11-20T10:00:00+01:00",
+            "accepted",
+        ),
+    );
+    h.reload();
+    h.keys("i");
+    h.cx.run_until_parked();
+    let listed: Vec<String> = h.read(|v| v.invites.list.iter().map(|o| o.id.clone()).collect());
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(
+        listed[0].starts_with("weekly"),
+        "the series once, first: {listed:?}"
+    );
+    assert_eq!(listed[1], "once");
+    // A series asks first, as Google Calendar does: this event or all of
+    // them ("this and following" is no answer).
+    h.keys("y");
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.ask.is_some()), "asked which events");
+    assert!(
+        h.commands.try_recv().is_err(),
+        "nothing sent before the answer"
+    );
+    h.keys("f");
+    assert_eq!(
+        h.read(|v| v.ask.as_ref().map(|a| a.scope)),
+        Some(super::ask::Scope::This)
+    );
+    h.keys("a enter");
+    h.cx.run_until_parked();
+    let w = next_write(&mut h);
+    assert_eq!(w.event_id, "weekly", "the series' master");
+    let chronos::sync::poller::WriteOp::Patch { etag, changes } = &w.op else {
+        panic!("{:?}", w.op)
+    };
+    assert_eq!(etag.as_deref(), Some("\"w7\""));
+    let me = changes["attendees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["self"] == true)
+        .unwrap()
+        .clone();
+    assert_eq!(me["responseStatus"], "accepted");
+    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(
+        h.read(|v| v.invites.list.len()),
+        1,
+        "answered: out of the list"
+    );
+}
+
+#[gpui::test]
+fn a_new_system_zone_is_offered_once_and_taken_on_alt_y(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let tokyo = jiff::tz::TimeZone::get("Asia/Tokyo").unwrap();
+    let seen = tokyo.clone();
+    h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.system_zone_seen(seen, cx)));
+    assert!(h.read(|v| v.zone_offer.is_some()));
+    // Keeping it: not asked again for the same zone.
+    h.keys("alt-n");
+    assert!(h.read(|v| v.zone_offer.is_none()));
+    let again = tokyo.clone();
+    h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.system_zone_seen(again, cx)));
+    assert!(h.read(|v| v.zone_offer.is_none()), "asked once");
+    // Another new zone is asked about, and taken: a local primary follows.
+    let ny = jiff::tz::TimeZone::get("America/New_York").unwrap();
+    h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.system_zone_seen(ny, cx)));
+    h.keys("alt-y");
+    assert_eq!(
+        h.read(|v| v.zone.iana_name().map(str::to_owned)),
+        Some("America/New_York".into())
+    );
+}
+
+#[gpui::test]
+fn reminders_come_once_when_due_and_a_call_a_minute_before(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let mut sync = organised(
+        "sync",
+        "2026-11-19T10:00:00+01:00",
+        "2026-11-19T10:30:00+01:00",
+    );
+    sync["reminders"] =
+        json!({"useDefault": false, "overrides": [{"method": "popup", "minutes": 10}]});
+    sync["hangoutLink"] = "https://meet.google.com/abc".into();
+    h.store_put(cal, sync);
+    h.reload();
+    let library = h.library.clone();
+    let zone = jiff::tz::TimeZone::get("Europe/Prague").unwrap();
+    let plan_at = |s: &str| library.reminders(instant(s), 30, &zone);
+    let (tx, _rx) = async_channel::unbounded();
+    let mut look = |at: &str| {
+        let plan = plan_at(at);
+        let now = instant(at);
+        let tx = tx.clone();
+        h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.show_due(plan, now, &tx, cx)));
+    };
+    look("2026-11-19T09:40:00+01:00"); // the first look starts the clock
+    look("2026-11-19T09:49:00+01:00");
+    look("2026-11-19T09:50:10+01:00"); // the 10-minute reminder
+    look("2026-11-19T09:50:40+01:00"); // not again
+    look("2026-11-19T09:59:10+01:00"); // a minute before, with a call
+    let shown = h.read(|v| v.reminders.shown.clone());
+    assert_eq!(
+        shown,
+        vec![
+            ("sync".to_string(), instant("2026-11-19T09:50:00+01:00")),
+            ("sync".to_string(), instant("2026-11-19T09:59:00+01:00")),
+        ]
+    );
+}
+
+#[gpui::test]
+fn the_inbox_answers_an_occurrence_changed_on_its_own_alone(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    // A series answered "no" whole, and one occurrence of it changed on
+    // its own that waits for an answer.
+    let mut weekly = invitation(
+        "weekly",
+        "2026-11-19T10:00:00+01:00",
+        "2026-11-19T10:30:00+01:00",
+        "declined",
+    );
+    weekly["recurrence"] = json!(["RRULE:FREQ=WEEKLY;COUNT=4"]);
+    h.store_put(cal, weekly);
+    let mut moved = invitation(
+        "weekly_20261126T090000Z",
+        "2026-11-26T11:00:00+01:00",
+        "2026-11-26T11:30:00+01:00",
+        "needsAction",
+    );
+    moved["recurringEventId"] = "weekly".into();
+    moved["originalStartTime"] = json!({"dateTime": "2026-11-26T10:00:00+01:00"});
+    moved["etag"] = "\"m3\"".into();
+    h.store_put(cal, moved);
+    h.reload();
+    h.keys("i");
+    h.cx.run_until_parked();
+    let listed: Vec<String> = h.read(|v| v.invites.list.iter().map(|o| o.id.clone()).collect());
+    assert_eq!(listed, ["weekly_20261126T090000Z"]);
+    h.keys("y");
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.ask.is_some()), "an event of a series asks");
+    h.keys("enter");
+    h.cx.run_until_parked();
+    let w = next_write(&mut h);
+    assert_eq!(
+        w.event_id, "weekly_20261126T090000Z",
+        "this event (the default): that one alone, not the series"
+    );
+    let chronos::sync::poller::WriteOp::Patch { etag, .. } = &w.op else {
+        panic!("{:?}", w.op)
+    };
+    assert_eq!(etag.as_deref(), Some("\"m3\""));
+}
+
+#[gpui::test]
+fn this_event_of_a_series_is_answered_on_its_own_instance(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let mut weekly = invitation(
+        "weekly",
+        "2026-11-19T10:00:00+01:00",
+        "2026-11-19T10:30:00+01:00",
+        "needsAction",
+    );
+    weekly["recurrence"] = json!(["RRULE:FREQ=WEEKLY;COUNT=4"]);
+    weekly["etag"] = "\"w7\"".into();
+    h.store_put(cal, weekly);
+    h.reload();
+    h.keys("i");
+    h.cx.run_until_parked();
+    h.keys("n");
+    h.cx.run_until_parked();
+    h.keys("t enter");
+    h.cx.run_until_parked();
+    let w = next_write(&mut h);
+    assert_eq!(w.event_id, "weekly_20261119T090000Z", "the instance");
+    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("{:?}", w.op)
+    };
+    let me = changes["attendees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["self"] == true)
+        .unwrap()
+        .clone();
+    assert_eq!(me["responseStatus"], "declined");
+    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert!(
+        h.read(|v| v.invites.list.is_empty()),
+        "answered: out of the list until its next event is read"
+    );
+}
+
+#[gpui::test]
+fn the_bar_answers_an_event_of_a_week_not_shown(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    // Three weeks ahead: not in the week on screen.
+    let mut weekly = invitation(
+        "later",
+        "2026-12-10T10:00:00+01:00",
+        "2026-12-10T10:30:00+01:00",
+        "needsAction",
+    );
+    weekly["recurrence"] = json!(["RRULE:FREQ=WEEKLY;COUNT=2"]);
+    weekly["etag"] = "\"l1\"".into();
+    h.store_put(cal, weekly);
+    h.reload();
+    let (tx, rx) = async_channel::bounded(1);
+    let request = chronos::control::Request::Answer {
+        calendar: cal.number(),
+        event_id: "later_20261217T090000Z".into(),
+        response: "accepted",
+        all: false,
+    };
+    h.cx.update(|window, cx| {
+        h.view
+            .update(cx, |v, cx| v.on_request(request, tx, window, cx))
+    });
+    h.cx.run_until_parked();
+    assert_eq!(rx.try_recv().as_deref(), Ok("ok"));
+    h.cx.run_until_parked();
+    let w = next_write(&mut h);
+    assert_eq!(w.event_id, "later_20261217T090000Z", "that event alone");
+    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    // One that does not exist says so.
+    let (tx, rx) = async_channel::bounded(1);
+    let request = chronos::control::Request::Answer {
+        calendar: cal.number(),
+        event_id: "nothing".into(),
+        response: "accepted",
+        all: true,
+    };
+    h.cx.update(|window, cx| {
+        h.view
+            .update(cx, |v, cx| v.on_request(request, tx, window, cx))
+    });
+    h.cx.run_until_parked();
+    assert_eq!(rx.try_recv().as_deref(), Ok("error: no such event ahead"));
+}

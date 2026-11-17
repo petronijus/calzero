@@ -1,0 +1,334 @@
+//! What is coming up, for the desktop around chronos: the next meetings
+//! (the bar's line and its list, `chronos --next`), the one to join
+//! (`chronos --join`), and when reminders are due.
+//!
+//! A meeting here is a timed event the user has not declined; all-day
+//! events are not meetings. One that is on now comes first.
+
+use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp};
+use serde_json::{Value, json};
+
+use crate::event::EventTime;
+use crate::view::clock::Clock;
+use crate::view::occurrence::Occurrence;
+
+/// A meeting for the bar: an occurrence with what its JSON adds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Meeting {
+    pub occurrence: Occurrence,
+    pub start: Timestamp,
+    pub end: Timestamp,
+    /// The call to join (`chronos::view::panel::Details::join`).
+    pub join: Option<String>,
+    pub calendar: String,
+}
+
+/// The indices of `items` that are meetings ending after `now` and
+/// starting before `now + ahead`, on now first, then soonest first.
+pub fn next(items: &[Occurrence], now: Timestamp, ahead: Span) -> Vec<usize> {
+    let until = now.checked_add(ahead).unwrap_or(now);
+    let mut list: Vec<(Timestamp, usize)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| match &o.time {
+            EventTime::Timed { start, end, .. }
+                if !o.declined && *end > now && *start < until && start < end =>
+            {
+                Some((*start, i))
+            }
+            _ => None,
+        })
+        .collect();
+    list.sort();
+    list.into_iter().map(|(_, i)| i).collect()
+}
+
+/// The meeting `chronos --join` opens: the one on now with a call (the
+/// latest started), else the next one with a call starting within
+/// `soon`.
+pub fn to_join(meetings: &[Meeting], now: Timestamp, soon: Span) -> Option<&Meeting> {
+    let until = now.checked_add(soon).unwrap_or(now);
+    meetings
+        .iter()
+        .filter(|m| m.join.is_some() && m.start <= now && now < m.end)
+        .max_by_key(|m| m.start)
+        .or_else(|| {
+            meetings
+                .iter()
+                .filter(|m| m.join.is_some() && m.start > now && m.start <= until)
+                .min_by_key(|m| m.start)
+        })
+}
+
+/// The bar's view of `meetings` (sorted as [`next`] sorts them) as JSON:
+/// `text` for the bar ("10:00 Sync · in 12 min", "Sync · until 10:30",
+/// empty with nothing ahead), `tooltip`, `class` (`now`, `soon` within 15
+/// minutes, `later`, `none`), `join` (the call of [`to_join`]), and
+/// `meetings`, each with its title, time, calendar, call, whether it
+/// waits for an answer, and the keys to answer it with.
+pub fn bar_json(meetings: &[Meeting], now: Timestamp, zone: &TimeZone, clock: Clock) -> Value {
+    let at = |t: Timestamp| clock.of(&t.to_zoned(zone.clone()));
+    let minutes = |a: Timestamp, b: Timestamp| (b.as_second() - a.as_second()).div_euclid(60);
+    let first = meetings.first();
+    let (text, class) = match first {
+        None => (String::new(), "none"),
+        Some(m) if m.start <= now => (format!("{} · until {}", title(m), at(m.end)), "now"),
+        Some(m) => {
+            let left = minutes(now, m.start);
+            let when = if left < 60 {
+                format!("in {} min", left.max(1))
+            } else if m.start.to_zoned(zone.clone()).date() == now.to_zoned(zone.clone()).date() {
+                format!("in {} h {} min", left / 60, left % 60)
+            } else {
+                m.start.to_zoned(zone.clone()).strftime("%a").to_string()
+            };
+            (
+                format!("{} {} · {when}", at(m.start), title(m)),
+                if left <= 15 { "soon" } else { "later" },
+            )
+        }
+    };
+    let tooltip = meetings
+        .iter()
+        .take(5)
+        .map(|m| format!("{}–{} {}", at(m.start), at(m.end), title(m)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let list: Vec<Value> = meetings
+        .iter()
+        .map(|m| {
+            json!({
+                "title": title(m),
+                "start": m.start.to_string(),
+                "end": m.end.to_string(),
+                "when": format!("{}–{}", at(m.start), at(m.end)),
+                "day": m.start.to_zoned(zone.clone()).strftime("%a %-d %b").to_string(),
+                "calendar": m.calendar,
+                "join": m.join,
+                "unanswered": m.occurrence.unanswered,
+                "repeats": m.occurrence.master_id.is_some(),
+                "cal": m.occurrence.cal.number(),
+                "id": m.occurrence.id,
+            })
+        })
+        .collect();
+    json!({
+        "text": text,
+        "tooltip": tooltip,
+        "class": class,
+        "join": to_join(meetings, now, Span::new().minutes(15)).and_then(|m| m.join.clone()),
+        "meetings": list,
+    })
+}
+
+/// Whether an event (Google's JSON) is something to be at: not shown as
+/// free time (`transparency: transparent`) and not one of the kinds that
+/// only mark a state (out of office, working location, focus time).
+pub fn is_meeting(raw: &Value) -> bool {
+    raw.get("transparency").and_then(Value::as_str) != Some("transparent")
+        && !matches!(
+            raw.get("eventType").and_then(Value::as_str),
+            Some("outOfOffice" | "workingLocation" | "focusTime")
+        )
+}
+
+/// Whether a reminder due at `at` pops up now: it came due since the last
+/// look (`last`), and not so long ago that it would only be noise (a
+/// machine waking up after the meeting does not remind of it).
+pub fn fires(at: Timestamp, last: Timestamp, now: Timestamp) -> bool {
+    let late = Span::new().minutes(10);
+    last < at && at <= now && now.checked_sub(late).is_ok_and(|t| at > t)
+}
+
+/// A meeting's title for the bar: trimmed, at most [`TITLE_CHARS`]
+/// characters (anyone can name an event; the bar has a line).
+fn title(m: &Meeting) -> String {
+    let t = m
+        .occurrence
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("(no title)");
+    if t.chars().count() > TITLE_CHARS {
+        let cut: String = t.chars().take(TITLE_CHARS - 1).collect();
+        format!("{}…", cut.trim_end())
+    } else {
+        t.to_owned()
+    }
+}
+
+/// The longest title the bar gets.
+pub const TITLE_CHARS: usize = 60;
+
+/// When the reminders of an event starting at `start` pop up: its own
+/// (`reminders.overrides`) or, with `useDefault`, its calendar's
+/// (`defaults`, the calendar list entry's `defaultReminders`); only the
+/// `popup` ones (an e-mail reminder is Google's to send).
+pub fn reminders(raw: &Value, defaults: &Value, start: Timestamp) -> Vec<Timestamp> {
+    let own = raw.get("reminders");
+    let list = match own {
+        Some(r) if r.get("useDefault").and_then(Value::as_bool) == Some(false) => {
+            r.get("overrides").cloned().unwrap_or(Value::Null)
+        }
+        _ => defaults.clone(),
+    };
+    let mut out: Vec<Timestamp> = list
+        .as_array()
+        .map(|l| {
+            l.iter()
+                .filter(|r| r.get("method").and_then(Value::as_str) == Some("popup"))
+                .filter_map(|r| r.get("minutes")?.as_i64())
+                .filter(|m| (0..=40320).contains(m))
+                .filter_map(|m| start.checked_sub(Span::new().minutes(m)).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ts(s: &str) -> Timestamp {
+        s.parse().unwrap()
+    }
+
+    fn meeting(id: &str, start: &str, end: &str, join: Option<&str>) -> Meeting {
+        let mut o = Occurrence::for_test(id);
+        o.summary = Some(id.into());
+        o.time = EventTime::Timed {
+            start: ts(start),
+            end: ts(end),
+            start_zone: None,
+            end_zone: None,
+        };
+        Meeting {
+            occurrence: o,
+            start: ts(start),
+            end: ts(end),
+            join: join.map(str::to_owned),
+            calendar: "Work".into(),
+        }
+    }
+
+    #[test]
+    fn meetings_on_now_first_and_no_all_day_or_declined() {
+        let m = |id, s, e| meeting(id, s, e, None).occurrence;
+        let mut declined = m("no", "2026-11-17T15:00:00Z", "2026-11-17T16:00:00Z");
+        declined.declined = true;
+        let mut all_day = Occurrence::for_test("day");
+        all_day.time = EventTime::AllDay {
+            start: jiff::civil::date(2026, 11, 17),
+            end: jiff::civil::date(2026, 11, 18),
+        };
+        let items = vec![
+            m("later", "2026-11-17T16:00:00Z", "2026-11-17T17:00:00Z"),
+            m("now", "2026-11-17T14:30:00Z", "2026-11-17T15:30:00Z"),
+            m("over", "2026-11-17T13:00:00Z", "2026-11-17T14:00:00Z"),
+            m("tomorrow", "2026-11-18T16:00:00Z", "2026-11-18T17:00:00Z"),
+            declined,
+            all_day,
+        ];
+        let ids: Vec<&str> = next(&items, ts("2026-11-17T15:00:00Z"), Span::new().hours(12))
+            .into_iter()
+            .map(|i| items[i].id.as_str())
+            .collect();
+        assert_eq!(ids, ["now", "later"]);
+    }
+
+    #[test]
+    fn the_bar_says_what_is_on_and_what_comes() {
+        let zone = TimeZone::get("Europe/Prague").unwrap();
+        let soon = meeting(
+            "Sync",
+            "2026-11-17T15:10:00Z",
+            "2026-11-17T15:40:00Z",
+            Some("https://meet.google.com/abc"),
+        );
+        let now = ts("2026-11-17T15:00:00Z");
+        let v = bar_json(std::slice::from_ref(&soon), now, &zone, Clock::H24);
+        assert_eq!(v["text"], "16:10 Sync · in 10 min");
+        assert_eq!(v["class"], "soon");
+        assert_eq!(v["join"], "https://meet.google.com/abc");
+        assert_eq!(v["meetings"][0]["when"], "16:10–16:40");
+
+        let on = meeting(
+            "Review",
+            "2026-11-17T14:30:00Z",
+            "2026-11-17T15:30:00Z",
+            None,
+        );
+        let v = bar_json(&[on, soon], now, &zone, Clock::H12);
+        assert_eq!(v["text"], "Review · until 4:30 pm");
+        assert_eq!(v["class"], "now");
+        // The on-now one has no call: the next one within 15 minutes does.
+        assert_eq!(v["join"], "https://meet.google.com/abc");
+
+        let v = bar_json(&[], now, &zone, Clock::H24);
+        assert_eq!(
+            (v["text"].as_str(), v["class"].as_str()),
+            (Some(""), Some("none"))
+        );
+    }
+
+    #[test]
+    fn a_reminder_fires_once_and_not_long_after() {
+        let at = ts("2026-11-17T14:50:00Z");
+        assert!(fires(
+            at,
+            ts("2026-11-17T14:49:30Z"),
+            ts("2026-11-17T14:50:00Z")
+        ));
+        assert!(
+            !fires(at, ts("2026-11-17T14:50:00Z"), ts("2026-11-17T14:50:30Z")),
+            "once"
+        );
+        assert!(
+            !fires(at, ts("2026-11-17T14:00:00Z"), ts("2026-11-17T15:30:00Z")),
+            "too late"
+        );
+        assert!(
+            !fires(at, ts("2026-11-17T14:40:00Z"), ts("2026-11-17T14:45:00Z")),
+            "not yet"
+        );
+    }
+
+    #[test]
+    fn free_time_and_states_are_no_meetings() {
+        assert!(is_meeting(&json!({"summary": "Sync"})));
+        assert!(!is_meeting(&json!({"transparency": "transparent"})));
+        assert!(!is_meeting(&json!({"eventType": "outOfOffice"})));
+        assert!(!is_meeting(&json!({"eventType": "workingLocation"})));
+        assert!(is_meeting(
+            &json!({"eventType": "default", "transparency": "opaque"})
+        ));
+    }
+
+    #[test]
+    fn reminders_are_the_events_own_or_the_calendars_popups() {
+        let start = ts("2026-11-17T15:00:00Z");
+        let defaults =
+            json!([{"method": "popup", "minutes": 10}, {"method": "email", "minutes": 60}]);
+        assert_eq!(
+            reminders(
+                &json!({"reminders": {"useDefault": true}}),
+                &defaults,
+                start
+            ),
+            vec![ts("2026-11-17T14:50:00Z")]
+        );
+        let own = json!({"reminders": {"useDefault": false, "overrides": [
+            {"method": "popup", "minutes": 0}, {"method": "popup", "minutes": 30}]}});
+        assert_eq!(
+            reminders(&own, &defaults, start),
+            vec![ts("2026-11-17T14:30:00Z"), start]
+        );
+        let none = json!({"reminders": {"useDefault": false}});
+        assert!(reminders(&none, &defaults, start).is_empty());
+    }
+}

@@ -58,6 +58,16 @@ pub struct CalendarRow {
     pub allows_meet: bool,
 }
 
+/// A popup reminder of an event.
+#[derive(Debug, Clone)]
+pub struct Reminder {
+    pub occurrence: chronos::view::occurrence::Occurrence,
+    /// When it pops up.
+    pub at: jiff::Timestamp,
+    pub start: jiff::Timestamp,
+    pub join: Option<String>,
+}
+
 /// What the views show for a range of days.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
@@ -158,9 +168,17 @@ pub fn open() -> Result<Opened, store::Error> {
     })
 }
 
+/// The store for reading only, from a process beside the app (the bar's
+/// `chronos --next`): no migration, no second connection.
+pub fn open_read_only() -> Result<(Library, Prefs, Zones), store::Error> {
+    let store = Store::open_read_only(&Store::default_path()?)?;
+    let prefs = Prefs::load(|key| store.setting(key).ok().flatten());
+    let zones = Zones::load(store.setting(KEY_ZONES).ok().flatten().as_deref());
+    Ok((Library::from_store(store), prefs, zones))
+}
+
 impl Library {
-    /// A library over an open store, for the UI tests.
-    #[cfg(test)]
+    /// A library over an open store (the UI tests, a read-only one).
     pub fn from_store(store: Store) -> Self {
         Self {
             store: Arc::new(Mutex::new(store)),
@@ -241,6 +259,82 @@ impl Library {
                 occurrences,
             })
         })?)
+    }
+
+    /// The reminders of the shown calendars' events starting within the
+    /// next `hours` (an all-day one at the start of its day): each popup
+    /// reminder's moment, and a minute before a meeting with a call, with
+    /// what the notification says and the call to join. Blocking: call on the
+    /// background executor.
+    pub fn reminders(&self, now: jiff::Timestamp, hours: i64, zone: &TimeZone) -> Vec<Reminder> {
+        let today = now.to_zoned(zone.clone()).date();
+        let Ok(end) = today.checked_add(jiff::Span::new().days(hours / 24 + 2)) else {
+            return Vec::new();
+        };
+        let Ok(snapshot) = self.load(today, end, zone, false) else {
+            return Vec::new();
+        };
+        let defaults: HashMap<CalendarKey, serde_json::Value> = {
+            let store = self
+                .store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            store
+                .calendars()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|c| {
+                    (
+                        c.key,
+                        c.entry
+                            .raw
+                            .get("defaultReminders")
+                            .cloned()
+                            .unwrap_or_default(),
+                    )
+                })
+                .collect()
+        };
+        let until = now
+            .checked_add(jiff::Span::new().hours(hours))
+            .unwrap_or(now);
+        let mut out = Vec::new();
+        for o in &snapshot.occurrences.items {
+            // An all-day event starts at the start of its day here.
+            let start = &o.start(zone);
+            if o.declined || *start <= now || *start > until {
+                continue;
+            }
+            let raw = self.raw_event(o.cal, &o.id).ok().flatten().or_else(|| {
+                self.raw_event(o.cal, o.master_id.as_deref()?)
+                    .ok()
+                    .flatten()
+            });
+            let Some(raw) = raw else {
+                continue;
+            };
+            let empty = serde_json::Value::Null;
+            let defaults = defaults.get(&o.cal).unwrap_or(&empty);
+            let join = chronos::view::panel::Details::of(&raw).join;
+            let mut ats = chronos::upcoming::reminders(&raw, defaults, *start);
+            // A meeting with a call: a minute before it starts too.
+            if join.is_some()
+                && matches!(o.time, chronos::event::EventTime::Timed { .. })
+                && let Ok(minute_before) = start.checked_sub(jiff::Span::new().minutes(1))
+                && !ats.contains(&minute_before)
+            {
+                ats.push(minute_before);
+            }
+            for at in ats {
+                out.push(Reminder {
+                    occurrence: o.clone(),
+                    at,
+                    start: *start,
+                    join: join.clone(),
+                });
+            }
+        }
+        out
     }
 
     /// The people the stored events had as guests (the guest field's

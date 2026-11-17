@@ -55,6 +55,10 @@ pub struct CalendarView {
     pub(super) zone: TimeZone,
     /// The system's zone, which [`chronos::view::zones::LOCAL`] stands for.
     pub(super) system_zone: TimeZone,
+    /// The system's zone changed to this one: the toolbar asks (`zones.rs`).
+    pub(super) zone_offer: Option<TimeZone>,
+    /// A changed zone the user chose to keep away from.
+    pub(super) zone_dismissed: Option<String>,
     pub(super) zones: Zones,
     /// The user changed the zones before the store opened.
     pub(super) zones_touched: bool,
@@ -163,6 +167,14 @@ pub struct CalendarView {
     pub(super) settings: Option<super::settings::SettingsDialog>,
     /// Where exports go instead of the downloads folder (the UI tests).
     pub(super) export_dir: Option<std::path::PathBuf>,
+    /// The invitations not answered yet, and the open inbox (`inbox.rs`).
+    pub(super) invites: super::inbox::Invites,
+    pub(super) inbox: Option<super::inbox::InboxDialog>,
+    /// Reminders shown and snoozed (`notify.rs`).
+    pub(super) reminders: super::notify::Reminders,
+    /// Writes the bar asked for (`control.rs`), whose failure is said on
+    /// the desktop.
+    pub(super) outside_writes: std::collections::HashSet<u64>,
     /// The events `Ctrl+C`/`Ctrl+X` kept (`clip.rs`).
     pub(super) clipboard: Vec<chronos::view::occurrence::Occurrence>,
     /// The day and exact minute under the mouse on the grid, for `Ctrl+V`.
@@ -213,6 +225,31 @@ impl CalendarView {
         let mut this = Self::build(zone, None, window, cx);
         let start = Self::start(window.is_window_active(), cx);
         this._tasks.push(start);
+        // Reminders: looked for every half minute; a notification's button
+        // comes back here, where the window is.
+        let (pressed, presses) = async_channel::unbounded::<super::notify::Pressed>();
+        this._tasks.push(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(super::notify::CHECK).await;
+                let pressed = pressed.clone();
+                if this
+                    .update(cx, |v, cx| v.check_reminders(pressed, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        this._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            while let Ok(p) = presses.recv().await {
+                if this
+                    .update_in(cx, |v, window, cx| v.on_pressed(p, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
         this
     }
 
@@ -245,6 +282,8 @@ impl CalendarView {
         this.apply_look(cx);
         this.apply_week_start(cx);
         this.status.opened = true;
+        // Reminders are recorded, never shown on the test machine's desktop.
+        this.reminders.quiet = true;
         this.reload(cx);
         this
     }
@@ -277,9 +316,15 @@ impl CalendarView {
             agenda: false,
             settings: None,
             export_dir: None,
+            invites: Default::default(),
+            inbox: None,
+            reminders: Default::default(),
+            outside_writes: Default::default(),
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle(),
             system_zone: zone.clone(),
+            zone_offer: None,
+            zone_dismissed: None,
             zone,
             zones: Zones::default(),
             zones_touched: false,
@@ -351,6 +396,27 @@ impl CalendarView {
                 }
             }
         }));
+        // The system's zone, looked at once a minute off the UI thread (it
+        // reads /etc/localtime); not in the tests, which fix the zone.
+        if fixed_now.is_none() {
+            this._tasks.push(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(super::zones::SYSTEM_ZONE_CHECK)
+                        .await;
+                    let now = cx
+                        .background_executor()
+                        .spawn(async { TimeZone::system() })
+                        .await;
+                    if this
+                        .update(cx, |v, cx| v.system_zone_seen(now, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
         this._tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(CLOCK_TICK).await;
@@ -487,6 +553,8 @@ impl CalendarView {
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         // Other people's time follows the days shown.
         self.ask_overlay(false, cx);
+        // The invitations, at most once a minute.
+        self.refresh_invites(false, cx);
         let Some(library) = self.library.clone() else {
             return;
         };
@@ -976,6 +1044,13 @@ impl CalendarView {
                 )
             })
             .child(div().flex_1())
+            .when(!self.invites.list.is_empty(), |e| {
+                let n = self.invites.list.len();
+                e.child(div().text_size(px(12.0)).text_color(p.today).child(format!(
+                    "{n} invitation{} to answer · I",
+                    if n == 1 { "" } else { "s" }
+                )))
+            })
             .when_some(self.status.notice.clone(), |e, notice| {
                 e.child(
                     div()
@@ -1169,6 +1244,7 @@ impl Render for CalendarView {
         let search = super::search::render(self, cx);
         let quick_add = super::quickadd::render(self, cx);
         let settings = super::settings::render(self, cx);
+        let inbox = super::inbox::render(self, cx);
         div()
             .relative()
             .on_action(cx.listener(|v, _: &ShowDay, _, cx| v.show(ViewKind::Days(1), cx)))
@@ -1343,6 +1419,16 @@ impl Render for CalendarView {
             .on_action(cx.listener(|v, _: &GuestRemove, w, cx| v.chosen_guest(true, w, cx)))
             .on_action(cx.listener(|v, _: &QuickAdd, w, cx| v.open_quick_add(w, cx)))
             .on_action(cx.listener(|v, _: &ExportEvents, _, cx| v.export_selected(cx)))
+            .on_action(cx.listener(|v, _: &OpenInbox, w, cx| v.open_inbox(w, cx)))
+            .on_action(cx.listener(|v, _: &AcceptSystemZone, _, cx| v.accept_system_zone(cx)))
+            .on_action(cx.listener(|v, _: &KeepZone, _, cx| v.keep_zone(cx)))
+            .on_action(cx.listener(|v, _: &InboxUp, _, cx| v.inbox_step(-1, cx)))
+            .on_action(cx.listener(|v, _: &InboxDown, _, cx| v.inbox_step(1, cx)))
+            .on_action(cx.listener(|v, _: &InboxYes, w, cx| v.inbox_answer("accepted", w, cx)))
+            .on_action(cx.listener(|v, _: &InboxNo, w, cx| v.inbox_answer("declined", w, cx)))
+            .on_action(cx.listener(|v, _: &InboxMaybe, w, cx| v.inbox_answer("tentative", w, cx)))
+            .on_action(cx.listener(|v, _: &InboxShow, w, cx| v.inbox_show(w, cx)))
+            .on_action(cx.listener(|v, _: &CloseInbox, w, cx| v.close_inbox(w, cx)))
             .on_action(cx.listener(|v, _: &OpenSettings, w, cx| v.open_settings(w, cx)))
             .on_action(cx.listener(|v, _: &SettingsUp, _, cx| v.settings_step(-1, cx)))
             .on_action(cx.listener(|v, _: &SettingsDown, _, cx| v.settings_step(1, cx)))
@@ -1456,6 +1542,7 @@ impl Render for CalendarView {
             .text_color(p.foreground)
             .text_size(px(style::TEXT_PX))
             .child(self.toolbar())
+            .children(super::zones::zone_offer(self, cx))
             .child(
                 div().flex().flex_1().min_h_0().children(sidebar).child(
                     div()
@@ -1475,11 +1562,12 @@ impl Render for CalendarView {
             .children(event_panel)
             .children(side)
             .children(draft)
-            .children(ask)
             .children(menu)
             .children(search)
             .children(quick_add)
             .children(settings)
+            .children(inbox)
+            .children(ask)
             .children(commands_menu)
     }
 }

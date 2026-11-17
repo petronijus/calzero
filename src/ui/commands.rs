@@ -303,6 +303,12 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
             Box::new(SearchEvents),
         ),
         ("Navigation", "Go to today", "now", Box::new(GoToToday)),
+        (
+            "Event",
+            "Invitations to answer…",
+            "inbox invites rsvp pending",
+            Box::new(OpenInbox),
+        ),
         ("Navigation", "Go to date…", "jump", Box::new(GoToDate)),
         (
             "Navigation",
@@ -393,6 +399,18 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
             "Travel back home",
             "zone",
             Box::new(TravelBack),
+        ),
+        (
+            "Time zones",
+            "Use the system's new time zone",
+            "zone travel changed",
+            Box::new(AcceptSystemZone),
+        ),
+        (
+            "Time zones",
+            "Keep the time zone (not the system's new one)",
+            "zone travel changed",
+            Box::new(KeepZone),
         ),
         (
             "Time zones",

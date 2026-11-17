@@ -73,6 +73,18 @@ pub const PASS_LEASE: Duration = Duration::from_secs(120);
 pub struct CalendarKey(i64);
 
 impl CalendarKey {
+    /// The key as a number, for a reference outside the app (the bar
+    /// asking the running app to answer an invitation).
+    pub fn number(self) -> i64 {
+        self.0
+    }
+
+    /// The key a [`CalendarKey::number`] names; whether such a calendar
+    /// exists is the caller's to check.
+    pub fn from_number(n: i64) -> Self {
+        Self(n)
+    }
+
     /// A key for tests that need no store.
     #[cfg(test)]
     pub(crate) fn for_test(n: i64) -> Self {
@@ -214,6 +226,9 @@ pub enum Error {
     },
     /// Neither `XDG_DATA_HOME` nor `HOME` is set.
     NoDataDir,
+    /// A store opened only to read has another schema version than this
+    /// chronos (the running one and this one are not the same version).
+    OtherVersion(u32),
     UnknownAccount(String),
     UnknownCalendar(CalendarKey),
     /// The pass was overtaken by a newer one; its results are discarded.
@@ -235,6 +250,11 @@ impl fmt::Display for Error {
                  a newer chronos wrote it"
             ),
             Error::NoDataDir => f.write_str("neither XDG_DATA_HOME nor HOME is set"),
+            Error::OtherVersion(found) => write!(
+                f,
+                "the store has schema version {found}, this chronos {SCHEMA_VERSION}: \
+                 restart chronos after an update"
+            ),
             Error::UnknownAccount(a) => write!(f, "no account {a} in the store"),
             Error::UnknownCalendar(c) => write!(f, "no {c} in the store"),
             Error::StalePass(c) => write!(f, "sync pass over {c} was overtaken by a newer one"),
@@ -294,6 +314,25 @@ impl Store {
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         Self::init(conn)
+    }
+
+    /// The store at `path` for reading only, from another process than
+    /// the app's (the bar's `chronos --next`): nothing is created, changed
+    /// or migrated. A store of another schema version (chronos was updated
+    /// and the running one is older, or the other way round) is an error
+    /// rather than read wrongly.
+    pub fn open_read_only(path: &Path) -> Result<Self, Error> {
+        use rusqlite::OpenFlags;
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version != SCHEMA_VERSION {
+            return Err(Error::OtherVersion(version));
+        }
+        Ok(Self { conn })
     }
 
     /// A private in-memory database (tests, and a fallback when the data

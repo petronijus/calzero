@@ -174,6 +174,8 @@ impl Details {
                     .as_str()
                     .map(str::to_owned)
             })
+            // Anyone can send an event: only a web link is a call to open.
+            .filter(|u| u.starts_with("https://"))
             .or_else(|| call_link(&text("location")))
             .or_else(|| call_link(&text("description")));
         let conference_pending = conference
@@ -1014,6 +1016,11 @@ mod tests {
             json!({"location": "https://zoom.us/j/9", "description": "https://meet.google.com/x"});
         assert_eq!(
             Details::of(&raw).join.as_deref(),
+            Some("https://zoom.us/j/9")
+        );
+        let odd = json!({"hangoutLink": "file:///etc/passwd", "location": "https://zoom.us/j/9"});
+        assert_eq!(
+            Details::of(&odd).join.as_deref(),
             Some("https://zoom.us/j/9")
         );
         let raw =

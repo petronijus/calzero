@@ -757,7 +757,7 @@ impl CalendarView {
                 return;
             }
             PanelAction::Answer(response) => {
-                self.answer(&o, &raw, response, None, cx);
+                self.respond(o.clone(), response, None, window, cx);
                 return;
             }
             PanelAction::ToggleOptional(i) => {
@@ -799,21 +799,21 @@ impl CalendarView {
 
     /// The account's answer goes to its own copy (the one it is invited
     /// on), not the organiser's; nobody is e-mailed.
-    fn answer(
+    pub(super) fn answer(
         &mut self,
         o: &Occurrence,
         raw: &Value,
         response: &'static str,
         note: Option<&str>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(changes) = fields::answered(raw, response, note) else {
             self.status.write_errors.insert(
                 "event",
                 format!("{} is not an invitation to answer", title_of(o)),
             );
             cx.notify();
-            return;
+            return false;
         };
         let since = self.next_request;
         let own = Details::of(raw);
@@ -824,7 +824,7 @@ impl CalendarView {
             note.map(|_| me.and_then(|g| g.comment.as_deref()).unwrap_or("")),
         );
         let key = EventKey::of(o);
-        if self.send_change(
+        let sent = self.send_change(
             key.clone(),
             o.cal,
             o.id.clone(),
@@ -839,8 +839,8 @@ impl CalendarView {
             },
             title_of(o),
             cx,
-        ) && let Some(back) = back
-        {
+        );
+        if sent && let Some(back) = back {
             let undo = vec![Planned {
                 key,
                 cal: o.cal,
@@ -857,6 +857,7 @@ impl CalendarView {
             }];
             self.push_undo(undo, since, SendUpdates::None);
         }
+        sent
     }
 
     /// `↑`/`↓` in the guest field without suggestions: chooses one of the
@@ -934,9 +935,9 @@ impl CalendarView {
         let Some(p) = &mut self.panel else {
             return;
         };
-        let Some(raw) = p.raw.clone() else {
+        if p.raw.is_none() {
             return;
-        };
+        }
         // The note goes with the answer chosen (`E Shift+Y/N/M`) or the one
         // given before; it never makes up an answer.
         let Some(response) = p.note_for.take().or(match p.details.own_response() {
@@ -956,8 +957,9 @@ impl CalendarView {
         let Some(o) = self.shown(&key) else {
             return;
         };
-        self.answer(&o, &raw, response, Some(text), cx);
+        // Back to the panel first: a series' question takes the keyboard.
         window.focus(&focus, cx);
+        self.respond(o, response, Some(text.to_owned()), window, cx);
         cx.notify();
     }
 

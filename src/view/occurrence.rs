@@ -48,6 +48,8 @@ pub struct Occurrence {
     /// The account declined it (on the shown copy; a merge prefers a copy
     /// that is not declined).
     pub declined: bool,
+    /// The account is invited on the shown copy and has not answered.
+    pub unanswered: bool,
     /// The shown copy's version, for `If-Match`; `None` for an instance
     /// the series generates (it has none of its own until it is changed).
     pub etag: Option<String>,
@@ -90,6 +92,7 @@ impl Occurrence {
             copies: Vec::new(),
             unexpanded_series: false,
             declined: e.self_response == Some(Response::Declined),
+            unanswered: e.self_response == Some(Response::NeedsAction),
             etag: e.etag,
             edit: e.edit,
             color_id: e.color_id,
@@ -126,6 +129,7 @@ impl Occurrence {
             copies: Vec::new(),
             unexpanded_series: false,
             declined: false,
+            unanswered: false,
             etag: None,
             edit: Default::default(),
             color_id: None,
@@ -192,6 +196,7 @@ pub fn occurrences(
                 copies: Vec::new(),
                 unexpanded_series: false,
                 declined: master.self_response == Some(Response::Declined),
+                unanswered: master.self_response == Some(Response::NeedsAction),
                 etag: None,
                 edit: master.edit,
                 color_id: master.color_id.clone(),

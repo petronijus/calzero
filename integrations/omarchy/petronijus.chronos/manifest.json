@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "petronijus.chronos",
+  "name": "chronos",
+  "version": "1.0.0",
+  "author": "Petr Parkan Janda",
+  "license": "MIT",
+  "description": "The next meeting from chronos in the Omarchy bar: what is on and what comes, joining its call and answering invitations from the panel.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "Panel.qml" },
+  "barWidget": {
+    "displayName": "chronos",
+    "description": "The meeting on now or the next one; the panel lists the coming ones with Join and Yes/No/Maybe.",
+    "category": "Productivity",
+    "allowMultiple": false,
+    "defaultSection": "centerEnd",
+    "defaults": {},
+    "schema": []
+  }
+}
