@@ -82,6 +82,10 @@ pub struct EventPanel {
     pub link: Entity<InputState>,
     pub reminders: Entity<InputState>,
     pub repeat: Entity<InputState>,
+    /// The note sent with the account's answer.
+    pub note: Entity<InputState>,
+    /// The answer `Enter` in the note field sends (`E Shift+Y/N/M`).
+    pub note_for: Option<&'static str>,
     pub description: Entity<TextareaState>,
     pub picker: Option<PanelList>,
     /// A chord's action waiting for the JSON.
@@ -165,7 +169,12 @@ impl CalendarView {
         let end = input(cx, window, end, "10:00");
         let zone_field = input(cx, window, event_zone, "Its calendar's zone");
         let location = input(cx, window, String::new(), "Add a location");
-        let guest = input(cx, window, String::new(), "Add a guest: e-mail, Enter");
+        let guest = input(
+            cx,
+            window,
+            String::new(),
+            "Add a guest: name or e-mail, Enter",
+        );
         let link = input(
             cx,
             window,
@@ -179,6 +188,7 @@ impl CalendarView {
             String::new(),
             "Custom rule: FREQ=WEEKLY;INTERVAL=2",
         );
+        let note = input(cx, window, String::new(), "A note with your answer, Enter");
         let description = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 10));
         let mut subs = Vec::new();
         for (state, field) in [
@@ -196,7 +206,24 @@ impl CalendarView {
             subs.push(cx.subscribe_in(
                 state,
                 window,
-                move |v, _, e: &InputEvent, window, cx| match e {
+                move |v, state, e: &InputEvent, window, cx| match e {
+                    InputEvent::Change if field == Field::Guest => {
+                        let text = state.read(cx).value().to_string();
+                        let except = v
+                            .panel
+                            .as_ref()
+                            .map(|p| p.details.guests.iter().map(|g| g.email.clone()).collect())
+                            .unwrap_or_default();
+                        v.people_typed(super::people::SearchFor::Guest, &text, except, cx);
+                    }
+                    // A guest is added by `Enter` only: leaving the field
+                    // keeps the text and closes the suggestions.
+                    InputEvent::Blur if field == Field::Guest => {
+                        v.people
+                            .search
+                            .take_if(|s| s.to == super::people::SearchFor::Guest);
+                        cx.notify();
+                    }
                     InputEvent::PressEnter { .. } => {
                         v.commit_field(field, window, cx);
                         // Back to the panel, unless the change asks first.
@@ -211,6 +238,14 @@ impl CalendarView {
                 },
             ));
         }
+        subs.push(
+            cx.subscribe_in(&note, window, |v, state, e: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = e {
+                    let text = state.read(cx).value().to_string();
+                    v.send_note(&text, window, cx);
+                }
+            }),
+        );
         subs.push(
             cx.subscribe_in(&description, window, |v, _, e: &InputEvent, window, cx| {
                 if let InputEvent::Blur = e {
@@ -253,6 +288,8 @@ impl CalendarView {
             link,
             reminders,
             repeat,
+            note,
+            note_for: None,
             description,
             picker: None,
             waiting: None,
@@ -286,6 +323,13 @@ impl CalendarView {
         if Repeat::of(&details.recurrence, self.today).is_none() {
             set(&panel.repeat, details.recurrence.join("\n"), window, cx);
         }
+        let own_note = details
+            .guests
+            .iter()
+            .find(|g| g.is_self)
+            .and_then(|g| g.comment.clone())
+            .unwrap_or_default();
+        set(&panel.note, own_note, window, cx);
         let description = details.description.clone();
         panel
             .description
@@ -372,6 +416,7 @@ impl CalendarView {
             },
             series_rule: false,
             asks_notify: false,
+            detail: None,
         };
         let edit = match field {
             Field::Title => {
@@ -421,22 +466,50 @@ impl CalendarView {
             }
             Field::Guest => {
                 let t = text(&p.guest, cx);
-                if t.is_empty() {
-                    return;
-                }
-                let Some(changes) = fields::guest_added(&raw, &t) else {
-                    self.status.write_errors.insert(
-                        "event",
-                        format!("`{t}` is not an e-mail address, or is invited already"),
-                    );
+                let guest = p.guest.clone();
+                let had_guests = d.guests.iter().any(|g| !g.is_self && !g.organizer);
+                let has_call = d.join.is_some() || d.conference || d.conference_pending;
+                let allows_meet = self.row(o.cal).is_some_and(|r| r.allows_meet);
+                let Some(found) = self.people_pick(super::people::SearchFor::Guest, &t) else {
+                    if !t.is_empty() {
+                        self.status.write_errors.insert(
+                            "event",
+                            format!("`{t}` is nobody known and not an e-mail address"),
+                        );
+                    }
                     cx.notify();
                     return;
                 };
-                let guest = p.guest.clone();
+                let Some(mut changes) =
+                    fields::guest_added_as(&raw, &found.email, found.name.as_deref())
+                else {
+                    self.status
+                        .write_errors
+                        .insert("event", format!("{} is invited already", found.email));
+                    cx.notify();
+                    return;
+                };
                 guest.update(cx, |s, cx| s.set_value("", window, cx));
+                let mut undo = undo_of("attendees");
+                // A meeting gets a call: the first guest brings Google Meet
+                // along, as the old app did.
+                if !had_guests
+                    && !has_call
+                    && allows_meet
+                    && let Ok(id) = new_event_id()
+                {
+                    changes["conferenceData"] = fields::meet_added(&id)["conferenceData"].clone();
+                    undo["conferenceData"] = Value::Null;
+                }
+                let meet = if changes.get("conferenceData").is_some() {
+                    ", with Google Meet"
+                } else {
+                    ""
+                };
                 FieldEdit {
                     asks_notify: true,
-                    ..plain(changes, undo_of("attendees"))
+                    detail: Some(format!("Invite {}{meet}", found.label())),
+                    ..plain(changes, undo)
                 }
             }
             Field::Link => {
@@ -549,6 +622,7 @@ impl CalendarView {
             },
             series_rule: true,
             asks_notify: false,
+            detail: None,
         };
         self.change_fields(EventKey::of(o), edit, window, cx);
     }
@@ -579,6 +653,7 @@ impl CalendarView {
             },
             series_rule: false,
             asks_notify: false,
+            detail: None,
         };
         let edit = match action {
             PanelAction::Busy => plain(
@@ -590,8 +665,15 @@ impl CalendarView {
                 undo_of("visibility"),
             ),
             PanelAction::Meet => {
-                let changes = if d.join.is_some() || d.conference_pending {
+                let changes = if d.conference || d.conference_pending {
                     fields::meet_removed()
+                } else if !self.row(o.cal).is_some_and(|r| r.allows_meet) {
+                    self.status.write_errors.insert(
+                        "event",
+                        "this calendar's events cannot have Google Meet".into(),
+                    );
+                    cx.notify();
+                    return;
                 } else {
                     match new_event_id() {
                         Ok(id) => fields::meet_added(&id),
@@ -606,6 +688,7 @@ impl CalendarView {
                 };
                 FieldEdit {
                     asks_notify: true,
+                    detail: Some(format!("Remove {}", g.email)),
                     ..plain(fields::guest_removed(&raw, &g.email), undo_of("attendees"))
                 }
             }
@@ -668,8 +751,17 @@ impl CalendarView {
                 return;
             }
             PanelAction::Answer(response) => {
-                self.answer(&o, &raw, response, cx);
+                self.answer(&o, &raw, response, None, cx);
                 return;
+            }
+            PanelAction::ToggleOptional(i) => {
+                let Some(g) = d.guests.get(i) else {
+                    return;
+                };
+                plain(
+                    fields::guest_optional(&raw, &g.email, !g.optional),
+                    undo_of("attendees"),
+                )
             }
             PanelAction::MailGuests => {
                 let to = d.mail_to().join(",");
@@ -706,9 +798,10 @@ impl CalendarView {
         o: &Occurrence,
         raw: &Value,
         response: &'static str,
+        note: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        let Some(changes) = fields::answered(raw, response, None) else {
+        let Some(changes) = fields::answered(raw, response, note) else {
             self.status.write_errors.insert(
                 "event",
                 format!("{} is not an invitation to answer", title_of(o)),
@@ -717,10 +810,12 @@ impl CalendarView {
             return;
         };
         let since = self.next_request;
+        let own = Details::of(raw);
+        let me = own.guests.iter().find(|g| g.is_self);
         let back = fields::answered(
             raw,
-            Details::of(raw).own_response().unwrap_or("needsAction"),
-            None,
+            own.own_response().unwrap_or("needsAction"),
+            note.map(|_| me.and_then(|g| g.comment.as_deref()).unwrap_or("")),
         );
         let key = EventKey::of(o);
         if self.send_change(
@@ -756,6 +851,56 @@ impl CalendarView {
             }];
             self.push_undo(undo, since, SendUpdates::None);
         }
+    }
+
+    /// `E Shift+Y/N/M`: the panel opens at the note field; `Enter` there
+    /// sends the answer with the note.
+    pub(super) fn answer_with_note(
+        &mut self,
+        response: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_selected(None, window, cx);
+        let Some(p) = &mut self.panel else {
+            return;
+        };
+        p.note_for = Some(response);
+        let note = p.note.clone();
+        note.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    /// `Enter` in the note field.
+    fn send_note(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.panel else {
+            return;
+        };
+        let Some(raw) = p.raw.clone() else {
+            return;
+        };
+        // The note goes with the answer chosen (`E Shift+Y/N/M`) or the one
+        // given before; it never makes up an answer.
+        let Some(response) = p.note_for.take().or(match p.details.own_response() {
+            Some("accepted") => Some("accepted"),
+            Some("declined") => Some("declined"),
+            Some("tentative") => Some("tentative"),
+            _ => None,
+        }) else {
+            self.status.write_errors.insert(
+                "event",
+                "answer first (E Shift+Y/N/M, or Yes/No/Maybe), then the note goes with it".into(),
+            );
+            cx.notify();
+            return;
+        };
+        let (key, focus) = (p.key.clone(), p.focus.clone());
+        let Some(o) = self.shown(&key) else {
+            return;
+        };
+        self.answer(&o, &raw, response, Some(text), cx);
+        window.focus(&focus, cx);
+        cx.notify();
     }
 
     /// The event goes to another calendar of the same account
@@ -911,6 +1056,7 @@ pub enum PanelAction {
     Meet,
     AllDay,
     RemoveGuest(usize),
+    ToggleOptional(usize),
     RemoveLink(usize),
     Color(Option<String>),
     Repeat(Repeat),
@@ -1129,7 +1275,8 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
         .flex()
         .flex_col()
         .gap_1()
-        .child(row("Guests", "E P · E Y/N/M · E E"));
+        .child(row("Guests", "E P · E Y/N/M · E ⇧Y note · E F time · E E"));
+    let editable = panel.target.is_ok();
     for (i, g) in d.guests.iter().enumerate() {
         let who = match &g.name {
             Some(n) => format!("{n} <{}>", g.email),
@@ -1141,42 +1288,89 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
             (_, _, true) => " · optional",
             _ => "",
         };
+        let answer = match g.response.as_str() {
+            "accepted" => "Yes",
+            "declined" => "No",
+            "tentative" => "Maybe",
+            _ => "Awaiting",
+        };
         guests = guests.child(
             div()
                 .flex()
-                .items_center()
-                .gap_2()
+                .flex_col()
                 .child(
                     div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .child(format!("{who}{tag}")),
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .overflow_hidden()
+                                .child(format!("{who}{tag}")),
+                        )
+                        .child(div().text_color(p.muted).child(answer))
+                        .when(editable && !g.is_self && !g.organizer, |e| {
+                            e.child(chip(
+                                &p,
+                                if g.optional { "Required" } else { "Optional" }.into(),
+                                cx,
+                                move |v, w, cx| {
+                                    v.panel_action(PanelAction::ToggleOptional(i), w, cx)
+                                },
+                            ))
+                            .child(chip(
+                                &p,
+                                "×".into(),
+                                cx,
+                                move |v, w, cx| v.panel_action(PanelAction::RemoveGuest(i), w, cx),
+                            ))
+                        }),
                 )
-                .child(div().text_color(p.muted).child(g.response.clone()))
-                .when(!g.is_self && !g.organizer, |e| {
-                    e.child(chip(&p, "×".into(), cx, move |v, w, cx| {
-                        v.panel_action(PanelAction::RemoveGuest(i), w, cx)
-                    }))
+                .when_some(g.comment.clone(), |e, c| {
+                    e.child(div().pl_2().text_color(p.muted).child(format!("“{c}”")))
                 }),
         );
     }
-    guests = guests.child(Input::new(&panel.guest));
+    guests = guests.child(
+        div()
+            .key_context(super::PEOPLE_FIELD_CONTEXT)
+            .child(Input::new(&panel.guest)),
+    );
+    if let Some(list) = super::people::suggestions(view, super::people::SearchFor::Guest, &p) {
+        guests = guests.child(list);
+    }
     if d.own_response().is_some() {
-        guests = guests.child(
-            div()
-                .flex()
-                .gap_1()
-                .child(div().text_color(p.muted).child("Going?"))
-                .child(chip(&p, "Yes".into(), cx, |v, w, cx| {
-                    v.panel_action(PanelAction::Answer("accepted"), w, cx)
-                }))
-                .child(chip(&p, "No".into(), cx, |v, w, cx| {
-                    v.panel_action(PanelAction::Answer("declined"), w, cx)
-                }))
-                .child(chip(&p, "Maybe".into(), cx, |v, w, cx| {
-                    v.panel_action(PanelAction::Answer("tentative"), w, cx)
-                })),
-        );
+        guests = guests
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(div().text_color(p.muted).child("Going?"))
+                    .child(chip(&p, "Yes".into(), cx, |v, w, cx| {
+                        v.panel_action(PanelAction::Answer("accepted"), w, cx)
+                    }))
+                    .child(chip(&p, "No".into(), cx, |v, w, cx| {
+                        v.panel_action(PanelAction::Answer("declined"), w, cx)
+                    }))
+                    .child(chip(&p, "Maybe".into(), cx, |v, w, cx| {
+                        v.panel_action(PanelAction::Answer("tentative"), w, cx)
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when_some(panel.note_for, |e, r| {
+                        e.child(div().text_color(p.muted).child(match r {
+                            "accepted" => "Yes, with",
+                            "declined" => "No, with",
+                            _ => "Maybe, with",
+                        }))
+                    })
+                    .child(div().flex_1().child(Input::new(&panel.note))),
+            );
     }
     col = col.child(guests);
     let call = match (&d.join, d.conference_pending) {
@@ -1207,7 +1401,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                                 cx,
                             )
                         }))
-                        .when(d.join.is_some(), |e| {
+                        .when(d.conference, |e| {
                             e.child(chip(&p, "Remove".into(), cx, |v, w, cx| {
                                 v.panel_action(PanelAction::Meet, w, cx)
                             }))
@@ -1285,7 +1479,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
 }
 
 /// A small clickable label.
-fn chip(
+pub(super) fn chip(
     p: &Palette,
     label: String,
     cx: &mut Context<CalendarView>,
@@ -1311,7 +1505,7 @@ fn chip(
 }
 
 /// A list with the row `at` highlighted.
-fn list(p: &Palette, items: Vec<String>, at: usize) -> Div {
+pub(super) fn list(p: &Palette, items: Vec<String>, at: usize) -> Div {
     div()
         .flex()
         .flex_col()

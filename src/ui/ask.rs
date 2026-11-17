@@ -45,6 +45,8 @@ pub enum Asked {
     Fields(Vec<(EventKey, Occurrence, Target)>, Box<FieldEdit>),
     /// Taking back a change the guests were told of.
     Undo(Vec<Planned>),
+    /// A new event with guests (Meet with): whether they get invitations.
+    Invite(Box<super::create::NewMeeting>),
 }
 
 /// The open question.
@@ -60,6 +62,8 @@ pub struct Ask {
     pub forced: Option<Scope>,
     /// Tell the guests by e-mail.
     pub notify: bool,
+    /// What it does beyond the title: who is invited or removed.
+    pub detail: Option<String>,
     pub focus: FocusHandle,
     back: FocusHandle,
 }
@@ -95,6 +99,7 @@ impl CalendarView {
     ) {
         let targets: Vec<&Target> = plan.iter().map(|(_, _, t)| t).collect();
         let asks_notify = edit.asks_notify;
+        let detail = edit.detail.clone();
         self.open_ask(
             Asked::Fields(plan.clone(), Box::new(edit)),
             &targets,
@@ -104,6 +109,7 @@ impl CalendarView {
         if let Some(ask) = &mut self.ask {
             // Guests coming or going: whether to e-mail them is asked.
             ask.guests |= asks_notify;
+            ask.detail = detail;
             if rule_only {
                 ask.recurring = false;
                 ask.forced = Some(Scope::All);
@@ -129,6 +135,53 @@ impl CalendarView {
             scope: Scope::This,
             forced: Some(Scope::This),
             notify: false,
+            detail: None,
+            focus,
+            back,
+        });
+        cx.notify();
+    }
+
+    /// A new event with guests: whether they get invitations by e-mail
+    /// (off unless chosen, as everywhere).
+    pub(super) fn ask_invite(
+        &mut self,
+        meeting: super::create::NewMeeting,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        let back = self.focus_to_return(window, cx);
+        window.focus(&focus, cx);
+        let guests: Vec<String> = meeting.body["attendees"]
+            .as_array()
+            .map(|l| {
+                l.iter()
+                    .filter(|g| g["organizer"] != true)
+                    .filter_map(|g| {
+                        let email = g["email"].as_str()?;
+                        Some(match g["displayName"].as_str() {
+                            Some(n) => format!("{n} <{email}>"),
+                            None => email.to_owned(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let meet = if meeting.body.get("conferenceData").is_some() {
+            ", with Google Meet"
+        } else {
+            ""
+        };
+        let detail = Some(format!("Invite {}{meet}", guests.join(", ")));
+        self.ask = Some(Ask {
+            asked: Asked::Invite(Box::new(meeting)),
+            recurring: false,
+            guests: true,
+            scope: Scope::This,
+            forced: Some(Scope::This),
+            notify: false,
+            detail,
             focus,
             back,
         });
@@ -164,6 +217,7 @@ impl CalendarView {
             scope: Scope::This,
             forced: whole.then_some(Scope::All),
             notify: false,
+            detail: None,
             focus,
             back,
         });
@@ -213,6 +267,7 @@ impl CalendarView {
             (Asked::Fields(plan, edit), Scope::This) => self.commit_fields(plan, *edit, send, cx),
             (Asked::Fields(plan, edit), scope) => self.series_fields(plan, *edit, scope, send, cx),
             (Asked::Undo(writes), _) => self.send_back(writes, send, cx),
+            (Asked::Invite(meeting), _) => self.insert_meeting(*meeting, send, cx),
             (asked, scope) => self.series_change(asked, scope, send, cx),
         }
         cx.notify();
@@ -256,6 +311,10 @@ impl CalendarView {
             }
             Asked::Undo(writes) => {
                 self.send_back(writes, send, cx);
+                return;
+            }
+            Asked::Invite(meeting) => {
+                self.insert_meeting(*meeting, send, cx);
                 return;
             }
         };
@@ -708,17 +767,20 @@ impl CalendarView {
             Asked::Times(plan) => plan.len(),
             Asked::Delete(plan) | Asked::Fields(plan, _) => plan.len(),
             Asked::Undo(writes) => writes.len().min(1),
+            Asked::Invite(_) => 1,
         };
         let verb = match ask.asked {
             Asked::Times(_) | Asked::Fields(..) => "Change",
             Asked::Delete(_) => "Delete",
             Asked::Undo(_) => "Undo",
+            Asked::Invite(_) => "Create",
         };
         let what = if count == 1 {
             match &ask.asked {
                 Asked::Times(plan) => title_of(&plan[0].1),
                 Asked::Delete(plan) | Asked::Fields(plan, _) => title_of(&plan[0].1),
                 Asked::Undo(writes) => writes[0].title.clone(),
+                Asked::Invite(m) => m.shown_title(),
             }
         } else {
             format!("{count} events")
@@ -752,7 +814,8 @@ impl CalendarView {
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("{verb} {what}")),
-            );
+            )
+            .when_some(ask.detail.clone(), |e, d| e.child(div().child(d)));
         if ask.forced == Some(Scope::All) && !matches!(ask.asked, Asked::Fields(..)) {
             panel = panel.child(
                 div()

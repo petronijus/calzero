@@ -860,6 +860,46 @@ impl Store {
             )
             .optional()?)
     }
+
+    /// The people the stored events had as guests, met most often first:
+    /// the guest field's suggestions as the user types. Not the accounts
+    /// themselves, not rooms, not cancelled events.
+    pub fn people_met(&self, limit: usize) -> Result<Vec<crate::people::Found>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT lower(json_extract(a.value, '$.email')) AS email,
+                    max(json_extract(a.value, '$.displayName')),
+                    count(*), max(e.start_utc)
+               FROM events e, json_each(e.raw, '$.attendees') a
+              WHERE e.guests > 0 AND e.status != 'cancelled'
+                AND json_extract(a.value, '$.self') IS NOT 1
+                AND json_extract(a.value, '$.resource') IS NOT 1
+                AND email IS NOT NULL
+                AND email NOT IN (SELECT lower(email) FROM accounts)
+              GROUP BY email
+              ORDER BY count(*) DESC, max(e.start_utc) DESC
+              LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            let email: String = r.get(0)?;
+            let name: Option<String> = r.get(1)?;
+            let met: i64 = r.get(2)?;
+            let last: Option<i64> = r.get(3)?;
+            Ok((email, name, met, last))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (email, name, met, last) = row?;
+            if !crate::people::is_email(&email) {
+                continue;
+            }
+            out.push(crate::people::Found {
+                met: u32::try_from(met).unwrap_or(u32::MAX),
+                last_met: last.and_then(|s| Timestamp::from_second(s).ok()),
+                ..crate::people::Found::new(&email, name.as_deref(), crate::people::Source::Recent)
+            });
+        }
+        Ok(out)
+    }
 }
 
 // ── internals ───────────────────────────────────────────────────────────

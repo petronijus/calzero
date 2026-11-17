@@ -147,6 +147,10 @@ pub struct CalendarView {
     pub(super) event_drag: Option<EventDrag>,
     /// The event panel, while it is open (`panel.rs`).
     pub(super) panel: Option<EventPanel>,
+    /// Suggestions, other people's time and Meet with (`people.rs`).
+    pub(super) people: super::people::People,
+    /// An event's context menu (`menu.rs`).
+    pub(super) menu: Option<super::menu::EventMenu>,
     /// The events `Ctrl+C`/`Ctrl+X` kept (`clip.rs`).
     pub(super) clipboard: Vec<chronos::view::occurrence::Occurrence>,
     /// The day and exact minute under the mouse on the grid, for `Ctrl+V`.
@@ -249,7 +253,10 @@ impl CalendarView {
                 let _ = commands.try_send(Command::Activity(activity));
             }
         });
+        let (answers, answered) = async_channel::unbounded();
         let mut this = Self {
+            people: super::people::People::new(answers),
+            menu: None,
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle(),
             system_zone: zone.clone(),
@@ -318,6 +325,13 @@ impl CalendarView {
             _go_to_subscription: None,
         };
         this._tasks.push(cx.spawn(async move |this, cx| {
+            while let Ok(answer) = answered.recv().await {
+                if this.update(cx, |v, cx| v.on_answer(answer, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+        this._tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(CLOCK_TICK).await;
                 if this.update(cx, |v, cx| v.tick_clock(cx)).is_err() {
@@ -381,8 +395,11 @@ impl CalendarView {
             if ok.is_err() {
                 return;
             }
-            let unpolled = adding.await;
+            let (unpolled, added) = adding.await;
             let _ = this.update(cx, |v, cx| {
+                for a in added {
+                    v.start_lookups(a.email, a.client, a.refresh, cx);
+                }
                 for u in unpolled {
                     match u.account {
                         Some(a) if u.needs_sign_in => {
@@ -446,6 +463,8 @@ impl CalendarView {
     /// reveals) from the store, off the UI thread. A reload asked for while
     /// one runs follows it.
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
+        // Other people's time follows the days shown.
+        self.ask_overlay(false, cx);
         let Some(library) = self.library.clone() else {
             return;
         };
@@ -836,11 +855,8 @@ impl CalendarView {
         };
         // The event panel takes the right of the window: the days fit
         // beside it.
-        let panel = if self.panel.is_some() {
-            super::panel::PANEL_PX
-        } else {
-            0.0
-        };
+        let panel = (u8::from(self.panel.is_some()) + u8::from(self.people.side.is_some())) as f32
+            * super::panel::PANEL_PX;
         (f32::from(window.viewport_size().width) - sidebar - panel).max(1.0)
     }
 
@@ -1121,6 +1137,8 @@ impl Render for CalendarView {
         let draft = super::create::panel(self, cx);
         let ask = self.ask_panel(cx);
         let event_panel = super::panel::render(self, cx);
+        let side = super::people::render_side(self, cx);
+        let menu = super::menu::render(self, cx);
         div()
             .relative()
             .on_action(cx.listener(|v, _: &ShowDay, _, cx| v.show(ViewKind::Days(1), cx)))
@@ -1280,6 +1298,31 @@ impl Render for CalendarView {
             .on_action(cx.listener(|v, _: &CloseTimeZones, w, cx| v.close_zones(w, cx)))
             .on_action(cx.listener(|v, _: &ClosePicker, w, cx| v.close_picker(true, w, cx)))
             .on_action(cx.listener(|v, _: &CreateEvent, w, cx| v.create_by_key(w, cx)))
+            .on_action(cx.listener(|v, _: &GuestOverlay, _, cx| v.toggle_guest_overlay(cx)))
+            .on_action(cx.listener(|v, _: &MeetWith, w, cx| {
+                v.open_side(super::people::SideMode::MeetWith, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &Teammates, w, cx| {
+                v.open_side(super::people::SideMode::Teammates, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &PeopleUp, w, cx| v.people_key(-1, w, cx)))
+            .on_action(cx.listener(|v, _: &PeopleDown, w, cx| v.people_key(1, w, cx)))
+            .on_action(cx.listener(|v, _: &PeopleEscape, w, cx| v.people_key_escape(w, cx)))
+            .on_action(cx.listener(|v, _: &MeetShorter, _, cx| v.side_length(-15, cx)))
+            .on_action(cx.listener(|v, _: &MenuUp, _, cx| v.menu_step(-1, cx)))
+            .on_action(cx.listener(|v, _: &MenuDown, _, cx| v.menu_step(1, cx)))
+            .on_action(cx.listener(|v, _: &MenuEnter, w, cx| v.menu_take(None, w, cx)))
+            .on_action(cx.listener(|v, _: &MenuEscape, w, cx| v.menu_close(w, cx)))
+            .on_action(cx.listener(|v, _: &MeetLonger, _, cx| v.side_length(15, cx)))
+            .on_action(
+                cx.listener(|v, _: &AnswerYesNote, w, cx| v.answer_with_note("accepted", w, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &AnswerNoNote, w, cx| v.answer_with_note("declined", w, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &AnswerMaybeNote, w, cx| v.answer_with_note("tentative", w, cx)),
+            )
             .child(drag_watch(cx))
             .on_action(cx.listener(|v, _: &CancelDraft, w, cx| v.cancel_draft(w, cx)))
             .on_action(
@@ -1376,7 +1419,9 @@ impl Render for CalendarView {
             .children(zones)
             .children(picker)
             .children(event_panel)
+            .children(side)
             .children(draft)
             .children(ask)
+            .children(menu)
     }
 }

@@ -204,6 +204,7 @@ impl CalendarView {
             }
         };
         let email = signed.email.clone();
+        let (client, refresh) = (signed.client.clone(), signed.refresh.clone());
         let api = GoogleCalendar::connect(signed.client, signed.refresh);
         let handed = self.commands.as_ref().is_some_and(|c| {
             c.try_send(Command::AddAccount {
@@ -223,6 +224,7 @@ impl CalendarView {
             cx.notify();
             return;
         }
+        self.start_lookups(email.clone(), client, refresh, cx);
         // A sign-in that worked used the keyring, so a start-up keyring
         // problem is over too.
         self.status.problems.remove(&Some(email.clone()));
@@ -280,6 +282,7 @@ impl CalendarView {
     ) {
         match result {
             Ok(()) => {
+                self.forget_lookups(&account);
                 self.status.account_order.retain(|a| *a != account);
                 self.status.accounts.remove(&account);
                 self.status.problems.remove(&Some(account.clone()));

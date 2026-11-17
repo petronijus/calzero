@@ -12,6 +12,9 @@
 //! The transport and the credentials are traits so that sync can be
 //! tested against a scripted Google without a network.
 
+pub mod people;
+#[cfg(test)]
+pub(crate) mod scripted;
 pub mod write;
 
 use std::collections::HashSet;

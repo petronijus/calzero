@@ -418,6 +418,8 @@ fn day_column(
                 .bg(c.p.hour_line),
         );
     }
+    // Other people's time, under the user's own events.
+    col = col.children(super::people::overlay_blocks(c.view, d, c.hour_px));
     let items = c.items;
     col = col.children(blocks.iter().map(|b| block(c, b, &items[b.item], cx)));
     col = col.children(

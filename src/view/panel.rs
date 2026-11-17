@@ -48,6 +48,8 @@ pub struct Guest {
     pub is_self: bool,
     pub optional: bool,
     pub resource: bool,
+    /// The note they gave with their answer.
+    pub comment: Option<String>,
 }
 
 /// Who sees the event's details.
@@ -93,8 +95,12 @@ pub struct Details {
     pub description: String,
     pub location: String,
     pub guests: Vec<Guest>,
-    /// The video call's join link.
+    /// The video call's join link: the event's call, else a call link in
+    /// its location or description.
     pub join: Option<String>,
+    /// The event has a call of its own (`conferenceData`, `hangoutLink`),
+    /// not just a link in its text: only that one can be removed.
+    pub conference: bool,
     /// A video call is being set up (Google answers it asynchronously).
     pub conference_pending: bool,
     pub reminders: Reminders,
@@ -141,12 +147,19 @@ impl Details {
                             is_self: flag(a, "self"),
                             optional: flag(a, "optional"),
                             resource: flag(a, "resource"),
+                            comment: a
+                                .get("comment")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|c| !c.is_empty())
+                                .map(str::to_owned),
                         })
                     })
                     .collect()
             })
             .unwrap_or_default();
-        let conference = raw.get("conferenceData");
+        let conference = raw.get("conferenceData").filter(|c| !c.is_null());
+        let has_conference = conference.is_some() || raw.get("hangoutLink").is_some();
         let join = raw
             .get("hangoutLink")
             .and_then(Value::as_str)
@@ -160,7 +173,9 @@ impl Details {
                     .get("uri")?
                     .as_str()
                     .map(str::to_owned)
-            });
+            })
+            .or_else(|| call_link(&text("location")))
+            .or_else(|| call_link(&text("description")));
         let conference_pending = conference
             .and_then(|c| c.get("createRequest"))
             .and_then(|r| r.get("status"))
@@ -210,6 +225,7 @@ impl Details {
             location: text("location"),
             guests,
             join,
+            conference: has_conference,
             conference_pending,
             reminders,
             busy: raw.get("transparency").and_then(Value::as_str) != Some("transparent"),
@@ -258,6 +274,74 @@ impl Details {
     }
 }
 
+/// Video call services whose links are recognised in an event's location
+/// and description: `(host, name)`. A host matches itself and its
+/// subdomains (`us02web.zoom.us`).
+pub const CALL_SERVICES: [(&str, &str); 10] = [
+    ("meet.google.com", "Google Meet"),
+    ("zoom.us", "Zoom"),
+    ("zoom.com", "Zoom"),
+    ("teams.microsoft.com", "Microsoft Teams"),
+    ("teams.live.com", "Microsoft Teams"),
+    ("webex.com", "Webex"),
+    ("whereby.com", "Whereby"),
+    ("around.co", "Around"),
+    ("bluejeans.com", "BlueJeans"),
+    ("doxy.me", "doxy.me"),
+];
+
+/// The first video call link in `text` (a location, a description; HTML
+/// descriptions too), when its host is one of [`CALL_SERVICES`].
+pub fn call_link(text: &str) -> Option<String> {
+    let mut rest = text;
+    while let Some(at) = rest.find("https://") {
+        let tail = &rest[at..];
+        let end = tail
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']'))
+            .unwrap_or(tail.len());
+        let url = tail[..end].trim_end_matches(['.', ',', ';']);
+        if call_service(url).is_some() {
+            return Some(url.to_owned());
+        }
+        rest = &tail[end.max(8)..];
+    }
+    None
+}
+
+/// The service a call link belongs to.
+pub fn call_service(url: &str) -> Option<&'static str> {
+    let authority = url
+        .strip_prefix("https://")?
+        .split(['/', '?', '#'])
+        .next()?;
+    // A link anyone can put in an invitation: nothing that makes a
+    // browser read another host than the one shown (`\` is a `/` to a
+    // browser, `@` ends a user part, `%` hides either).
+    if authority.contains(['\\', '@', '%']) || authority.is_empty() {
+        return None;
+    }
+    let host = authority.to_ascii_lowercase();
+    CALL_SERVICES
+        .iter()
+        .find(|(h, _)| host == *h || host.ends_with(&format!(".{h}")))
+        .map(|(_, name)| *name)
+}
+
+/// The guest list with `email` marked optional (or required again).
+pub fn guest_optional(raw: &Value, email: &str, optional: bool) -> Value {
+    let mut list = attendees(raw);
+    for a in &mut list {
+        if same_email(a, email) {
+            if optional {
+                a["optional"] = json!(true);
+            } else if let Some(m) = a.as_object_mut() {
+                m.remove("optional");
+            }
+        }
+    }
+    json!({"attendees": list})
+}
+
 /// `{field: text}`; an empty text clears the field.
 pub fn text_change(field: &str, text: &str) -> Value {
     let mut m = Map::new();
@@ -268,11 +352,14 @@ pub fn text_change(field: &str, text: &str) -> Value {
 /// The guest list with `email` added (`None` when it is not an e-mail
 /// address or is invited already). The others stay as they were.
 pub fn guest_added(raw: &Value, email: &str) -> Option<Value> {
+    guest_added_as(raw, email, None)
+}
+
+/// [`guest_added`] with the name the suggestion showed (Google shows its
+/// own when it knows the address).
+pub fn guest_added_as(raw: &Value, email: &str, name: Option<&str>) -> Option<Value> {
     let email = email.trim();
-    let valid = email
-        .split_once('@')
-        .is_some_and(|(user, host)| !user.is_empty() && host.contains('.') && !email.contains(' '));
-    if !valid {
+    if !crate::people::is_email(email) {
         return None;
     }
     let mut list = attendees(raw);
@@ -289,7 +376,11 @@ pub fn guest_added(raw: &Value, email: &str) -> Option<Value> {
     {
         list.push(json!({"email": organizer, "organizer": true, "responseStatus": "accepted"}));
     }
-    list.push(json!({"email": email}));
+    let mut guest = json!({"email": email});
+    if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
+        guest["displayName"] = json!(n);
+    }
+    list.push(guest);
     Some(json!({"attendees": list}))
 }
 
@@ -845,5 +936,57 @@ mod tests {
             text_change("location", "  Hall "),
             json!({"location": "Hall"})
         );
+    }
+
+    #[test]
+    fn call_links_are_found_in_location_and_description() {
+        assert_eq!(
+            call_link("Room 4 / https://us02web.zoom.us/j/123?pwd=x."),
+            Some("https://us02web.zoom.us/j/123?pwd=x".into())
+        );
+        assert_eq!(
+            call_link("<a href=\"https://teams.microsoft.com/l/meetup-join/19%3a\">Join</a>"),
+            Some("https://teams.microsoft.com/l/meetup-join/19%3a".into())
+        );
+        assert_eq!(
+            call_link("https://example.com/x https://meet.google.com/abc-defg-hij"),
+            Some("https://meet.google.com/abc-defg-hij".into())
+        );
+        assert_eq!(call_link("https://notzoom.us/j/1"), None);
+        assert_eq!(call_service("https://evil.example\\.zoom.us/j/1"), None);
+        assert_eq!(call_service("https://zoom.us@evil.example/j/1"), None);
+        assert_eq!(call_service("https://evil.example%2f.zoom.us/j/1"), None);
+        let text_only = Details::of(&json!({"location": "https://zoom.us/j/9"}));
+        assert!(text_only.join.is_some() && !text_only.conference);
+        assert_eq!(call_link("no link"), None);
+        assert_eq!(call_service("https://acme.webex.com/meet/x"), Some("Webex"));
+        let raw =
+            json!({"location": "https://zoom.us/j/9", "description": "https://meet.google.com/x"});
+        assert_eq!(
+            Details::of(&raw).join.as_deref(),
+            Some("https://zoom.us/j/9")
+        );
+        let raw =
+            json!({"hangoutLink": "https://meet.google.com/a", "location": "https://zoom.us/j/9"});
+        assert_eq!(
+            Details::of(&raw).join.as_deref(),
+            Some("https://meet.google.com/a")
+        );
+    }
+
+    #[test]
+    fn guests_turn_optional_and_back_and_notes_are_read() {
+        let raw = json!({"attendees": [
+            {"email": "a@x.cz", "responseStatus": "declined", "comment": " Ill "},
+            {"email": "b@x.cz", "optional": true},
+        ]});
+        let d = Details::of(&raw);
+        assert_eq!(d.guests[0].comment.as_deref(), Some("Ill"));
+        assert_eq!(d.guests[1].comment, None);
+        let opt = guest_optional(&raw, "A@x.cz", true);
+        assert_eq!(opt["attendees"][0]["optional"], json!(true));
+        assert_eq!(opt["attendees"][0]["comment"], json!(" Ill "));
+        let req = guest_optional(&raw, "b@x.cz", false);
+        assert!(req["attendees"][1].get("optional").is_none());
     }
 }

@@ -9,6 +9,8 @@ pub mod event;
 pub mod google;
 mod http;
 pub mod layout;
+pub mod lookup;
+pub mod people;
 pub mod recurrence;
 pub mod secrets;
 pub mod series;

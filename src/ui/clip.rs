@@ -62,7 +62,14 @@ impl CalendarView {
         let zone = self.row(calendar).and_then(|r| r.time_zone.clone());
         let body = edit::duplicate_body(raw, &time, zone.as_deref());
         let title = o.summary.clone().unwrap_or_default();
-        let id = self.send_insert(calendar, body, time, title, cx)?;
+        let id = self.send_insert(
+            calendar,
+            body,
+            time,
+            title,
+            chronos::google::write::SendUpdates::None,
+            cx,
+        )?;
         undo.push(Planned {
             key: EventKey {
                 cal: calendar,

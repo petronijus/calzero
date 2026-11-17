@@ -54,6 +54,8 @@ pub struct CalendarRow {
     pub is_primary: bool,
     /// The calendar's own zone, for an event that has none.
     pub time_zone: Option<String>,
+    /// Its events may have a Google Meet call.
+    pub allows_meet: bool,
 }
 
 /// What the views show for a range of days.
@@ -220,6 +222,7 @@ impl Library {
                     calendar_id: c.entry.id.clone(),
                     is_primary: c.entry.primary,
                     time_zone: c.entry.time_zone.clone(),
+                    allows_meet: c.entry.allows_meet(),
                 });
             }
             let mut occurrences = occurrences(
@@ -238,6 +241,16 @@ impl Library {
                 occurrences,
             })
         })?)
+    }
+
+    /// The people the stored events had as guests (the guest field's
+    /// first suggestions). Blocking: call on the background executor.
+    pub fn people_met(&self, limit: usize) -> Vec<chronos::people::Found> {
+        let store = self
+            .store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        store.people_met(limit).unwrap_or_default()
     }
 
     /// The JSON Google sent for an event, for a duplicate. Blocking: call
@@ -387,19 +400,34 @@ pub struct Unpolled {
     pub problem: String,
 }
 
+/// An account handed to the poller, for its lookup workers too.
+pub struct Added {
+    pub email: String,
+    pub client: OAuthClient,
+    pub refresh: chronos::secrets::RefreshToken,
+}
+
 /// Reads each account's refresh token from the keyring and hands the
 /// account to the poller. Returns the accounts that could not be added
-/// (no token, keyring error, no OAuth client in this build).
-pub async fn add_accounts(accounts: Vec<String>, commands: Sender<Command>) -> Vec<Unpolled> {
+/// (no token, keyring error, no OAuth client in this build) and the ones
+/// that were.
+pub async fn add_accounts(
+    accounts: Vec<String>,
+    commands: Sender<Command>,
+) -> (Vec<Unpolled>, Vec<Added>) {
     let mut unpolled = Vec::new();
+    let mut added = Vec::new();
     let keyring = match TokenStore::connect().await {
         Ok(k) => k,
         Err(e) => {
-            return vec![Unpolled {
-                account: None,
-                needs_sign_in: false,
-                problem: format!("keyring unavailable: {e}"),
-            }];
+            return (
+                vec![Unpolled {
+                    account: None,
+                    needs_sign_in: false,
+                    problem: format!("keyring unavailable: {e}"),
+                }],
+                Vec::new(),
+            );
         }
     };
     for email in accounts {
@@ -433,16 +461,24 @@ pub async fn add_accounts(accounts: Vec<String>, commands: Sender<Command>) -> V
                 continue;
             }
         };
-        let api = GoogleCalendar::connect(client, refresh);
+        let api = GoogleCalendar::connect(client.clone(), refresh.clone());
         if commands
-            .send(Command::AddAccount { email, api })
+            .send(Command::AddAccount {
+                email: email.clone(),
+                api,
+            })
             .await
             .is_err()
         {
             break;
         }
+        added.push(Added {
+            email,
+            client,
+            refresh,
+        });
     }
-    unpolled
+    (unpolled, added)
 }
 
 /// A sign-in on its way: the page to open, and the wait for the browser.
@@ -468,12 +504,19 @@ pub trait AccountOps {
     /// with `revoke` (see [`account::sign_out`]); its data is the
     /// poller's to delete.
     fn sign_out(&self, account: String, revoke: bool) -> BoxFuture<Result<(), String>>;
+    /// Whether a signed-in account gets lookup workers that ask Google
+    /// about people (`false` in the UI tests: nothing reaches Google).
+    fn looks_up(&self) -> bool;
 }
 
 /// Google's consent page, the keyring and Google's revoke endpoint.
 pub struct GoogleAccounts;
 
 impl AccountOps for GoogleAccounts {
+    fn looks_up(&self) -> bool {
+        true
+    }
+
     fn start_sign_in(
         &self,
         kind: ClientKind,

@@ -74,6 +74,8 @@ pub struct FieldEdit {
     pub series_rule: bool,
     /// Guests come or go: whether they are e-mailed is always asked.
     pub asks_notify: bool,
+    /// What the question says it does beyond the title ("Invite …").
+    pub detail: Option<String>,
 }
 
 /// One write, prepared: to take a change back (`Ctrl+Z`), or a delete

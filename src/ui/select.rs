@@ -101,6 +101,9 @@ impl CalendarView {
     /// `Esc` on the grid: lets go of the selection; with nothing selected,
     /// comes back from travel.
     pub(super) fn escape_grid(&mut self, cx: &mut Context<Self>) {
+        if self.hide_overlay(cx) {
+            return;
+        }
         if self.selection.is_empty() {
             self.travel_back(cx);
         } else {
@@ -139,11 +142,18 @@ pub(super) fn event_handlers(
     o: &chronos::view::occurrence::Occurrence,
     cx: &mut Context<CalendarView>,
 ) -> Div {
-    let (press, hover) = (EventKey::of(o), EventKey::of(o));
+    let (press, hover, menu) = (EventKey::of(o), EventKey::of(o), EventKey::of(o));
     e.on_mouse_down(
         MouseButton::Left,
         cx.listener(move |v, ev: &MouseDownEvent, w, cx| {
             v.event_press(press.clone(), ev, w, cx);
+            cx.stop_propagation();
+        }),
+    )
+    .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |v, ev: &MouseDownEvent, w, cx| {
+            v.open_event_menu(menu.clone(), ev.position, w, cx);
             cx.stop_propagation();
         }),
     )

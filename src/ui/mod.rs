@@ -10,8 +10,10 @@ mod create;
 mod data;
 mod drag;
 mod edit;
+mod menu;
 mod month;
 mod panel;
+mod people;
 mod select;
 mod sidebar;
 mod style;
@@ -46,6 +48,9 @@ pub const ZONES_CONTEXT: &str = "TimeZones";
 pub const ZONE_PICKER_CONTEXT: &str = "ZonePicker";
 /// The key context of the accounts dialog.
 pub const ACCOUNTS_CONTEXT: &str = "Accounts";
+/// Around a field that takes people (the panel's guests, Meet with,
+/// teammates): `↑`/`↓` choose a suggestion.
+pub const PEOPLE_FIELD_CONTEXT: &str = "PeopleField";
 
 actions!(
     chronos,
@@ -170,6 +175,21 @@ actions!(
         AnswerMaybe,
         MailGuests,
         OpenInGoogle,
+        AnswerYesNote,
+        AnswerNoNote,
+        AnswerMaybeNote,
+        GuestOverlay,
+        MeetWith,
+        Teammates,
+        PeopleUp,
+        PeopleDown,
+        PeopleEscape,
+        MeetShorter,
+        MeetLonger,
+        MenuUp,
+        MenuDown,
+        MenuEnter,
+        MenuEscape,
         Quit,
     ]
 );
@@ -185,6 +205,9 @@ fn key_bindings() -> Vec<KeyBinding> {
     let ask = Some(ASK_CONTEXT);
     // The panel's own keys, never while one of its fields takes text.
     let panel_keys = Some("EventPanel && !Input");
+    // Inside a people field: before the field's own keys.
+    let people_field = Some("PeopleField > Input");
+    let menu = Some(menu::MENU_CONTEXT);
     vec![
         KeyBinding::new("1", ShowDay, grid),
         KeyBinding::new("d", ShowDay, grid),
@@ -334,6 +357,26 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("up", PanelUp, panel_keys),
         KeyBinding::new("down", PanelDown, panel_keys),
         KeyBinding::new("enter", PanelEnter, panel_keys),
+        // People.
+        KeyBinding::new("e f", GuestOverlay, grid),
+        KeyBinding::new("e f", GuestOverlay, panel_keys),
+        KeyBinding::new("e shift-y", AnswerYesNote, grid),
+        KeyBinding::new("e shift-y", AnswerYesNote, panel_keys),
+        KeyBinding::new("e shift-n", AnswerNoNote, grid),
+        KeyBinding::new("e shift-n", AnswerNoNote, panel_keys),
+        KeyBinding::new("e shift-m", AnswerMaybeNote, grid),
+        KeyBinding::new("e shift-m", AnswerMaybeNote, panel_keys),
+        KeyBinding::new("f", MeetWith, grid),
+        KeyBinding::new("p", Teammates, grid),
+        KeyBinding::new("up", PeopleUp, people_field),
+        KeyBinding::new("down", PeopleDown, people_field),
+        KeyBinding::new("escape", PeopleEscape, people_field),
+        KeyBinding::new("ctrl-up", MeetShorter, people_field),
+        KeyBinding::new("ctrl-down", MeetLonger, people_field),
+        KeyBinding::new("up", MenuUp, menu),
+        KeyBinding::new("down", MenuDown, menu),
+        KeyBinding::new("enter", MenuEnter, menu),
+        KeyBinding::new("escape", MenuEscape, menu),
         KeyBinding::new("ctrl-j", JoinCall, grid),
         KeyBinding::new("ctrl-j", JoinCall, panel_keys),
         KeyBinding::new("alt-up", EventsEarlier, grid),

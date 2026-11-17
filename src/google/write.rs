@@ -128,8 +128,13 @@ impl<T: Transport, C: Credentials> CalendarApi<T, C> {
             ));
         };
         body.insert("id".into(), Value::String(id.to_owned()));
+        // A video call to set up says so, or Google ignores it.
+        let call = body.contains_key("conferenceData");
         let body = Value::Object(body);
-        let query = query_string(&[("sendUpdates", Some(send.as_str()))]);
+        let query = query_string(&[
+            ("sendUpdates", Some(send.as_str())),
+            ("conferenceDataVersion", call.then_some("1")),
+        ]);
         let url = format!(
             "{API_BASE}/calendars/{}/events?{query}",
             path_segment(calendar_id)
@@ -262,72 +267,11 @@ impl<T: Transport, C: Credentials> CalendarApi<T, C> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
-    use std::sync::{Arc, Mutex};
 
     use serde_json::json;
 
     use super::*;
-    use crate::auth::{self, AccessToken};
-    use crate::google::{Response, RetryPolicy, test_token};
-
-    /// Answers in order; every request is logged.
-    #[derive(Default)]
-    struct Scripted {
-        replies: Mutex<VecDeque<Response>>,
-        sent: Mutex<Vec<Outgoing>>,
-        gets: Mutex<Vec<String>>,
-    }
-
-    impl Scripted {
-        fn new(replies: Vec<(u16, Value)>) -> Arc<Self> {
-            Arc::new(Self {
-                replies: Mutex::new(
-                    replies
-                        .into_iter()
-                        .map(|(status, body)| Response {
-                            status,
-                            body: body.to_string(),
-                            retry_after: None,
-                        })
-                        .collect(),
-                ),
-                ..Self::default()
-            })
-        }
-
-        fn next(&self) -> Response {
-            self.replies
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("no answer scripted")
-        }
-    }
-
-    impl Transport for Arc<Scripted> {
-        async fn get(&self, url: String, _: String) -> Result<Response, ureq::Error> {
-            self.gets.lock().unwrap().push(url);
-            Ok(self.next())
-        }
-
-        async fn send(&self, request: Outgoing, _: String) -> Result<Response, ureq::Error> {
-            self.sent.lock().unwrap().push(request);
-            Ok(self.next())
-        }
-    }
-
-    struct Token;
-
-    impl Credentials for Token {
-        async fn access_token(&mut self, _: bool) -> Result<AccessToken, auth::Error> {
-            Ok(test_token("t"))
-        }
-    }
-
-    fn api(google: &Arc<Scripted>) -> CalendarApi<Arc<Scripted>, Token> {
-        CalendarApi::new(Arc::clone(google), Token).with_retry(RetryPolicy::IMMEDIATE)
-    }
+    use crate::google::scripted::{Scripted, api};
 
     fn error(status: u16, reason: &str) -> (u16, Value) {
         (

@@ -217,6 +217,45 @@ pub fn to_google(time: &DraftTime, title: &str) -> Value {
     body
 }
 
+/// `body` with `guests` invited (`(e-mail, name)`) and, when
+/// `call_request` names a request, a Google Meet call set up for it. The
+/// organiser (`organizer`, the event's calendar) goes on the list too,
+/// as having accepted, the way Google's own clients make a meeting.
+pub fn with_guests(
+    body: &mut Value,
+    organizer: &str,
+    guests: &[(String, Option<String>)],
+    call_request: Option<&str>,
+) {
+    let mut list = Vec::new();
+    if crate::people::is_email(organizer) {
+        list.push(json!({"email": organizer, "organizer": true, "responseStatus": "accepted"}));
+    }
+    for (email, name) in guests {
+        if email.eq_ignore_ascii_case(organizer)
+            || list.iter().any(|g| {
+                g["email"]
+                    .as_str()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(email))
+            })
+        {
+            continue;
+        }
+        let mut g = json!({"email": email});
+        if let Some(n) = name {
+            g["displayName"] = json!(n);
+        }
+        list.push(g);
+    }
+    body["attendees"] = Value::Array(list);
+    if let Some(id) = call_request {
+        body["conferenceData"] = json!({"createRequest": {
+            "requestId": id,
+            "conferenceSolutionKey": {"type": "hangoutsMeet"},
+        }});
+    }
+}
+
 /// The draft moved later (`minutes` < 0: earlier), keeping its length;
 /// an all-day draft moves by whole days (`minutes` / 1440).
 pub fn shift(time: &DraftTime, minutes: i64) -> Option<DraftTime> {
@@ -589,5 +628,40 @@ mod tests {
             Some(CalendarKey::for_test(2))
         );
         assert_eq!(default_calendar(&[c(1, true, true, false)]), None);
+    }
+
+    #[test]
+    fn a_meeting_lists_the_organiser_and_each_guest_once() {
+        let mut body = json!({"summary": "Sync"});
+        with_guests(
+            &mut body,
+            "me@x.cz",
+            &[
+                ("a@x.cz".into(), Some("Anna".into())),
+                ("A@x.cz".into(), None),
+                ("ME@x.cz".into(), None),
+            ],
+            Some("req1"),
+        );
+        assert_eq!(
+            body["attendees"],
+            json!([
+                {"email": "me@x.cz", "organizer": true, "responseStatus": "accepted"},
+                {"email": "a@x.cz", "displayName": "Anna"},
+            ])
+        );
+        assert_eq!(body["conferenceData"]["createRequest"]["requestId"], "req1");
+        let mut plain = json!({});
+        with_guests(
+            &mut plain,
+            "c_group@group.calendar.google.com",
+            &[("b@x.cz".into(), None)],
+            None,
+        );
+        assert_eq!(
+            plain["attendees"][0]["email"],
+            "c_group@group.calendar.google.com"
+        );
+        assert!(plain.get("conferenceData").is_none());
     }
 }

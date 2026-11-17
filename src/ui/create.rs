@@ -51,9 +51,31 @@ pub struct Draft {
     pub time: DraftTime,
     pub calendar: CalendarKey,
     pub input: Entity<InputState>,
+    /// Guests it is made with (Meet with); with them comes a Google Meet
+    /// call, and creating it asks whether to e-mail invitations.
+    pub guests: Vec<chronos::people::Found>,
     /// Where the keyboard returns when it closes.
     back: FocusHandle,
     _subscription: Subscription,
+}
+
+/// A new event with guests, waiting for the answer whether to invite
+/// them by e-mail.
+pub struct NewMeeting {
+    pub calendar: CalendarKey,
+    pub body: serde_json::Value,
+    pub time: EventTime,
+    pub title: String,
+}
+
+impl NewMeeting {
+    pub fn shown_title(&self) -> String {
+        if self.title.is_empty() {
+            "the new event".into()
+        } else {
+            format!("“{}”", self.title)
+        }
+    }
 }
 
 /// A new event sent to Google, not answered yet.
@@ -143,6 +165,17 @@ impl CalendarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_draft_with(time, Vec::new(), window, cx);
+    }
+
+    /// Opens a draft for `time` with `guests` (Meet with).
+    pub(super) fn open_draft_with(
+        &mut self,
+        time: DraftTime,
+        guests: Vec<chronos::people::Found>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Nothing typed may be thrown away at the end: no draft until a
         // write can go out.
         if !self.status.accounts_ready || self.commands.is_none() {
@@ -177,6 +210,7 @@ impl CalendarView {
             time,
             calendar,
             input,
+            guests,
             back,
             _subscription: subscription,
         });
@@ -212,6 +246,7 @@ impl CalendarView {
 
     /// `Esc` in the draft: nothing is sent.
     pub(super) fn cancel_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_draft_overlay();
         if let Some(draft) = self.draft.take() {
             window.focus(&draft.back, cx);
             cx.notify();
@@ -225,12 +260,41 @@ impl CalendarView {
             return;
         };
         window.focus(&draft.back, cx);
+        self.drop_draft_overlay();
         let title = draft.input.read(cx).value().trim().to_owned();
-        let body = create::to_google(&draft.time, &title);
+        let mut body = create::to_google(&draft.time, &title);
+        if !draft.guests.is_empty() {
+            let organizer = self
+                .row(draft.calendar)
+                .map(|r| r.calendar_id.clone())
+                .unwrap_or_default();
+            let names: Vec<(String, Option<String>)> = draft
+                .guests
+                .iter()
+                .map(|g| (g.email.clone(), g.name.clone()))
+                .collect();
+            let meet = self.row(draft.calendar).is_some_and(|r| r.allows_meet);
+            let request = new_event_id().ok().filter(|_| meet);
+            create::with_guests(&mut body, &organizer, &names, request.as_deref());
+            let meeting = NewMeeting {
+                calendar: draft.calendar,
+                body,
+                time: event_time(&draft.time),
+                title,
+            };
+            self.ask_invite(meeting, window, cx);
+            return;
+        }
         let shown = title.clone();
         let since = self.next_request;
-        if let Some(id) = self.send_insert(draft.calendar, body, event_time(&draft.time), title, cx)
-        {
+        if let Some(id) = self.send_insert(
+            draft.calendar,
+            body,
+            event_time(&draft.time),
+            title,
+            SendUpdates::None,
+            cx,
+        ) {
             // `Ctrl+Z` deletes it again.
             let undo = vec![Planned {
                 key: EventKey {
@@ -254,16 +318,58 @@ impl CalendarView {
         }
     }
 
+    /// The meeting Meet with made, once the invitations were asked
+    /// about; `Ctrl+Z` deletes it again (telling the guests the same way).
+    pub(super) fn insert_meeting(
+        &mut self,
+        m: NewMeeting,
+        send: SendUpdates,
+        cx: &mut Context<Self>,
+    ) {
+        let since = self.next_request;
+        let shown = m.shown_title();
+        if let Some(id) = self.send_insert(m.calendar, m.body, m.time, m.title, send, cx) {
+            let undo = vec![Planned {
+                key: EventKey {
+                    cal: m.calendar,
+                    id: id.clone(),
+                },
+                cal: m.calendar,
+                event_id: id.clone(),
+                op: WriteOp::Delete {
+                    etag: None,
+                    gone: serde_json::json!({"id": id, "status": "cancelled"}),
+                },
+                shown: Shown::Removed,
+                title: shown,
+            }];
+            self.push_undo(undo, since, send);
+        }
+    }
+
+    /// Meet with's draft is gone: so are the people's lanes it kept.
+    fn drop_draft_overlay(&mut self) {
+        if self
+            .people
+            .overlay
+            .as_ref()
+            .is_some_and(|o| o.to == super::people::OverlayFor::Draft)
+        {
+            self.people.overlay = None;
+        }
+    }
+
     /// Creates the event `body` on `calendar` under a new id, drawn at
-    /// `time` at once; nobody is told (a new event has no guests, and a
-    /// copy never invites anyone). The new id, or `None` when nothing was
-    /// sent (the toolbar says why).
+    /// `time` at once. Guests are told as `send` says (a plain new event
+    /// has none, and a copy never invites anyone). The new id, or `None`
+    /// when nothing was sent (the toolbar says why).
     pub(super) fn send_insert(
         &mut self,
         calendar: CalendarKey,
         body: serde_json::Value,
         time: EventTime,
         title: String,
+        send: SendUpdates,
         cx: &mut Context<Self>,
     ) -> Option<String> {
         let Some(row) = self.snapshot.rows.iter().find(|r| r.key == calendar) else {
@@ -294,7 +400,7 @@ impl CalendarView {
             calendar_id: row.calendar_id.clone(),
             event_id: event_id.clone(),
             op: WriteOp::Insert { body },
-            send: SendUpdates::None,
+            send,
             seen: None,
         };
         let sent = self
@@ -837,6 +943,17 @@ pub fn panel(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<AnyE
                 widgets::panel(&p)
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("New event"))
                     .child(Input::new(&draft.input))
+                    .when(!draft.guests.is_empty(), |e| {
+                        e.child(div().text_color(p.muted).child(format!(
+                            "With {} · creating asks about invitations",
+                            draft
+                                .guests
+                                .iter()
+                                .map(|g| g.label())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )))
+                    })
                     .child(
                         div()
                             .flex()

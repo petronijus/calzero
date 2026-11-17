@@ -1143,3 +1143,50 @@ fn version_4_derives_edit_facts_from_stored_events() {
     drop(s);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn people_met_are_the_guests_of_stored_events_most_often_first() {
+    let (mut s, cal) = store();
+    s.add_account("me@x.cz").unwrap();
+    let meeting = |id: &str, start: &str, guests: Value| {
+        let mut e = timed(id, start, "2026-11-17T11:00:00+01:00");
+        e["attendees"] = guests;
+        e
+    };
+    sync(
+        &mut s,
+        cal,
+        vec![
+            meeting(
+                "m1",
+                "2026-11-17T10:00:00+01:00",
+                json!([
+                    {"email": "me@x.cz", "self": true},
+                    {"email": "Anna@X.cz", "displayName": "Anna"},
+                    {"email": "room@resource.calendar.google.com", "resource": true},
+                ]),
+            ),
+            meeting(
+                "m2",
+                "2026-11-16T10:00:00+01:00",
+                json!([
+                    {"email": "me@x.cz"},
+                    {"email": "anna@x.cz"},
+                    {"email": "bob@x.cz"},
+                    {"email": "not an address"},
+                ]),
+            ),
+        ],
+        "t1",
+    );
+    let met = s.people_met(10).unwrap();
+    let list: Vec<(&str, Option<&str>, u32)> = met
+        .iter()
+        .map(|f| (f.email.as_str(), f.name.as_deref(), f.met))
+        .collect();
+    assert_eq!(
+        list,
+        vec![("anna@x.cz", Some("Anna"), 2), ("bob@x.cz", None, 1)]
+    );
+    assert_eq!(met[0].last_met, Some(ts("2026-11-17T09:00:00Z")));
+}

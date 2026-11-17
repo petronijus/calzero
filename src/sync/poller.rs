@@ -28,6 +28,26 @@ use crate::google::{ApiError, CalendarApi, Credentials, Transport};
 use crate::store::{CalendarKey, Store};
 use serde_json::Value;
 
+/// Whether `event` (Google's answer to a write) waits for a video call
+/// Google is still setting up.
+fn call_is_pending(event: &Value) -> bool {
+    event
+        .pointer("/conferenceData/createRequest/status/statusCode")
+        .and_then(Value::as_str)
+        == Some("pending")
+}
+
+/// Whether `op` asks Google to set up a video call (which Google may do
+/// after answering, as a version of its own).
+fn asked_for_call(op: &WriteOp) -> bool {
+    let body = match op {
+        WriteOp::Insert { body } => body,
+        WriteOp::Patch { changes, .. } => changes,
+        _ => return false,
+    };
+    body.pointer("/conferenceData/createRequest").is_some()
+}
+
 /// What the app tells the poller.
 pub enum Command<T, C> {
     /// Polls an account signed in with `api`; an account already polled
@@ -187,6 +207,12 @@ pub struct Poller<T, C> {
     /// Every edge is a write that went through with `If-Match` (or an
     /// insert), so following them never skips a change made elsewhere.
     own_versions: HashMap<(CalendarKey, String), Vec<VersionEdge>>,
+    /// Events whose last own write asked Google for a video call: the
+    /// version that write made. Google answers with the call already set
+    /// up (or pending), and still makes a new version of the event a
+    /// moment later, which is no change made elsewhere (see
+    /// [`Self::call_settled`]; seen live 2026-11-17).
+    calls_pending: HashMap<(CalendarKey, String), Value>,
 }
 
 impl<T: Transport, C: Credentials> Poller<T, C> {
@@ -196,6 +222,7 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
             schedule: Schedule::new(config, activity),
             apis: HashMap::new(),
             own_versions: HashMap::new(),
+            calls_pending: HashMap::new(),
         }
     }
 
@@ -327,7 +354,27 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
         }
         let (cal, id) = (write.calendar, write.event_id.clone());
         let mut stored: Vec<(CalendarKey, Value)> = Vec::new();
-        let result = self.carry_out(&write, &mut stored).await;
+        let mut result = self.carry_out(&write, &mut stored).await;
+        // A conflict that is only the call Google set up for an own write:
+        // the write goes once more, on that version.
+        if matches!(result, Err(Error::Api(ApiError::Conflict))) && self.call_settled(&write).await
+        {
+            stored.clear();
+            result = self.carry_out(&write, &mut stored).await;
+        }
+        let key = (cal, id.clone());
+        match stored
+            .iter()
+            .find(|(at, e)| *at == cal && e["id"] == id.as_str())
+        {
+            Some((_, event)) if asked_for_call(&write.op) => {
+                self.calls_pending.insert(key, event.clone());
+            }
+            Some(_) => {
+                self.calls_pending.remove(&key);
+            }
+            None => {}
+        }
         self.schedule.poll_now(
             &Target::Calendar {
                 account: write.account.clone(),
@@ -590,6 +637,43 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
         let current = self.current(write.calendar, id, etag);
         let calendar_id = write.calendar_id.clone();
         version(self.api(write)?, &calendar_id, id, current, seen).await
+    }
+
+    /// Whether the event `write` is about changed at Google only by the
+    /// video call an own write asked for: it is read, and when it is the
+    /// version that write made but for the call (and its version, its
+    /// time stamp), Google's version is taken as the poller's own. Any
+    /// other difference leaves the conflict for the user.
+    async fn call_settled(&mut self, write: &Write) -> bool {
+        let key = (write.calendar, write.event_id.clone());
+        let Some(ours) = self.calls_pending.get(&key).cloned() else {
+            return false;
+        };
+        let calendar_id = write.calendar_id.clone();
+        let Ok(api) = self.api(write) else {
+            return false;
+        };
+        let Ok(Some(now)) = api.event(&calendar_id, &write.event_id).await else {
+            return false;
+        };
+        let but_the_call = |e: &Value| {
+            let mut e = e.clone();
+            if let Some(m) = e.as_object_mut() {
+                for k in ["etag", "updated", "conferenceData", "hangoutLink"] {
+                    m.remove(k);
+                }
+            }
+            e
+        };
+        let (Some(from), Some(to)) = (Etag::of(&ours), Etag::of(&now)) else {
+            return false;
+        };
+        if but_the_call(&ours) != but_the_call(&now) || call_is_pending(&now) {
+            return false;
+        }
+        self.calls_pending.remove(&key);
+        self.record(write.calendar, &write.event_id, &[Some(from.0)], to.0);
+        true
     }
 
     /// `etag` past the poller's own writes that started from it.
@@ -1590,5 +1674,114 @@ mod tests {
         let poller: Poller<Arc<FakeGoogle>, FakeCredentials> =
             Poller::new(store(), config(), Activity::Focused);
         assert_send(poller.run(command_rx, update_tx));
+    }
+
+    /// An event inserted with a Meet call that Google then set up (a new
+    /// version), and deleted again: the delete goes on Google's version
+    /// when that is the only change, and is a conflict when the title
+    /// changed too.
+    fn call_then_delete(title_changed: bool) -> Update {
+        let summary = if title_changed { "renamed" } else { "sync" };
+        let google = FakeGoogle::new(move |r| match r.path.as_str() {
+            "/users/me/calendarList" => ok(calendar_list(&[ACCOUNT])),
+            path if path.ends_with("/events") => ok(last_page(vec![], "s1")),
+            path if path.ends_with("/events/abcdefghij0123456789uv") => {
+                let mut e = timed(
+                    "abcdefghij0123456789uv",
+                    "2026-11-18T09:00:00+01:00",
+                    "2026-11-18T09:30:00+01:00",
+                );
+                e["summary"] = summary.into();
+                e["etag"] = "\"called\"".into();
+                e["hangoutLink"] = "https://meet.google.com/abc".into();
+                e["conferenceData"] = serde_json::json!({"conferenceId": "abc"});
+                ok(e)
+            }
+            other => panic!("unexpected request {other}"),
+        });
+        google.answer_writes(|w| match (w.method.as_str(), w.if_match.as_deref()) {
+            ("POST", None) => {
+                let mut e = timed(
+                    "abcdefghij0123456789uv",
+                    "2026-11-18T09:00:00+01:00",
+                    "2026-11-18T09:30:00+01:00",
+                );
+                e["summary"] = "sync".into();
+                e["etag"] = "\"inserted\"".into();
+                // Google answers with the call set up, and still makes a
+                // new version a moment later.
+                e["conferenceData"] = serde_json::json!({"createRequest": {
+                    "requestId": "r1", "status": {"statusCode": "success"}}});
+                ok(e)
+            }
+            ("DELETE", Some("\"called\"")) => ok(serde_json::json!({})),
+            ("DELETE", Some(_)) => status(412, "conditionNotMet"),
+            other => panic!("unexpected write {other:?}"),
+        });
+        let (commands, updates, handle) = start();
+        add(&commands, &google, FakeCredentials::default());
+        let first = take(&updates, 3);
+        let Update::CalendarList { list, .. } = &first[1] else {
+            panic!("expected the calendar list");
+        };
+        let (calendar, entry) = list.calendars[0].clone();
+        let write = |request, op| {
+            Command::Write(Box::new(Write {
+                request,
+                account: ACCOUNT.into(),
+                calendar,
+                calendar_id: entry.id.clone(),
+                event_id: "abcdefghij0123456789uv".into(),
+                op,
+                send: SendUpdates::None,
+                seen: None,
+            }))
+        };
+        let mut body = timed(
+            "x",
+            "2026-11-18T09:00:00+01:00",
+            "2026-11-18T09:30:00+01:00",
+        );
+        body.as_object_mut().unwrap().remove("id");
+        body["conferenceData"] = serde_json::json!({"createRequest": {
+            "requestId": "r1", "conferenceSolutionKey": {"type": "hangoutsMeet"}}});
+        commands
+            .send_blocking(write(1, WriteOp::Insert { body }))
+            .unwrap();
+        assert!(matches!(
+            written(&updates),
+            Update::Written { result: Ok(()), .. }
+        ));
+        commands
+            .send_blocking(write(
+                2,
+                WriteOp::Delete {
+                    etag: None,
+                    gone: serde_json::json!({"id": "abcdefghij0123456789uv", "status": "cancelled"}),
+                },
+            ))
+            .unwrap();
+        let done = written(&updates);
+        stop(commands, handle);
+        done
+    }
+
+    #[test]
+    fn the_call_google_set_up_for_an_own_write_is_no_conflict() {
+        assert!(matches!(
+            call_then_delete(false),
+            Update::Written { result: Ok(()), .. }
+        ));
+    }
+
+    #[test]
+    fn a_change_beside_the_call_is_still_a_conflict() {
+        assert!(matches!(
+            call_then_delete(true),
+            Update::Written {
+                result: Err(Error::Api(ApiError::Conflict)),
+                ..
+            }
+        ));
     }
 }

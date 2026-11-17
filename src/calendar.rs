@@ -68,6 +68,16 @@ pub struct CalendarEntry {
 }
 
 impl CalendarEntry {
+    /// Whether events of the calendar may have a Google Meet call
+    /// (`conferenceProperties.allowedConferenceSolutionTypes`); Google
+    /// refuses the whole change otherwise.
+    pub fn allows_meet(&self) -> bool {
+        self.raw
+            .pointer("/conferenceProperties/allowedConferenceSolutionTypes")
+            .and_then(Value::as_array)
+            .is_some_and(|t| t.iter().any(|v| v == "hangoutsMeet"))
+    }
+
     pub fn from_google(raw: Value) -> Result<Self, ParseError> {
         let w: Wire = serde_json::from_value(raw.clone())
             .map_err(|e| ParseError::Shape(crate::event::shape_error(&e)))?;

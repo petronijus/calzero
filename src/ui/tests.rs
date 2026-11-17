@@ -34,6 +34,7 @@ fn entry(id: &str) -> CalendarEntry {
     CalendarEntry::from_google(json!({
         "id": id, "summary": id, "accessRole": "owner", "selected": true,
         "primary": id == ME, "timeZone": "Europe/Prague",
+        "conferenceProperties": {"allowedConferenceSolutionTypes": ["hangoutsMeet"]},
     }))
     .expect("a calendar entry")
 }
@@ -96,6 +97,10 @@ struct FakeAccounts {
 const NEW: &str = "new@example.com";
 
 impl AccountOps for FakeAccounts {
+    fn looks_up(&self) -> bool {
+        false
+    }
+
     fn start_sign_in(
         &self,
         kind: ClientKind,
@@ -1918,4 +1923,916 @@ fn the_months_events_are_selected_and_deleted_too(cx: &mut TestAppContext) {
     );
     h.keys("ctrl-z");
     assert!(time_of(&mut h, "mine").is_some());
+}
+
+// ── people: guest suggestions, answers with a note, Meet with ──────────
+
+/// An event the account organises under its own address, so that a first
+/// guest brings the organiser onto the list.
+fn organised(id: &str, start: &str, end: &str) -> Value {
+    let mut e = timed(id, start, end);
+    e["organizer"] = json!({"email": ME, "self": true});
+    e
+}
+
+/// Stores a meeting with Anna Novak in the primary calendar, so that she
+/// is someone the user has met, and an event of the account's own with
+/// no guests on Thursday 10:00; returns the point to click on the latter.
+fn met_anna(h: &mut Harness) -> gpui::Point<gpui::Pixels> {
+    let mut with_anna = organised(
+        "with-anna",
+        "2026-11-19T14:00:00+01:00",
+        "2026-11-19T15:00:00+01:00",
+    );
+    with_anna["attendees"] = json!([
+        {"email": ME, "self": true, "organizer": true, "responseStatus": "accepted"},
+        {"email": "anna.novak@example.com", "displayName": "Anna Novak"},
+    ]);
+    let solo = organised(
+        "solo",
+        "2026-11-19T10:00:00+01:00",
+        "2026-11-19T11:00:00+01:00",
+    );
+    let cal = h.keys[0];
+    h.store_put(cal, with_anna);
+    h.store_put(cal, solo);
+    h.reload();
+    at_hour(h, "2026-11-19", 10.5)
+}
+
+/// The guest list of a patch.
+fn attendees_of(w: &chronos::sync::poller::Write) -> Vec<Value> {
+    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch: {:?}", w.op)
+    };
+    changes["attendees"].as_array().cloned().unwrap_or_default()
+}
+
+fn guest_of<'a>(list: &'a [Value], email: &str) -> Option<&'a Value> {
+    list.iter().find(|a| a["email"] == email)
+}
+
+#[gpui::test]
+fn a_guest_typed_in_part_is_completed_from_the_people_the_user_has_met(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let solo = met_anna(&mut h);
+    h.cx.simulate_click(solo, gpui::Modifiers::none());
+    h.keys("enter e p");
+    h.cx.simulate_input("ann");
+    h.cx.run_until_parked();
+    let shown: Vec<String> = h.read(|v| {
+        v.people
+            .search
+            .as_ref()
+            .map(|s| s.shown.iter().map(|f| f.email.clone()).collect())
+            .unwrap_or_default()
+    });
+    assert_eq!(shown, ["anna.novak@example.com"], "read from the store");
+
+    // Enter takes the suggestion; the guests are asked about, nobody is
+    // e-mailed unless chosen.
+    h.keys("enter");
+    assert!(h.read(|v| v.ask.as_ref().is_some_and(|a| a.guests)));
+    assert!(h.commands.try_recv().is_err(), "nothing before the answer");
+    h.keys("enter");
+    let w = next_write(&mut h);
+    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(w.event_id, "solo");
+    let list = attendees_of(&w);
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert_eq!(
+        guest_of(&list, "anna.novak@example.com").map(|a| a["displayName"].clone()),
+        Some(json!("Anna Novak")),
+        "with the name the user knows her by"
+    );
+    assert!(
+        guest_of(&list, ME).is_some_and(|a| a["organizer"] == true),
+        "the organiser is on the list too: {list:?}"
+    );
+    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch")
+    };
+    let request = &changes["conferenceData"]["createRequest"];
+    assert_eq!(request["conferenceSolutionKey"]["type"], "hangoutsMeet");
+    assert!(
+        request["requestId"].as_str().is_some_and(|r| !r.is_empty()),
+        "the first guest brings a Meet call: {changes}"
+    );
+}
+
+#[gpui::test]
+fn a_full_address_nobody_suggests_is_invited_as_typed(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let solo = met_anna(&mut h);
+    h.cx.simulate_click(solo, gpui::Modifiers::none());
+    h.keys("enter e p");
+    h.cx.simulate_input("zed@elsewhere.example");
+    h.cx.run_until_parked();
+    assert!(
+        h.read(|v| v.people.search.as_ref().is_some_and(|s| s.shown.is_empty())),
+        "nobody matches"
+    );
+    h.keys("enter enter");
+    let w = next_write(&mut h);
+    let list = attendees_of(&w);
+    assert_eq!(
+        guest_of(&list, "zed@elsewhere.example"),
+        Some(&json!({"email": "zed@elsewhere.example"})),
+        "no name made up for it: {list:?}"
+    );
+    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+}
+
+#[gpui::test]
+fn text_that_is_nobody_and_no_address_invites_no_one(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let solo = met_anna(&mut h);
+    h.cx.simulate_click(solo, gpui::Modifiers::none());
+    h.keys("enter e p");
+    h.cx.simulate_input("qqq");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    assert!(h.read(|v| v.ask.is_none()), "nothing to ask about");
+    assert!(h.commands.try_recv().is_err());
+    assert!(
+        h.read(|v| v.status.write_errors.get("event").cloned())
+            .is_some_and(|e| e.contains("qqq")),
+        "it says why"
+    );
+}
+
+#[gpui::test]
+fn an_answer_with_a_note_goes_on_the_accounts_own_entry(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mut invite = timed(
+        "invite",
+        "2026-11-20T11:00:00+01:00",
+        "2026-11-20T12:00:00+01:00",
+    );
+    invite["organizer"] = json!({"email": "boss@example.com"});
+    invite["attendees"] = json!([
+        {"email": "boss@example.com", "organizer": true, "responseStatus": "accepted"},
+        {"email": ME, "self": true, "responseStatus": "needsAction"},
+    ]);
+    let cal = h.keys[0];
+    h.store_put(cal, invite);
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-20", 11.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("e shift-y");
+    assert!(h.read(|v| v.panel.is_some()), "the panel opens");
+    assert!(
+        h.commands.try_recv().is_err(),
+        "nothing is sent before Enter"
+    );
+    assert_eq!(
+        h.read(|v| v.panel.as_ref().and_then(|p| p.note_for)),
+        Some("accepted")
+    );
+
+    // The keys are text in the note field.
+    h.cx.simulate_input("Running 10 min late");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    let w = next_write(&mut h);
+    assert_eq!((w.calendar, w.event_id.as_str()), (cal, "invite"));
+    let list = attendees_of(&w);
+    let me = guest_of(&list, ME).expect("the account's entry");
+    assert_eq!(me["responseStatus"], "accepted");
+    assert_eq!(me["comment"], "Running 10 min late");
+    assert_eq!(
+        guest_of(&list, "boss@example.com").map(|a| a["responseStatus"].clone()),
+        Some(json!("accepted")),
+        "the organiser's entry is untouched"
+    );
+    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert!(h.commands.try_recv().is_err(), "one write");
+}
+
+#[gpui::test]
+fn declining_with_a_note_asks_no_one_to_be_told(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mut invite = timed(
+        "invite",
+        "2026-11-20T11:00:00+01:00",
+        "2026-11-20T12:00:00+01:00",
+    );
+    invite["organizer"] = json!({"email": "boss@example.com"});
+    invite["attendees"] = json!([
+        {"email": "boss@example.com", "organizer": true},
+        {"email": ME, "self": true, "responseStatus": "needsAction"},
+    ]);
+    let cal = h.keys[0];
+    h.store_put(cal, invite);
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-20", 11.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("e shift-n");
+    h.cx.simulate_input("Clash with the offsite");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    let w = next_write(&mut h);
+    let list = attendees_of(&w);
+    let me = guest_of(&list, ME).expect("the account's entry");
+    assert_eq!(me["responseStatus"], "declined");
+    assert_eq!(me["comment"], "Clash with the offsite");
+    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+}
+
+/// Stands in for the account's lookup workers; what the view asks of
+/// them comes out of the returned receiver.
+fn lookups(h: &mut Harness) -> Receiver<chronos::lookup::Ask> {
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.fake_lookups(ME)))
+}
+
+/// The newest free/busy question among what was asked.
+fn last_free_busy(asks: &Receiver<chronos::lookup::Ask>) -> (u64, Vec<String>) {
+    let mut last = None;
+    while let Ok(ask) = asks.try_recv() {
+        if let chronos::lookup::Ask::FreeBusy { id, emails, .. } = ask {
+            last = Some((id, emails));
+        }
+    }
+    last.expect("a free/busy question was asked")
+}
+
+fn answer_busy(h: &mut Harness, id: u64, busy: Vec<chronos::people::Busy>) {
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.on_answer(
+                chronos::lookup::Answer::Busy {
+                    id,
+                    account: ME.into(),
+                    result: Ok(busy),
+                },
+                cx,
+            )
+        })
+    });
+    h.cx.run_until_parked();
+}
+
+fn instant(text: &str) -> Timestamp {
+    text.parse().expect("an instant")
+}
+
+#[gpui::test]
+fn meet_with_suggests_times_everyone_is_free_and_creates_the_event_with_invitations(
+    cx: &mut TestAppContext,
+) {
+    let mut h = open(cx);
+    let asks = lookups(&mut h);
+    h.keys("f");
+    assert!(h.read(|v| v.people.side.is_some()), "the side panel opens");
+    // The user's own time comes from the store, not from Google.
+    assert!(
+        std::iter::from_fn(|| asks.try_recv().ok()).next().is_none(),
+        "nothing is asked before someone is picked"
+    );
+
+    // The first person's domain picks the account that asks.
+    h.cx.simulate_input("pat@example.com");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    assert_eq!(
+        h.read(|v| v.people.side.as_ref().map(|s| s.people.len())),
+        Some(1)
+    );
+    let (id, emails) = last_free_busy(&asks);
+    assert_eq!(emails, ["pat@example.com"]);
+
+    // Pat is busy on Wednesday from 11:00 to 17:00 and on Thursday morning.
+    let busy = vec![
+        (
+            instant("2026-11-18T11:00:00+01:00"),
+            instant("2026-11-18T17:00:00+01:00"),
+        ),
+        (
+            instant("2026-11-19T09:00:00+01:00"),
+            instant("2026-11-19T12:00:00+01:00"),
+        ),
+    ];
+    answer_busy(
+        &mut h,
+        id,
+        vec![chronos::people::Busy {
+            email: "pat@example.com".into(),
+            busy: busy.clone(),
+            known: true,
+        }],
+    );
+    let slots = h.read(|v| {
+        v.people
+            .side
+            .as_ref()
+            .map(|s| s.slots.clone())
+            .unwrap_or_default()
+    });
+    assert!(!slots.is_empty(), "there are times");
+    let now = instant("2026-11-18T10:00:00Z");
+    for slot in &slots {
+        assert!(slot.start >= now, "none in the past: {slot:?}");
+        assert!(slot.busy.is_empty(), "everyone is free: {slot:?}");
+        assert!(
+            busy.iter().all(|(s, e)| slot.end <= *s || slot.start >= *e),
+            "{slot:?} is over Pat's busy time"
+        );
+    }
+    let first = slots[0].clone();
+
+    // Enter with nothing typed opens a draft at the first time, with Pat.
+    h.keys("enter");
+    assert!(h.read(|v| v.people.side.is_none()), "the panel closes");
+    let guests: Vec<String> = h.read(|v| {
+        v.draft
+            .as_ref()
+            .map(|d| d.guests.iter().map(|g| g.email.clone()).collect())
+            .unwrap_or_default()
+    });
+    assert_eq!(guests, ["pat@example.com"]);
+    let times = h.read(|v| {
+        v.draft.as_ref().and_then(|d| match &d.time {
+            chronos::view::create::DraftTime::Timed { start, end } => {
+                Some((start.timestamp(), end.timestamp()))
+            }
+            chronos::view::create::DraftTime::AllDay { .. } => None,
+        })
+    });
+    assert_eq!(times, Some((first.start, first.end)));
+    assert!(h.commands.try_recv().is_err(), "nothing sent yet");
+
+    // Naming it asks about the invitations first; they are e-mailed only
+    // when chosen.
+    h.cx.simulate_input("Planning");
+    h.keys("enter");
+    assert!(h.commands.try_recv().is_err(), "asked first");
+    assert!(h.read(|v| {
+        v.ask
+            .as_ref()
+            .is_some_and(|a| matches!(a.asked, super::ask::Asked::Invite(_)) && !a.notify)
+    }));
+    h.keys("s enter");
+    let insert = next_insert(&mut h);
+    assert_eq!(insert.send, chronos::google::write::SendUpdates::All);
+    assert_eq!(insert.account, ME);
+    assert_eq!(insert.calendar, h.keys[0]);
+    let event = body(&insert);
+    assert_eq!(event["summary"], "Planning");
+    assert_eq!(
+        event["attendees"],
+        json!([
+            {"email": ME, "organizer": true, "responseStatus": "accepted"},
+            {"email": "pat@example.com"},
+        ])
+    );
+    assert_eq!(
+        event["conferenceData"]["createRequest"]["conferenceSolutionKey"]["type"],
+        "hangoutsMeet"
+    );
+    assert!(h.read(|v| v.draft.is_none() && v.people.overlay.is_none()));
+    assert_eq!(h.read(|v| v.pending.len()), 1);
+}
+
+#[gpui::test]
+fn the_invitations_of_a_new_meeting_are_not_sent_when_the_question_is_dropped(
+    cx: &mut TestAppContext,
+) {
+    let mut h = open(cx);
+    let asks = lookups(&mut h);
+    h.keys("f");
+    h.cx.simulate_input("pat@example.com");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    let (id, _) = last_free_busy(&asks);
+    answer_busy(
+        &mut h,
+        id,
+        vec![
+            chronos::people::Busy {
+                email: "pat@example.com".into(),
+                busy: Vec::new(),
+                known: true,
+            },
+            chronos::people::Busy {
+                email: ME.into(),
+                busy: Vec::new(),
+                known: true,
+            },
+        ],
+    );
+    h.keys("enter");
+    h.cx.simulate_input("Planning");
+    h.keys("enter escape");
+    assert!(h.read(|v| v.ask.is_none()));
+    assert!(h.commands.try_recv().is_err(), "Esc sends nothing");
+    assert!(h.read(|v| v.pending.is_empty()));
+}
+
+#[gpui::test]
+fn meet_with_says_so_when_no_account_can_look_people_up(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("f");
+    assert!(h.read(|v| v.people.side.is_none()));
+    assert!(
+        h.read(|v| v.status.notice.clone())
+            .is_some_and(|n| n.contains("nobody's time can be read")),
+        "it says why"
+    );
+}
+
+#[gpui::test]
+fn e_f_lays_the_guests_busy_times_over_the_grid_and_escape_takes_them_off(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let asks = lookups(&mut h);
+    let mut meeting = organised(
+        "meeting",
+        "2026-11-19T13:00:00+01:00",
+        "2026-11-19T14:00:00+01:00",
+    );
+    meeting["attendees"] = json!([
+        {"email": ME, "self": true, "organizer": true},
+        {"email": "guest@example.com", "displayName": "Guest"},
+        {"email": "other@example.com"},
+    ]);
+    let cal = h.keys[0];
+    h.store_put(cal, meeting);
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-19", 13.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("e f");
+    let (id, emails) = last_free_busy(&asks);
+    assert_eq!(
+        emails,
+        ["guest@example.com", "other@example.com"],
+        "the guests, not the account itself"
+    );
+    assert!(h.read(|v| {
+        v.people
+            .overlay
+            .as_ref()
+            .is_some_and(|o| o.lanes.iter().all(|l| l.loading))
+    }));
+
+    answer_busy(
+        &mut h,
+        id,
+        vec![
+            chronos::people::Busy {
+                email: "guest@example.com".into(),
+                busy: vec![(
+                    instant("2026-11-19T12:30:00+01:00"),
+                    instant("2026-11-19T13:30:00+01:00"),
+                )],
+                known: true,
+            },
+            chronos::people::Busy {
+                email: "other@example.com".into(),
+                busy: Vec::new(),
+                known: false,
+            },
+        ],
+    );
+    let (spans, unknown, loading) = h.read(|v| {
+        let o = v.people.overlay.as_ref().expect("the overlay");
+        (
+            o.lanes.iter().map(|l| l.spans.len()).collect::<Vec<_>>(),
+            o.lanes.iter().map(|l| l.unknown).collect::<Vec<_>>(),
+            o.lanes.iter().any(|l| l.loading),
+        )
+    });
+    assert_eq!(spans, [1, 0]);
+    assert_eq!(unknown, [false, true], "an unshared calendar says so");
+    assert!(!loading);
+    // Drawn on Thursday, in its person's lane of two.
+    let drawn = h.read(|v| v.overlay_on(date(2026, 11, 19)));
+    assert_eq!(drawn.len(), 1);
+    assert_eq!(
+        (drawn[0].lane, drawn[0].lanes, drawn[0].start, drawn[0].end),
+        (0, 2, 12 * 60 + 30, 13 * 60 + 30)
+    );
+    assert!(h.read(|v| v.overlay_on(date(2026, 11, 18)).is_empty()));
+
+    // Esc on the grid hides it first; the selection stays.
+    h.keys("escape");
+    assert!(h.read(|v| v.people.overlay.is_none()));
+    assert_eq!(selected(&mut h), ["meeting"]);
+    assert!(h.commands.try_recv().is_err(), "reads only");
+}
+
+#[gpui::test]
+fn e_f_on_an_event_without_guests_only_says_so(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let asks = lookups(&mut h);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("e f");
+    assert!(h.read(|v| v.people.overlay.is_none()));
+    assert!(asks.try_recv().is_err(), "nobody to ask about");
+    assert!(
+        h.read(|v| v.status.notice.clone())
+            .is_some_and(|n| n.contains("no other guests"))
+    );
+}
+
+/// The keyboard goes to the grid, where `Ctrl+Z` is bound.
+fn to_grid(h: &mut Harness) {
+    h.cx.update(|window, cx| {
+        let focus = h.view.read(cx).grid_focus();
+        window.focus(&focus, cx);
+    });
+    h.cx.run_until_parked();
+}
+
+/// An invitation to `id` from someone else, which the account has not
+/// answered (`status`) yet.
+fn invitation(id: &str, start: &str, end: &str, status: &str) -> Value {
+    let mut e = timed(id, start, end);
+    e["organizer"] = json!({"email": "boss@example.com"});
+    e["attendees"] = json!([
+        {"email": "boss@example.com", "organizer": true, "responseStatus": "accepted"},
+        {"email": ME, "self": true, "responseStatus": status},
+    ]);
+    e
+}
+
+fn patch_changes(w: &chronos::sync::poller::Write) -> &Value {
+    match &w.op {
+        chronos::sync::poller::WriteOp::Patch { changes, .. } => changes,
+        other => panic!("not a patch: {other:?}"),
+    }
+}
+
+/// The primary calendar's list entry as Google sends it for an account
+/// whose calendars have no Google Meet: no `conferenceProperties`.
+fn without_meet(h: &mut Harness) {
+    let plain = CalendarEntry::from_google(json!({
+        "id": ME, "summary": ME, "accessRole": "owner", "selected": true,
+        "primary": true, "timeZone": "Europe/Prague",
+    }))
+    .expect("a calendar entry");
+    h.library.with_store_mut(|s| {
+        s.replace_calendar_list(ME, &[plain, entry("team")])
+            .expect("calendars")
+    });
+    h.reload();
+    assert!(
+        h.read(|v| v
+            .row(v.snapshot.rows[0].key)
+            .is_some_and(|r| !r.allows_meet)),
+        "the primary calendar allows no Meet now"
+    );
+}
+
+#[gpui::test]
+fn undo_of_the_first_guest_restores_the_guests_and_takes_the_meet_call_off(
+    cx: &mut TestAppContext,
+) {
+    let mut h = open(cx);
+    let own = json!([{"email": ME, "self": true, "organizer": true, "responseStatus": "accepted"}]);
+    let mut lonely = organised(
+        "lonely",
+        "2026-11-19T10:00:00+01:00",
+        "2026-11-19T11:00:00+01:00",
+    );
+    lonely["attendees"] = own.clone();
+    let cal = h.keys[0];
+    h.store_put(cal, lonely);
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-19", 10.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("enter e p");
+    h.cx.simulate_input("ann@example.com");
+    h.keys("enter");
+    assert!(h.read(|v| v.ask.is_some()), "the guests are asked about");
+    h.keys("enter");
+    let sent = next_write(&mut h);
+    assert_eq!(sent.send, chronos::google::write::SendUpdates::None);
+    assert!(
+        patch_changes(&sent)["conferenceData"]["createRequest"].is_object(),
+        "the first guest brought a Meet call"
+    );
+    answer(&mut h, sent.request, Ok(()));
+
+    // Nobody was e-mailed, so there is nothing to ask: it goes back at once.
+    to_grid(&mut h);
+    h.keys("ctrl-z");
+    assert!(h.read(|v| v.ask.is_none()), "no question for a quiet step");
+    let back = next_write(&mut h);
+    assert_eq!(back.event_id, "lonely");
+    assert_eq!(back.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(
+        patch_changes(&back),
+        &json!({"attendees": own, "conferenceData": null}),
+        "the guests as they were, and no call"
+    );
+    assert!(h.commands.try_recv().is_err(), "one write");
+}
+
+#[gpui::test]
+fn undo_of_a_meeting_made_with_invitations_asks_again_and_deletes_it_telling_no_one(
+    cx: &mut TestAppContext,
+) {
+    let mut h = open(cx);
+    let asks = lookups(&mut h);
+    h.keys("f");
+    h.cx.simulate_input("pat@example.com");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    let (id, _) = last_free_busy(&asks);
+    answer_busy(
+        &mut h,
+        id,
+        vec![chronos::people::Busy {
+            email: "pat@example.com".into(),
+            busy: Vec::new(),
+            known: true,
+        }],
+    );
+    h.keys("enter");
+    h.cx.simulate_input("Planning");
+    h.keys("enter s enter");
+    let insert = next_insert(&mut h);
+    assert_eq!(insert.send, chronos::google::write::SendUpdates::All);
+    answer(&mut h, insert.request, Ok(()));
+
+    // Pat was e-mailed an invitation: taking the meeting back asks whether
+    // to tell Pat, and off is the default.
+    to_grid(&mut h);
+    h.keys("ctrl-z");
+    assert!(h.commands.try_recv().is_err(), "asked first");
+    assert!(h.read(|v| {
+        v.ask
+            .as_ref()
+            .is_some_and(|a| matches!(a.asked, super::ask::Asked::Undo(_)) && !a.notify)
+    }));
+    h.keys("enter");
+    let gone = next_write(&mut h);
+    assert_eq!(gone.event_id, insert.event_id, "the event just made");
+    assert!(matches!(
+        gone.op,
+        chronos::sync::poller::WriteOp::Delete { .. }
+    ));
+    assert_eq!(gone.send, chronos::google::write::SendUpdates::None);
+    assert!(h.commands.try_recv().is_err(), "one write");
+}
+
+#[gpui::test]
+fn the_question_names_who_is_invited_or_removed_and_whether_a_call_comes_with_them(
+    cx: &mut TestAppContext,
+) {
+    let mut h = open(cx);
+    let solo = met_anna(&mut h);
+    h.cx.simulate_click(solo, gpui::Modifiers::none());
+    h.keys("enter e p");
+    h.cx.simulate_input("ann");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    assert_eq!(
+        h.read(|v| v.ask.as_ref().and_then(|a| a.detail.clone())),
+        Some("Invite Anna Novak <anna.novak@example.com>, with Google Meet".into()),
+        "the first guest brings a call, and the person is named as the user knows them"
+    );
+    h.keys("escape");
+    assert!(h.commands.try_recv().is_err());
+
+    // Removing a guest names the address.
+    h.keys("escape escape");
+    let with_anna = at_hour(&mut h, "2026-11-19", 14.5);
+    h.cx.simulate_click(with_anna, gpui::Modifiers::none());
+    h.keys("enter");
+    let index = h.read(|v| {
+        v.panel
+            .as_ref()
+            .and_then(|p| {
+                p.details
+                    .guests
+                    .iter()
+                    .position(|g| g.email == "anna.novak@example.com")
+            })
+            .expect("Anna on the panel's list")
+    });
+    h.cx.update(|window, cx| {
+        h.view.update(cx, |v, cx| {
+            v.panel_action(super::panel::PanelAction::RemoveGuest(index), window, cx)
+        })
+    });
+    h.cx.run_until_parked();
+    assert_eq!(
+        h.read(|v| v.ask.as_ref().map(|a| (a.guests, a.detail.clone()))),
+        Some((true, Some("Remove anna.novak@example.com".into())))
+    );
+}
+
+#[gpui::test]
+fn the_question_of_a_new_meeting_lists_its_guests(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let asks = lookups(&mut h);
+    h.keys("f");
+    for who in ["pat@example.com", "kim@example.com"] {
+        h.cx.simulate_input(who);
+        h.cx.run_until_parked();
+        h.keys("enter");
+    }
+    let (id, emails) = last_free_busy(&asks);
+    assert_eq!(emails, ["pat@example.com", "kim@example.com"]);
+    answer_busy(
+        &mut h,
+        id,
+        emails
+            .iter()
+            .map(|email| chronos::people::Busy {
+                email: email.clone(),
+                busy: Vec::new(),
+                known: true,
+            })
+            .collect(),
+    );
+    h.keys("enter");
+    h.cx.simulate_input("Planning");
+    h.keys("enter");
+    assert_eq!(
+        h.read(|v| v.ask.as_ref().and_then(|a| a.detail.clone())),
+        Some("Invite pat@example.com, kim@example.com, with Google Meet".into()),
+        "the organiser is not among the invited"
+    );
+}
+
+#[gpui::test]
+fn a_calendar_without_google_meet_gets_no_call_with_its_first_guest_and_e_j_says_why(
+    cx: &mut TestAppContext,
+) {
+    let mut h = open(cx);
+    let solo = met_anna(&mut h);
+    without_meet(&mut h);
+    h.cx.simulate_click(solo, gpui::Modifiers::none());
+    h.keys("enter e p");
+    h.cx.simulate_input("ann");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    assert_eq!(
+        h.read(|v| v.ask.as_ref().and_then(|a| a.detail.clone())),
+        Some("Invite Anna Novak <anna.novak@example.com>".into()),
+        "no call is promised"
+    );
+    h.keys("enter");
+    let w = next_write(&mut h);
+    assert!(
+        patch_changes(&w).get("conferenceData").is_none(),
+        "Google refuses a whole change with a call the calendar cannot have: {w:?}"
+    );
+    assert_eq!(attendees_of(&w).len(), 2);
+    answer(&mut h, w.request, Ok(()));
+
+    // E J adds a call by hand: it sends nothing and says why.
+    h.keys("escape escape");
+    let at = at_hour(&mut h, "2026-11-19", 10.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("e j");
+    assert!(h.commands.try_recv().is_err(), "nothing sent");
+    assert!(
+        h.read(|v| v.status.write_errors.get("event").cloned())
+            .is_some_and(|e| e.contains("Google Meet")),
+        "it says why"
+    );
+}
+
+#[gpui::test]
+fn a_note_without_an_answer_to_an_invitation_sends_nothing_and_says_so(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    h.store_put(
+        cal,
+        invitation(
+            "invite",
+            "2026-11-20T11:00:00+01:00",
+            "2026-11-20T12:00:00+01:00",
+            "needsAction",
+        ),
+    );
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-20", 11.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("enter");
+    h.cx.update(|window, cx| {
+        let note = h
+            .view
+            .read(cx)
+            .panel
+            .as_ref()
+            .expect("the panel")
+            .note
+            .clone();
+        note.update(cx, |s, cx| s.focus(window, cx));
+    });
+    h.cx.simulate_input("Running late");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    assert!(h.commands.try_recv().is_err(), "an answer is never made up");
+    assert!(
+        h.read(|v| v.status.write_errors.get("event").cloned())
+            .is_some_and(|e| e.contains("answer first")),
+        "it says why"
+    );
+}
+
+#[gpui::test]
+fn a_note_goes_with_the_answer_given_before(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    h.store_put(
+        cal,
+        invitation(
+            "invite",
+            "2026-11-20T11:00:00+01:00",
+            "2026-11-20T12:00:00+01:00",
+            "tentative",
+        ),
+    );
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-20", 11.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("enter");
+    h.cx.update(|window, cx| {
+        let note = h
+            .view
+            .read(cx)
+            .panel
+            .as_ref()
+            .expect("the panel")
+            .note
+            .clone();
+        note.update(cx, |s, cx| s.focus(window, cx));
+    });
+    h.cx.simulate_input("Probably there");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    let w = next_write(&mut h);
+    let list = attendees_of(&w);
+    let me = guest_of(&list, ME).expect("the account's entry");
+    assert_eq!(me["responseStatus"], "tentative");
+    assert_eq!(me["comment"], "Probably there");
+    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+}
+
+#[gpui::test]
+fn the_right_click_menu_answers_the_event_it_was_opened_on_not_the_last_selected(
+    cx: &mut TestAppContext,
+) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    h.store_put(
+        cal,
+        invitation(
+            "invite-a",
+            "2026-11-20T11:00:00+01:00",
+            "2026-11-20T12:00:00+01:00",
+            "needsAction",
+        ),
+    );
+    h.store_put(
+        cal,
+        invitation(
+            "invite-b",
+            "2026-11-20T14:00:00+01:00",
+            "2026-11-20T15:00:00+01:00",
+            "needsAction",
+        ),
+    );
+    h.reload();
+    let a = at_hour(&mut h, "2026-11-20", 11.5);
+    let b = at_hour(&mut h, "2026-11-20", 14.5);
+    h.cx.simulate_click(a, gpui::Modifiers::none());
+    h.cx.simulate_click(b, gpui::Modifiers::shift());
+    h.cx.run_until_parked();
+    assert_eq!(selected(&mut h), ["invite-a", "invite-b"], "B is the last");
+
+    let key = chronos::view::selection::EventKey {
+        cal,
+        id: "invite-a".into(),
+    };
+    h.cx.update(|window, cx| {
+        h.view
+            .update(cx, |v, cx| v.open_event_menu(key, a, window, cx))
+    });
+    h.cx.run_until_parked();
+    let no = h.read(|v| {
+        v.menu
+            .as_ref()
+            .and_then(|m| {
+                m.entries
+                    .iter()
+                    .position(|(label, ..)| *label == "Going: no")
+            })
+            .expect("an invitation can be declined from the menu")
+    });
+    h.cx.update(|window, cx| h.view.update(cx, |v, cx| v.menu_take(Some(no), window, cx)));
+    h.cx.run_until_parked();
+    let w = next_write(&mut h);
+    assert_eq!(w.event_id, "invite-a", "the event that was clicked");
+    let list = attendees_of(&w);
+    assert_eq!(
+        guest_of(&list, ME).map(|a| a["responseStatus"].clone()),
+        Some(json!("declined"))
+    );
+    assert!(h.commands.try_recv().is_err(), "B was not touched");
 }
