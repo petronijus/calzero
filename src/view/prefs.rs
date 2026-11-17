@@ -16,6 +16,50 @@ pub const KEY_THEME: &str = "view.theme";
 pub const KEY_DEFAULT_MINUTES: &str = "event.default_minutes";
 pub const KEY_START_LATE: &str = "event.meeting_start_late";
 pub const KEY_END_EARLY: &str = "event.meeting_end_early";
+pub const KEY_AUTO_MEET: &str = "event.auto_meet";
+
+/// Which new meetings (events with guests) get a Google Meet call by
+/// themselves, where their calendar allows one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AutoMeet {
+    /// On every calendar.
+    #[default]
+    Every,
+    /// Only on a Google Workspace (work) account's calendars.
+    WorkOnly,
+    /// Never; a call is added by hand (`E J`).
+    Off,
+}
+
+impl AutoMeet {
+    pub const ALL: [AutoMeet; 3] = [AutoMeet::Every, AutoMeet::WorkOnly, AutoMeet::Off];
+
+    /// Whether a new meeting on a calendar of a Workspace account (`work`)
+    /// or another one gets a call.
+    pub fn adds(self, work: bool) -> bool {
+        match self {
+            AutoMeet::Every => true,
+            AutoMeet::WorkOnly => work,
+            AutoMeet::Off => false,
+        }
+    }
+
+    fn as_setting(self) -> &'static str {
+        match self {
+            AutoMeet::Every => "all",
+            AutoMeet::WorkOnly => "work",
+            AutoMeet::Off => "off",
+        }
+    }
+
+    fn from_setting(s: &str) -> Self {
+        match s {
+            "work" => AutoMeet::WorkOnly,
+            "off" => AutoMeet::Off,
+            _ => AutoMeet::Every,
+        }
+    }
+}
 
 /// How many minutes a new meeting can start late or end early.
 pub const TRIMS: [i64; 3] = [0, 5, 10];
@@ -145,6 +189,7 @@ pub struct Prefs {
     pub start_late: i64,
     /// ... and ends this many minutes before its slot's end.
     pub end_early: i64,
+    pub auto_meet: AutoMeet,
 }
 
 impl Default for Prefs {
@@ -160,6 +205,7 @@ impl Default for Prefs {
             default_minutes: 30,
             start_late: 0,
             end_early: 0,
+            auto_meet: AutoMeet::Every,
         }
     }
 }
@@ -196,6 +242,9 @@ impl Prefs {
                 .unwrap_or(30),
             start_late: trim(get(KEY_START_LATE)),
             end_early: trim(get(KEY_END_EARLY)),
+            auto_meet: get(KEY_AUTO_MEET)
+                .map(|s| AutoMeet::from_setting(&s))
+                .unwrap_or_default(),
         }
     }
 
@@ -222,6 +271,7 @@ impl Prefs {
             ),
             start_late: pick(now.start_late, before.start_late, stored.start_late),
             end_early: pick(now.end_early, before.end_early, stored.end_early),
+            auto_meet: pick(now.auto_meet, before.auto_meet, stored.auto_meet),
         }
     }
 
@@ -258,6 +308,7 @@ impl Prefs {
             (KEY_DEFAULT_MINUTES, self.default_minutes.to_string()),
             (KEY_START_LATE, self.start_late.to_string()),
             (KEY_END_EARLY, self.end_early.to_string()),
+            (KEY_AUTO_MEET, self.auto_meet.as_setting().to_owned()),
         ]
     }
 }
@@ -275,6 +326,13 @@ mod tests {
     use super::*;
     use jiff::civil::date;
     use std::collections::HashMap;
+
+    #[test]
+    fn auto_meet_follows_the_account_kind() {
+        assert!(AutoMeet::Every.adds(false) && AutoMeet::Every.adds(true));
+        assert!(!AutoMeet::WorkOnly.adds(false) && AutoMeet::WorkOnly.adds(true));
+        assert!(!AutoMeet::Off.adds(true));
+    }
 
     #[test]
     fn weekends_toggle_and_the_last_day_cannot_be_hidden() {
@@ -328,6 +386,7 @@ mod tests {
             default_minutes: 45,
             start_late: 5,
             end_early: 10,
+            auto_meet: AutoMeet::WorkOnly,
             ..Prefs::default()
         };
         p.hidden_days.toggle_weekends();

@@ -65,6 +65,16 @@ Panel {
   }
   onMeetingsChanged: if (cursorIndex >= meetings.length) cursorIndex = Math.max(0, meetings.length - 1)
 
+  TextMetrics {
+    id: lineMetrics
+    font.family: root.fontFamily
+    font.pixelSize: Style.bar.iconFont
+    text: root.line
+    // A long title is cut, not the bar: the tooltip and the panel have it whole.
+    elide: Text.ElideRight
+    elideWidth: Style.space(280)
+  }
+
   Service {
     id: calendar
     fast: root.opened
@@ -74,7 +84,12 @@ Panel {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.line !== "" ? root.glyphCalendar + "  " + root.line : root.glyphCalendar
+    // The glyph is the icon; the meeting is the label beside it (a bar
+    // icon button draws one glyph in `text` and widens only as told).
+    text: root.glyphCalendar
+    labelText: vertical ? "" : lineMetrics.elidedText
+    slotSize: labelText === "" ? Style.bar.iconSlot
+      : Style.bar.iconSlot + Math.ceil(Math.min(lineMetrics.advanceWidth, lineMetrics.elideWidth)) + Style.space(8)
     foreground: root.next && root.next.class === "soon" ? root.urgent
       : root.next && root.next.class === "now" ? root.accent
       : root.barForeground

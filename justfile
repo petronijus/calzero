@@ -82,9 +82,10 @@ write-spike email calendar second:
 package:
     cd packaging/arch && ../../tools/dev/with-oauth.sh makepkg --force --cleanbuild --nodeps
 
-# Link the Omarchy bar widget into the shell's user plugins (it reloads by itself); needs chronos on PATH
+# Link the Omarchy bar widget into the shell's user plugins: the installed package's copy when there is one (it updates with the package), else this checkout's; `omarchy restart shell` loads a new version
 install-bar-widget:
     mkdir -p "$HOME/.config/omarchy/plugins"
-    src="$(pwd)/integrations/omarchy/petronijus.chronos"; dst="$HOME/.config/omarchy/plugins/petronijus.chronos"; \
+    src="/usr/share/chronos/omarchy/petronijus.chronos"; [[ -d "$src" ]] || src="$(pwd)/integrations/omarchy/petronijus.chronos"; \
+    dst="$HOME/.config/omarchy/plugins/petronijus.chronos"; \
     if [[ -e "$dst" && ! -L "$dst" ]]; then echo "$dst exists and is not a link: left as it is" >&2; exit 1; fi; \
     ln -sfn "$src" "$dst" && echo "linked $dst -> $src"

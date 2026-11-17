@@ -311,7 +311,14 @@ impl CalendarView {
                 .iter()
                 .map(|g| (g.email.clone(), g.name.clone()))
                 .collect();
-            let meet = self.row(calendar).is_some_and(|r| r.allows_meet);
+            // A call where the calendar allows one and the settings want
+            // one: on every calendar, on work (Workspace) accounts only, or
+            // never.
+            let meet = self.row(calendar).is_some_and(|r| {
+                let work = chronos::auth::ClientKind::for_account(&r.account)
+                    == chronos::auth::ClientKind::Acme;
+                r.allows_meet && self.prefs.auto_meet.adds(work)
+            });
             let request = new_event_id().ok().filter(|_| meet);
             create::with_guests(&mut body, &organizer, &names, request.as_deref());
         }

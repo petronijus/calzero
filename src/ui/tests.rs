@@ -3540,3 +3540,26 @@ fn a_new_meeting_starts_late_and_ends_early_as_set(cx: &mut TestAppContext) {
     let (minute, length) = span(&mut h).unwrap();
     assert_eq!((minute % 15, length), (5, 20));
 }
+
+#[gpui::test]
+fn a_meeting_on_a_personal_calendar_gets_no_call_when_set_to_work_only(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let _asks = lookups(&mut h);
+    // Ctrl+, row 5: Google Meet, every calendar -> work accounts only.
+    h.keys("ctrl-, down down down down down right escape");
+    assert_eq!(
+        h.read(|v| v.prefs.auto_meet),
+        chronos::view::prefs::AutoMeet::WorkOnly
+    );
+    h.keys("p");
+    h.cx.simulate_input("pat@example.com");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    h.cx.update(|window, cx| h.view.update(cx, |v, cx| v.create_by_key(window, cx)));
+    h.cx.simulate_input("Catch-up");
+    h.keys("enter enter");
+    let insert = next_insert(&mut h);
+    let event = body(&insert);
+    assert_eq!(event["attendees"][1]["email"], "pat@example.com");
+    assert!(event.get("conferenceData").is_none(), "{event}");
+}

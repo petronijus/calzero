@@ -538,6 +538,9 @@ The two things that can sink the project are checked before anything else.
     new event with guests as its draft opens (so it shows and can still
     be moved); a meeting left under 10 minutes, an all-day one and a time
     typed in quick add stay as they are.
+  - Which new meetings get a Google Meet call by themselves: `Ctrl+,`
+    "Google Meet", on every calendar (the default), on work (Workspace)
+    accounts only, or by hand (`E J`).
   - The event panel heads the guests with how they answered: "4 guests ·
     2 yes · 1 no · 1 awaiting" (rooms not counted); each guest's answer
     and note were already there.
@@ -645,10 +648,15 @@ The two things that can sink the project are checked before anything else.
   - Arch package: `just package` builds `packaging/arch` from the
     checkout with the OAuth clients (the package is never committed or
     published). Built 2026-11-17.
-- [ ] Install on the desktop, with Petr's consent (his own config): the
-  bar widget (`just install-bar-widget` and `petronijus.chronos` in the
-  bar's layout), Hyprland shortcuts (`chronos` shows it, `chronos --join`
-  joins the call), autostart, and `chronos` on `PATH` (the package).
+- [x] Install on the desktop (2026-11-17, Petr's choice): the package
+  (`pacman -U`), autostart (`o.launch_on_start("chronos")` in
+  `~/.config/hypr/autostart.lua`), and the bar widget linked from the
+  package (`just install-bar-widget`) next to the clock. Its first
+  version showed nothing: it passed the glyph and the meeting together as
+  the icon of a fixed one-slot button; now the meeting is the button's
+  label, the button as wide as it (a long title cut at 280 px). The shell
+  keeps a widget's component until it restarts (`omarchy restart shell`).
+  Global shortcuts were not wanted for now.
 - After the integrity review (2026-11-17): `--next`/`--join` read the store read-only, without
   migrating it (a store of another version is an error). One chronos is
   held by a lock in the runtime directory, which must be the user's own

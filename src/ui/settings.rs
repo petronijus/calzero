@@ -1,11 +1,12 @@
 //! Settings (`Ctrl+,`): the first day of the week, the clock, how long a
 //! new event is, how much later a new meeting starts and how much earlier
-//! it ends, the theme, declined events and weekends. `↑`/`↓`
+//! it ends, which new meetings get a Google Meet call, the theme,
+//! declined events and weekends. `↑`/`↓`
 //! choose a row, `←`/`→` (or `Enter`, `Space`) change it, `Esc` closes.
 //! A change applies at once and is stored with the other preferences.
 
 use chronos::view::clock::Clock;
-use chronos::view::prefs::{DEFAULT_LENGTHS, TRIMS, Theme};
+use chronos::view::prefs::{AutoMeet, DEFAULT_LENGTHS, TRIMS, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::civil::Weekday;
@@ -18,7 +19,7 @@ use super::widgets;
 pub const SETTINGS_CONTEXT: &str = "Settings";
 
 /// The rows, in order.
-const ROWS: usize = 8;
+const ROWS: usize = 9;
 
 /// The open dialog: the chosen row.
 pub struct SettingsDialog {
@@ -92,13 +93,23 @@ impl CalendarView {
             3 => self.prefs.start_late = step_trim(self.prefs.start_late, forward),
             4 => self.prefs.end_early = step_trim(self.prefs.end_early, forward),
             5 => {
+                let all = AutoMeet::ALL;
+                let i = all
+                    .iter()
+                    .position(|m| *m == self.prefs.auto_meet)
+                    .unwrap_or(0) as isize;
+                let n = all.len() as isize;
+                self.prefs.auto_meet =
+                    all[(i + if forward { 1 } else { -1 }).rem_euclid(n) as usize];
+            }
+            6 => {
                 self.prefs.theme = match self.prefs.theme {
                     Theme::Dark => Theme::Light,
                     Theme::Light => Theme::Dark,
                 };
                 self.apply_look(cx);
             }
-            6 => {
+            7 => {
                 self.prefs.show_declined = !self.prefs.show_declined;
                 self.reload(cx);
             }
@@ -189,6 +200,15 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                 0 => "On time".into(),
                 m => format!("{m} minutes early"),
             },
+        ),
+        (
+            "Google Meet",
+            match prefs.auto_meet {
+                AutoMeet::Every => "Added to every meeting",
+                AutoMeet::WorkOnly => "Added on work accounts",
+                AutoMeet::Off => "Added by hand (E J)",
+            }
+            .into(),
         ),
         (
             "Theme",
