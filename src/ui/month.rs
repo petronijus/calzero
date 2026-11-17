@@ -221,10 +221,7 @@ fn timed_line(
     let accent = style::accent(&view.snapshot, p, o);
     let selected = view.selection.contains(o);
     let time = match &o.time {
-        EventTime::Timed { start, .. } => start
-            .to_zoned(view.zone.clone())
-            .strftime("%H:%M")
-            .to_string(),
+        EventTime::Timed { start, .. } => style::time(&start.to_zoned(view.zone.clone())),
         EventTime::AllDay { .. } => String::new(),
     };
     let id = o.id.clone();

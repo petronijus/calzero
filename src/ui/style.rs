@@ -1,5 +1,6 @@
-//! Colours and sizes of the calendar views (dark; the theme setting comes
-//! with the settings in phase 4).
+//! Colours and sizes of the calendar views, and how times read: the
+//! theme (dark or light) and the clock (24 or 12 hours) are the user's
+//! settings, kept here for the window's thread and set by [`set_look`].
 
 use chronos::view::color::Rgb;
 use chronos::view::occurrence::Occurrence;
@@ -18,6 +19,40 @@ pub const MIN_BLOCK_PX: f32 = 18.0;
 pub const FIRST_HOUR: f32 = 7.0;
 pub const TEXT_PX: f32 = 12.0;
 pub const LINE_PX: f32 = 16.0;
+
+thread_local! {
+    static LOOK: std::cell::Cell<(Theme, Clock)> =
+        const { std::cell::Cell::new((Theme::Dark, Clock::H24)) };
+}
+
+use chronos::view::clock::Clock;
+use chronos::view::prefs::Theme;
+
+/// Applies the theme and clock of the settings to everything drawn next,
+/// the text fields included.
+pub fn set_look(theme: Theme, clock: Clock, cx: &mut App) {
+    let before = LOOK.with(|l| l.replace((theme, clock)));
+    if before.0 != theme || !cx.has_global::<gpui_kit::component::Theme>() {
+        gpui_kit::component::Theme::change(
+            match theme {
+                Theme::Dark => gpui_kit::component::ThemeMode::Dark,
+                Theme::Light => gpui_kit::component::ThemeMode::Light,
+            },
+            None,
+            cx,
+        );
+    }
+}
+
+/// The time of `z` on the user's clock.
+pub fn time(z: &jiff::Zoned) -> String {
+    LOOK.with(|l| l.get().1).of(z)
+}
+
+/// The clock the user chose.
+pub fn clock() -> Clock {
+    LOOK.with(|l| l.get().1)
+}
 
 pub struct Palette {
     pub background: Hsla,
@@ -39,6 +74,23 @@ pub struct Palette {
 }
 
 pub fn palette() -> Palette {
+    if LOOK.with(|l| l.get().0) == Theme::Light {
+        return Palette {
+            background: hsla(0.0, 0.0, 0.99, 1.0),
+            foreground: hsla(0.0, 0.0, 0.12, 1.0),
+            muted: hsla(0.0, 0.0, 0.42, 1.0),
+            faint: hsla(0.0, 0.0, 0.6, 1.0),
+            border: hsla(0.0, 0.0, 0.3, 0.2),
+            hour_line: hsla(0.0, 0.0, 0.3, 0.1),
+            weekend: hsla(0.0, 0.0, 0.0, 0.025),
+            today: hsla(0.0, 0.75, 0.5, 1.0),
+            now: hsla(0.0, 0.8, 0.5, 1.0),
+            warning: hsla(0.08, 0.9, 0.42, 1.0),
+            selection: hsla(0.6, 0.6, 0.5, 0.2),
+            hover: hsla(0.0, 0.0, 0.0, 0.05),
+            fallback_event: hsla(0.6, 0.5, 0.5, 1.0),
+        };
+    }
     Palette {
         background: hsla(0.0, 0.0, 0.08, 1.0),
         foreground: hsla(0.0, 0.0, 0.92, 1.0),

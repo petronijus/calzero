@@ -535,6 +535,10 @@ impl CalendarView {
     /// `Ctrl+Z`: the last delete still waiting comes back; else the last
     /// change Google has is sent back.
     pub(super) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A question waits: it is answered first.
+        if self.question_pending(cx) {
+            return;
+        }
         if let Some(deleting) = self.deleting.pop() {
             // Dropping its timer cancels the delete.
             let mut keys: Vec<EventKey> = deleting.writes.iter().map(|w| w.key.clone()).collect();

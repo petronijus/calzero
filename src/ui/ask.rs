@@ -97,6 +97,9 @@ impl CalendarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.ask.is_some() {
+            return;
+        }
         let targets: Vec<&Target> = plan.iter().map(|(_, _, t)| t).collect();
         let asks_notify = edit.asks_notify;
         let detail = edit.detail.clone();
@@ -119,6 +122,19 @@ impl CalendarView {
 
     /// `Ctrl+Z` of a change the guests were e-mailed about: whether they
     /// are told of its undoing (off unless chosen).
+    /// Whether a question waits for its answer; if so, says so. Nothing
+    /// that asks, and nothing from the command menu, search, quick add or
+    /// settings, starts meanwhile: the question stays the one thing the
+    /// keyboard answers.
+    pub(super) fn question_pending(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.ask.is_some() {
+            self.status.notice = Some("Answer the question first (Enter or Esc)".into());
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     pub(super) fn ask_undo(
         &mut self,
         writes: Vec<Planned>,
@@ -150,6 +166,9 @@ impl CalendarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.question_pending(cx) {
+            return;
+        }
         let focus = cx.focus_handle();
         let back = self.focus_to_return(window, cx);
         window.focus(&focus, cx);
@@ -173,7 +192,42 @@ impl CalendarView {
         } else {
             ""
         };
-        let detail = Some(format!("Invite {}{meet}", guests.join(", ")));
+        let when = match &meeting.time {
+            chronos::event::EventTime::Timed { start, end, .. } => {
+                let (a, b) = (
+                    start.to_zoned(self.zone.clone()),
+                    end.to_zoned(self.zone.clone()),
+                );
+                if a.date() == b.date() {
+                    format!(
+                        "{} {}–{}",
+                        a.strftime("%a %-d %b"),
+                        style::time(&a),
+                        style::time(&b)
+                    )
+                } else {
+                    format!(
+                        "{} {} – {} {}",
+                        a.strftime("%a %-d %b"),
+                        style::time(&a),
+                        b.strftime("%a %-d %b"),
+                        style::time(&b)
+                    )
+                }
+            }
+            chronos::event::EventTime::AllDay { start, .. } => {
+                format!("{} · all day", start.strftime("%a %-d %b"))
+            }
+        };
+        let repeats = if meeting.body.get("recurrence").is_some() {
+            " · repeats"
+        } else {
+            ""
+        };
+        let detail = Some(format!(
+            "{when}{repeats} · Invite {}{meet}",
+            guests.join(", ")
+        ));
         self.ask = Some(Ask {
             asked: Asked::Invite(Box::new(meeting)),
             recurring: false,
@@ -204,6 +258,11 @@ impl CalendarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A field left while its question opens asks the same again: the
+        // question already open stays.
+        if self.ask.is_some() {
+            return;
+        }
         let focus = cx.focus_handle();
         let back = self.focus_to_return(window, cx);
         window.focus(&focus, cx);

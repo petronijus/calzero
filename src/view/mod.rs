@@ -4,7 +4,10 @@
 //! views in `src/ui/` map this to elements and input to actions.
 
 pub mod accounts;
+pub mod agenda;
+pub mod clock;
 pub mod color;
+pub mod commands;
 pub mod create;
 pub mod density;
 pub mod edit;
@@ -16,5 +19,7 @@ pub mod pan;
 pub mod panel;
 pub mod period;
 pub mod prefs;
+pub mod quickadd;
+pub mod search;
 pub mod selection;
 pub mod zones;

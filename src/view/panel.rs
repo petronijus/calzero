@@ -647,16 +647,41 @@ pub fn time_from(
     end: &str,
     zone: &TimeZone,
     time: &EventTime,
+    clock: super::clock::Clock,
 ) -> Option<EventTime> {
+    use super::clock::{Typed, read};
     let day: Date = day.trim().parse().ok()?;
     match time {
         EventTime::Timed {
+            start: was,
             start_zone,
             end_zone,
             ..
         } => {
-            let start: Time = start.trim().parse().ok()?;
-            let end: Time = end.trim().parse().ok()?;
+            // On the 12-hour clock "5" is in the half of the day the start
+            // was in, and an end the first "5" after the start.
+            let start: Time = match read(start, clock)? {
+                Typed::Exact(t) => t,
+                Typed::Either { am, pm } => {
+                    if was.to_zoned(zone.clone()).hour() >= 12 {
+                        pm
+                    } else {
+                        am
+                    }
+                }
+            };
+            let end: Time = match read(end, clock)? {
+                Typed::Exact(t) => t,
+                Typed::Either { am, pm } => {
+                    if am > start {
+                        am
+                    } else if pm > start {
+                        pm
+                    } else {
+                        am
+                    }
+                }
+            };
             let at = |d: Date, t: Time| -> Option<Timestamp> {
                 Some(d.to_datetime(t).to_zoned(zone.clone()).ok()?.timestamp())
             };
@@ -714,6 +739,7 @@ fn same_email(a: &Value, email: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view::clock::Clock;
     use jiff::civil::date;
 
     fn meeting() -> Value {
@@ -873,7 +899,7 @@ mod tests {
             end_zone: None,
         };
         assert_eq!(
-            time_from("2026-11-18", "22:30", "01:00", &z, &t),
+            time_from("2026-11-18", "22:30", "01:00", &z, &t, Clock::H24),
             Some(EventTime::Timed {
                 start: at(date(2026, 11, 18), 22, 30),
                 end: at(date(2026, 11, 19), 1, 0),
@@ -882,13 +908,37 @@ mod tests {
             }),
             "an end before the start is the next day"
         );
-        assert_eq!(time_from("tomorrow", "9:00", "10:00", &z, &t), None);
+        assert_eq!(
+            time_from("tomorrow", "9:00", "10:00", &z, &t, Clock::H24),
+            None
+        );
+        // On the 12-hour clock: an afternoon meeting's end typed as "5" is
+        // 17:00, not 05:00 the next morning.
+        let afternoon = EventTime::Timed {
+            start: at(day, 14, 30),
+            end: at(day, 15, 30),
+            start_zone: Some("Europe/Prague".into()),
+            end_zone: None,
+        };
+        let EventTime::Timed { start, end, .. } =
+            time_from("2026-11-17", "2:30 pm", "5", &z, &afternoon, Clock::H12).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((start, end), (at(day, 14, 30), at(day, 17, 0)));
+        // A bare start keeps the half of the day it was in.
+        let EventTime::Timed { start, .. } =
+            time_from("2026-11-17", "3", "4", &z, &afternoon, Clock::H12).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(start, at(day, 15, 0));
         let all_day = EventTime::AllDay {
             start: day,
             end: date(2026, 11, 19),
         };
         assert_eq!(
-            time_from("2026-12-01", "", "", &z, &all_day),
+            time_from("2026-12-01", "", "", &z, &all_day, Clock::H24),
             Some(EventTime::AllDay {
                 start: date(2026, 12, 1),
                 end: date(2026, 12, 3)

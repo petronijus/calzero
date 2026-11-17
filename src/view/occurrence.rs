@@ -108,6 +108,30 @@ impl Occurrence {
         Some((self.ical_uid.as_deref()?, at))
     }
 
+    /// A confirmed event `id` of a test calendar, at a time the test sets.
+    #[cfg(test)]
+    pub fn for_test(id: &str) -> Self {
+        Self {
+            cal: CalendarKey::for_test(1),
+            id: id.into(),
+            master_id: None,
+            original_start: None,
+            status: Status::Confirmed,
+            summary: Some(id.into()),
+            time: EventTime::AllDay {
+                start: jiff::civil::Date::MIN,
+                end: jiff::civil::Date::MIN,
+            },
+            ical_uid: None,
+            copies: Vec::new(),
+            unexpanded_series: false,
+            declined: false,
+            etag: None,
+            edit: Default::default(),
+            color_id: None,
+        }
+    }
+
     /// When it starts, for ordering: an all-day event at the start of its
     /// first day in `zone`.
     pub fn start(&self, zone: &TimeZone) -> Timestamp {

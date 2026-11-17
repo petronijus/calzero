@@ -386,9 +386,9 @@ pub fn gutter(view: &CalendarView, day: Date, hour_px: f32, grid_h: f32) -> Div 
         .h(px(grid_h))
         .children(view.zone_columns().into_iter().map(|(c, tz)| {
             let labels: Vec<String> = if c.primary {
-                (1..24).map(|h| format!("{h:02}:00")).collect()
+                (1..24).map(|h| style::clock().hour(h)).collect()
             } else {
-                hour_labels(day, &primary, &tz)
+                hour_labels(day, &primary, &tz, style::clock())
             };
             div()
                 .relative()

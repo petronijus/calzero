@@ -377,6 +377,16 @@ impl CalendarView {
         cx.notify();
     }
 
+    /// The stored events' guests, as last read.
+    pub(super) fn people_met(&self) -> &[Found] {
+        &self.people.met
+    }
+
+    /// Reads the stored events' guests soon, unless they are fresh.
+    pub(super) fn people_met_soon(&mut self, cx: &mut Context<Self>) {
+        self.load_met(cx);
+    }
+
     /// Reads the stored events' guests off the UI thread, unless fresh.
     fn load_met(&mut self, cx: &mut Context<Self>) {
         if self.people.met_task.is_some()
@@ -469,8 +479,9 @@ impl CalendarView {
             .is_some_and(|s| s.input.focus_handle(cx).is_focused(window));
         if in_side {
             self.side_step(by, cx);
-        } else {
-            self.people_step(by, cx);
+        } else if !self.people_step(by, cx) {
+            // No suggestions: the arrows choose one of the guests.
+            self.guest_step(by, cx);
         }
     }
 
@@ -1238,8 +1249,8 @@ pub fn render_side(view: &CalendarView, cx: &mut Context<CalendarView>) -> Optio
             let when = format!(
                 "{} {}–{}",
                 start.strftime("%a %-d %b"),
-                start.strftime("%H:%M"),
-                end.strftime("%H:%M")
+                super::style::time(&start),
+                super::style::time(&end)
             );
             let who = if slot.busy.is_empty() && !slot.unknown.is_empty() {
                 format!(

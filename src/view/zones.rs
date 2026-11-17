@@ -289,7 +289,12 @@ pub fn header(entry: &ZoneEntry, zone: &TimeZone, at: Timestamp) -> String {
 /// (01:00 to 23:00): "14", or "14:30" in a zone off by a part of an hour.
 /// A line that the primary zone skips (the hour lost to summer time) is
 /// read as the moment after the gap, like every other wall-clock time.
-pub fn hour_labels(day: Date, primary: &TimeZone, other: &TimeZone) -> Vec<String> {
+pub fn hour_labels(
+    day: Date,
+    primary: &TimeZone,
+    other: &TimeZone,
+    clock: super::clock::Clock,
+) -> Vec<String> {
     (1..24)
         .map(|hour| {
             // A skipped wall-clock time is read as the moment after the
@@ -298,10 +303,10 @@ pub fn hour_labels(day: Date, primary: &TimeZone, other: &TimeZone) -> Vec<Strin
                 return String::new();
             };
             let there = at.with_time_zone(other.clone());
-            if there.minute() == 0 {
-                format!("{:02}", there.hour())
-            } else {
-                format!("{:02}:{:02}", there.hour(), there.minute())
+            match (clock, there.minute()) {
+                (super::clock::Clock::H24, 0) => format!("{:02}", there.hour()),
+                (super::clock::Clock::H12, 0) => clock.hour(there.hour()),
+                _ => clock.time(there.hour(), there.minute()),
             }
         })
         .collect()
@@ -451,13 +456,28 @@ mod tests {
     #[test]
     fn hour_labels_follow_offsets_and_summer_time() {
         let prague = tz("Europe/Prague");
-        let ny = hour_labels(date(2026, 11, 18), &prague, &tz("America/New_York"));
+        let ny = hour_labels(
+            date(2026, 11, 18),
+            &prague,
+            &tz("America/New_York"),
+            super::super::clock::Clock::H24,
+        );
         assert_eq!(ny.len(), 23);
         assert_eq!(ny[8], "03", "09:00 in Prague");
-        let india = hour_labels(date(2026, 11, 18), &prague, &tz("Asia/Kolkata"));
+        let india = hour_labels(
+            date(2026, 11, 18),
+            &prague,
+            &tz("Asia/Kolkata"),
+            super::super::clock::Clock::H24,
+        );
         assert_eq!(india[8], "13:30");
         // 2026-03-29: Prague skips 02:00-03:00; New York changed already.
-        let spring = hour_labels(date(2026, 3, 29), &prague, &tz("America/New_York"));
+        let spring = hour_labels(
+            date(2026, 3, 29),
+            &prague,
+            &tz("America/New_York"),
+            super::super::clock::Clock::H24,
+        );
         assert_eq!(spring[0], "20", "01:00 CET");
         assert_eq!(spring[1], "21", "02:00 is read as 03:00 CEST");
         assert_eq!(spring[2], "21", "03:00 CEST");

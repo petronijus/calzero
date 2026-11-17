@@ -4,11 +4,27 @@
 
 use jiff::civil::{Date, Weekday};
 
+use super::clock::Clock;
 use super::density::{self, Density};
 
 pub const KEY_SHOW_DECLINED: &str = "view.show_declined";
 pub const KEY_HIDDEN_DAYS: &str = "view.hidden_days";
 pub const KEY_SIDEBAR: &str = "view.sidebar";
+pub const KEY_WEEK_START: &str = "view.week_start";
+pub const KEY_CLOCK: &str = "view.clock";
+pub const KEY_THEME: &str = "view.theme";
+pub const KEY_DEFAULT_MINUTES: &str = "event.default_minutes";
+
+/// The lengths a new event can have by default, in minutes.
+pub const DEFAULT_LENGTHS: [i64; 6] = [15, 30, 45, 60, 90, 120];
+
+/// Light or dark.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+}
 
 const WEEKDAYS: [Weekday; 7] = [
     Weekday::Monday,
@@ -112,6 +128,13 @@ pub struct Prefs {
     pub hidden_days: HiddenDays,
     /// The sidebar (mini month, calendar list) is open.
     pub sidebar: bool,
+    /// The first day of a week (Monday or Sunday).
+    pub week_start: Weekday,
+    pub clock: Clock,
+    pub theme: Theme,
+    /// How long a new event is when nothing says (one of
+    /// [`DEFAULT_LENGTHS`]).
+    pub default_minutes: i64,
 }
 
 impl Default for Prefs {
@@ -121,6 +144,10 @@ impl Default for Prefs {
             show_declined: true,
             hidden_days: HiddenDays::default(),
             sidebar: true,
+            week_start: Weekday::Monday,
+            clock: Clock::H24,
+            theme: Theme::Dark,
+            default_minutes: 30,
         }
     }
 }
@@ -138,6 +165,23 @@ impl Prefs {
                 .map(|s| HiddenDays::from_setting(&s))
                 .unwrap_or_default(),
             sidebar: get(KEY_SIDEBAR).as_deref() != Some("0"),
+            week_start: if get(KEY_WEEK_START).as_deref() == Some("sun") {
+                Weekday::Sunday
+            } else {
+                Weekday::Monday
+            },
+            clock: get(KEY_CLOCK)
+                .map(|s| Clock::from_setting(&s))
+                .unwrap_or_default(),
+            theme: if get(KEY_THEME).as_deref() == Some("light") {
+                Theme::Light
+            } else {
+                Theme::Dark
+            },
+            default_minutes: get(KEY_DEFAULT_MINUTES)
+                .and_then(|s| s.parse().ok())
+                .filter(|m| DEFAULT_LENGTHS.contains(m))
+                .unwrap_or(30),
         }
     }
 
@@ -154,6 +198,14 @@ impl Prefs {
             ),
             hidden_days: pick(now.hidden_days, before.hidden_days, stored.hidden_days),
             sidebar: pick(now.sidebar, before.sidebar, stored.sidebar),
+            week_start: pick(now.week_start, before.week_start, stored.week_start),
+            clock: pick(now.clock, before.clock, stored.clock),
+            theme: pick(now.theme, before.theme, stored.theme),
+            default_minutes: pick(
+                now.default_minutes,
+                before.default_minutes,
+                stored.default_minutes,
+            ),
         }
     }
 
@@ -169,6 +221,25 @@ impl Prefs {
             ),
             (KEY_HIDDEN_DAYS, self.hidden_days.to_setting()),
             (KEY_SIDEBAR, if self.sidebar { "1" } else { "0" }.to_owned()),
+            (
+                KEY_WEEK_START,
+                if self.week_start == Weekday::Sunday {
+                    "sun"
+                } else {
+                    "mon"
+                }
+                .to_owned(),
+            ),
+            (KEY_CLOCK, self.clock.as_setting().to_owned()),
+            (
+                KEY_THEME,
+                match self.theme {
+                    Theme::Dark => "dark",
+                    Theme::Light => "light",
+                }
+                .to_owned(),
+            ),
+            (KEY_DEFAULT_MINUTES, self.default_minutes.to_string()),
         ]
     }
 }
@@ -225,6 +296,10 @@ mod tests {
         let mut p = Prefs {
             show_declined: false,
             sidebar: false,
+            week_start: Weekday::Sunday,
+            clock: Clock::H12,
+            theme: Theme::Light,
+            default_minutes: 45,
             ..Prefs::default()
         };
         p.hidden_days.toggle_weekends();

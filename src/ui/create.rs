@@ -153,7 +153,9 @@ impl CalendarView {
     /// period's first day when today is not shown.
     pub(super) fn create_by_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let today_shown = self.period.contains(self.today);
-        if let Some(time) = at_key(self.now, &self.zone, today_shown, self.period.first_day()) {
+        if let Some(time) = at_key(self.now, &self.zone, today_shown, self.period.first_day())
+            .map(|t| create::lasting(t, self.prefs.default_minutes))
+        {
             self.open_draft(time, window, cx);
         }
     }
@@ -262,59 +264,56 @@ impl CalendarView {
         window.focus(&draft.back, cx);
         self.drop_draft_overlay();
         let title = draft.input.read(cx).value().trim().to_owned();
-        let mut body = create::to_google(&draft.time, &title);
-        if !draft.guests.is_empty() {
-            let organizer = self
-                .row(draft.calendar)
-                .map(|r| r.calendar_id.clone())
-                .unwrap_or_default();
-            let names: Vec<(String, Option<String>)> = draft
-                .guests
-                .iter()
-                .map(|g| (g.email.clone(), g.name.clone()))
-                .collect();
-            let meet = self.row(draft.calendar).is_some_and(|r| r.allows_meet);
-            let request = new_event_id().ok().filter(|_| meet);
-            create::with_guests(&mut body, &organizer, &names, request.as_deref());
-            let meeting = NewMeeting {
-                calendar: draft.calendar,
-                body,
-                time: event_time(&draft.time),
-                title,
-            };
-            self.ask_invite(meeting, window, cx);
-            return;
-        }
-        let shown = title.clone();
-        let since = self.next_request;
-        if let Some(id) = self.send_insert(
+        let body = create::to_google(&draft.time, &title);
+        self.create_new(
             draft.calendar,
             body,
             event_time(&draft.time),
             title,
-            SendUpdates::None,
+            &draft.guests,
+            window,
             cx,
-        ) {
-            // `Ctrl+Z` deletes it again.
-            let undo = vec![Planned {
-                key: EventKey {
-                    cal: draft.calendar,
-                    id: id.clone(),
-                },
-                cal: draft.calendar,
-                event_id: id.clone(),
-                op: WriteOp::Delete {
-                    etag: None,
-                    gone: serde_json::json!({"id": id, "status": "cancelled"}),
-                },
-                shown: Shown::Removed,
-                title: if shown.is_empty() {
-                    "the new event".into()
-                } else {
-                    format!("“{shown}”")
-                },
-            }];
-            self.push_undo(undo, since, SendUpdates::None);
+        );
+    }
+
+    /// A new event `body` on `calendar`: at once when it has no guests
+    /// (`Ctrl+Z` deletes it again); with guests, they and a Google Meet
+    /// call (where the calendar allows one) go into it, and creating it
+    /// asks whether to e-mail the invitations.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn create_new(
+        &mut self,
+        calendar: CalendarKey,
+        mut body: serde_json::Value,
+        time: EventTime,
+        title: String,
+        guests: &[chronos::people::Found],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !guests.is_empty() {
+            let organizer = self
+                .row(calendar)
+                .map(|r| r.calendar_id.clone())
+                .unwrap_or_default();
+            let names: Vec<(String, Option<String>)> = guests
+                .iter()
+                .map(|g| (g.email.clone(), g.name.clone()))
+                .collect();
+            let meet = self.row(calendar).is_some_and(|r| r.allows_meet);
+            let request = new_event_id().ok().filter(|_| meet);
+            create::with_guests(&mut body, &organizer, &names, request.as_deref());
+        }
+        let meeting = NewMeeting {
+            calendar,
+            body,
+            time,
+            title,
+        };
+        if guests.is_empty() {
+            self.insert_meeting(meeting, SendUpdates::None, cx);
+        } else {
+            self.ask_invite(meeting, window, cx);
         }
     }
 
@@ -593,7 +592,7 @@ impl CalendarView {
         let Some(drag) = self.create_drag.take() else {
             return;
         };
-        if let Some(time) = drag.time(&self.zone) {
+        if let Some(time) = drag.time(&self.zone, self.prefs.default_minutes) {
             self.open_draft(time, window, cx);
         }
         cx.notify();
@@ -688,7 +687,7 @@ impl CalendarView {
             && self
                 .create_drag
                 .as_ref()
-                .and_then(|d| d.time(&self.zone))
+                .and_then(|d| d.time(&self.zone, self.prefs.default_minutes))
                 .is_some_and(|t| covers(&t))
         {
             out.push(LaneGhost {
@@ -712,7 +711,10 @@ impl CalendarView {
     pub(super) fn ghosts_on(&self, day: Date, cx: &App) -> Vec<Ghost> {
         let mut ghosts = Vec::new();
         let calendar = self.default_calendar();
-        if let Some(time) = self.create_drag.as_ref().and_then(|d| d.time(&self.zone))
+        if let Some(time) = self
+            .create_drag
+            .as_ref()
+            .and_then(|d| d.time(&self.zone, self.prefs.default_minutes))
             && let Some(calendar) = calendar
             && let Some((start, end)) = minutes_on(&time, day, &self.zone)
         {
@@ -770,14 +772,22 @@ impl CreateDrag {
     /// The event it makes now: a click is the slot clicked
     /// ([`create::at_click_snapped`]), a drag the range it covers
     /// ([`create::drag_range`]).
-    pub fn time(&self, zone: &jiff::tz::TimeZone) -> Option<DraftTime> {
+    /// A click makes an event `minutes` long (the setting), unless it
+    /// snaps to the hour.
+    pub fn time(&self, zone: &jiff::tz::TimeZone, minutes: i64) -> Option<DraftTime> {
         match *self {
             CreateDrag::Timed {
                 anchor,
                 moved: false,
                 snap,
                 ..
-            } => create::at_click_snapped(anchor.0, anchor.1, snap, zone),
+            } => create::at_click_snapped(anchor.0, anchor.1, snap, zone).map(|t| {
+                if snap == create::Snap::Hour {
+                    t
+                } else {
+                    create::lasting(t, minutes)
+                }
+            }),
             CreateDrag::Timed {
                 anchor,
                 current,
@@ -811,8 +821,8 @@ fn clock_range(time: &DraftTime, zone: &jiff::tz::TimeZone) -> String {
     match time {
         DraftTime::Timed { start, end } => format!(
             "{}–{}",
-            start.with_time_zone(zone.clone()).strftime("%H:%M"),
-            end.with_time_zone(zone.clone()).strftime("%H:%M")
+            super::style::time(&start.with_time_zone(zone.clone())),
+            super::style::time(&end.with_time_zone(zone.clone()))
         ),
         DraftTime::AllDay { .. } => String::new(),
     }
@@ -881,14 +891,16 @@ fn when_text(time: &DraftTime) -> String {
                 format!(
                     "{} {}–{}",
                     start.strftime("%a %-d %b"),
-                    start.strftime("%H:%M"),
-                    end.strftime("%H:%M")
+                    super::style::time(start),
+                    super::style::time(end)
                 )
             } else {
                 format!(
-                    "{} – {}",
-                    start.strftime("%a %-d %b %H:%M"),
-                    end.strftime("%a %-d %b %H:%M")
+                    "{} {} – {} {}",
+                    start.strftime("%a %-d %b"),
+                    super::style::time(start),
+                    end.strftime("%a %-d %b"),
+                    super::style::time(end)
                 )
             }
         }

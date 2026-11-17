@@ -119,6 +119,20 @@ pub fn at_click_snapped(day: Date, minute: f64, snap: Snap, zone: &TimeZone) -> 
     Some(DraftTime::Timed { start, end })
 }
 
+/// `time` lasting `minutes` from its start (a timed draft; an all-day
+/// one is as it is).
+pub fn lasting(time: DraftTime, minutes: i64) -> DraftTime {
+    match time {
+        DraftTime::Timed { start, end } => {
+            let end = start
+                .checked_add(minutes.clamp(SNAP_MINUTES, DAY_MINUTES).minutes())
+                .unwrap_or(end);
+            DraftTime::Timed { start, end }
+        }
+        all_day => all_day,
+    }
+}
+
 /// A drag from the exact point pressed to the exact point the mouse is
 /// at (either direction, across days). The pressed slot's edge stays put
 /// (its start dragging down, its end dragging up) and the other edge goes

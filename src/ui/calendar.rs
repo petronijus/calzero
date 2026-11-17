@@ -151,6 +151,18 @@ pub struct CalendarView {
     pub(super) people: super::people::People,
     /// An event's context menu (`menu.rs`).
     pub(super) menu: Option<super::menu::EventMenu>,
+    /// The command menu (`commands.rs`).
+    pub(super) commands_menu: Option<super::commands::CommandMenu>,
+    /// The event search (`search.rs`).
+    pub(super) search: Option<super::search::EventSearch>,
+    /// Quick add (`quickadd.rs`).
+    pub(super) quick_add: Option<super::quickadd::QuickAddBox>,
+    /// The agenda list instead of the grid (`agenda.rs`).
+    pub(super) agenda: bool,
+    /// The settings dialog (`settings.rs`).
+    pub(super) settings: Option<super::settings::SettingsDialog>,
+    /// Where exports go instead of the downloads folder (the UI tests).
+    pub(super) export_dir: Option<std::path::PathBuf>,
     /// The events `Ctrl+C`/`Ctrl+X` kept (`clip.rs`).
     pub(super) clipboard: Vec<chronos::view::occurrence::Occurrence>,
     /// The day and exact minute under the mouse on the grid, for `Ctrl+V`.
@@ -230,6 +242,8 @@ impl CalendarView {
         this.account_ops = account_ops;
         this.prefs = prefs;
         this.period = this.period.with_hidden(prefs.hidden_days);
+        this.apply_look(cx);
+        this.apply_week_start(cx);
         this.status.opened = true;
         this.reload(cx);
         this
@@ -257,6 +271,12 @@ impl CalendarView {
         let mut this = Self {
             people: super::people::People::new(answers),
             menu: None,
+            commands_menu: None,
+            search: None,
+            quick_add: None,
+            agenda: false,
+            settings: None,
+            export_dir: None,
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle(),
             system_zone: zone.clone(),
@@ -378,6 +398,8 @@ impl CalendarView {
                 // rest is as stored.
                 v.prefs = Prefs::overlay(opened.prefs, Prefs::default(), v.prefs);
                 v.period = v.period.with_hidden(v.prefs.hidden_days);
+                v.apply_look(cx);
+                v.apply_week_start(cx);
                 if v.prefs_touched {
                     v.prefs_changed(cx);
                 }
@@ -535,6 +557,8 @@ impl CalendarView {
 
     fn show(&mut self, kind: ViewKind, cx: &mut Context<Self>) {
         self.tick_clock(cx);
+        // A view key is the grid again.
+        self.agenda = false;
         let p = self.period.switch(kind, self.today);
         self.set_period(p, cx);
     }
@@ -661,7 +685,7 @@ impl CalendarView {
 
     /// Redraws and stores the preferences off the UI thread; the time grid
     /// keeps its top hour (it rescales the scroll on the next frame).
-    fn prefs_changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn prefs_changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let Some(library) = self.library.clone() else {
             self.prefs_touched = true;
@@ -1120,7 +1144,9 @@ impl Render for CalendarView {
             window.request_animation_frame();
         }
         let p = palette();
-        let body = if self.period.kind().is_time_grid() {
+        let body = if self.agenda {
+            super::agenda::render(self, cx).into_any_element()
+        } else if self.period.kind().is_time_grid() {
             super::time_grid::render(self, window, cx).into_any_element()
         } else {
             super::month::render(self, window, cx).into_any_element()
@@ -1139,6 +1165,10 @@ impl Render for CalendarView {
         let event_panel = super::panel::render(self, cx);
         let side = super::people::render_side(self, cx);
         let menu = super::menu::render(self, cx);
+        let commands_menu = super::commands::render(self, cx);
+        let search = super::search::render(self, cx);
+        let quick_add = super::quickadd::render(self, cx);
+        let settings = super::settings::render(self, cx);
         div()
             .relative()
             .on_action(cx.listener(|v, _: &ShowDay, _, cx| v.show(ViewKind::Days(1), cx)))
@@ -1309,6 +1339,30 @@ impl Render for CalendarView {
             .on_action(cx.listener(|v, _: &PeopleDown, w, cx| v.people_key(1, w, cx)))
             .on_action(cx.listener(|v, _: &PeopleEscape, w, cx| v.people_key_escape(w, cx)))
             .on_action(cx.listener(|v, _: &MeetShorter, _, cx| v.side_length(-15, cx)))
+            .on_action(cx.listener(|v, _: &GuestOptional, w, cx| v.chosen_guest(false, w, cx)))
+            .on_action(cx.listener(|v, _: &GuestRemove, w, cx| v.chosen_guest(true, w, cx)))
+            .on_action(cx.listener(|v, _: &QuickAdd, w, cx| v.open_quick_add(w, cx)))
+            .on_action(cx.listener(|v, _: &ExportEvents, _, cx| v.export_selected(cx)))
+            .on_action(cx.listener(|v, _: &OpenSettings, w, cx| v.open_settings(w, cx)))
+            .on_action(cx.listener(|v, _: &SettingsUp, _, cx| v.settings_step(-1, cx)))
+            .on_action(cx.listener(|v, _: &SettingsDown, _, cx| v.settings_step(1, cx)))
+            .on_action(cx.listener(|v, _: &SettingsBack, _, cx| v.settings_change(false, cx)))
+            .on_action(cx.listener(|v, _: &SettingsForward, _, cx| v.settings_change(true, cx)))
+            .on_action(cx.listener(|v, _: &CloseSettings, w, cx| v.close_settings(w, cx)))
+            .on_action(cx.listener(|v, _: &ToggleAgenda, _, cx| {
+                v.agenda = !v.agenda;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|v, _: &CloseQuickAdd, w, cx| v.close_quick_add(w, cx)))
+            .on_action(cx.listener(|v, _: &SearchEvents, w, cx| v.open_search(w, cx)))
+            .on_action(cx.listener(|v, _: &SearchUp, _, cx| v.search_step(-1, cx)))
+            .on_action(cx.listener(|v, _: &SearchDown, _, cx| v.search_step(1, cx)))
+            .on_action(cx.listener(|v, _: &SearchEscape, w, cx| v.close_search(w, cx)))
+            .on_action(cx.listener(|v, _: &OpenCommands, w, cx| v.open_commands(false, w, cx)))
+            .on_action(cx.listener(|v, _: &ShowShortcuts, w, cx| v.open_commands(true, w, cx)))
+            .on_action(cx.listener(|v, _: &CommandsUp, _, cx| v.commands_step(-1, cx)))
+            .on_action(cx.listener(|v, _: &CommandsDown, _, cx| v.commands_step(1, cx)))
+            .on_action(cx.listener(|v, _: &CommandsEscape, w, cx| v.close_commands(w, cx)))
             .on_action(cx.listener(|v, _: &MenuUp, _, cx| v.menu_step(-1, cx)))
             .on_action(cx.listener(|v, _: &MenuDown, _, cx| v.menu_step(1, cx)))
             .on_action(cx.listener(|v, _: &MenuEnter, w, cx| v.menu_take(None, w, cx)))
@@ -1423,5 +1477,9 @@ impl Render for CalendarView {
             .children(draft)
             .children(ask)
             .children(menu)
+            .children(search)
+            .children(quick_add)
+            .children(settings)
+            .children(commands_menu)
     }
 }

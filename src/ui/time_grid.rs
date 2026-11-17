@@ -480,8 +480,8 @@ fn time_range(c: &Ctx, o: &Occurrence) -> String {
     match &o.time {
         EventTime::Timed { start, end, .. } => format!(
             "{}–{}",
-            start.to_zoned(c.view.zone.clone()).strftime("%H:%M"),
-            end.to_zoned(c.view.zone.clone()).strftime("%H:%M")
+            style::time(&start.to_zoned(c.view.zone.clone())),
+            style::time(&end.to_zoned(c.view.zone.clone()))
         ),
         EventTime::AllDay { .. } => String::new(),
     }

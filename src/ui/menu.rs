@@ -42,6 +42,8 @@ fn entries(o: &Occurrence) -> Vec<(&'static str, &'static str, Box<dyn Action>)>
     }
     list.push(("E-mail the guests", "E E", Box::new(MailGuests)));
     list.push(("Duplicate", "Ctrl+D", Box::new(DuplicateEvents)));
+    list.push(("Export (ICS)", "E X", Box::new(ExportEvents)));
+    list.push(("Open in Google Calendar", "E O", Box::new(OpenInGoogle)));
     list.push(("Delete", "Del", Box::new(DeleteEvents)));
     list
 }

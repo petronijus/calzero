@@ -3,18 +3,24 @@
 //! (`chronos::view`), the data comes from [`data`].
 
 mod accounts;
+mod agenda;
 mod ask;
 mod calendar;
 mod clip;
+mod commands;
 mod create;
 mod data;
 mod drag;
 mod edit;
+mod export;
 mod menu;
 mod month;
 mod panel;
 mod people;
+mod quickadd;
+mod search;
 mod select;
+mod settings;
 mod sidebar;
 mod style;
 mod time_grid;
@@ -186,6 +192,27 @@ actions!(
         PeopleEscape,
         MeetShorter,
         MeetLonger,
+        GuestOptional,
+        GuestRemove,
+        OpenSettings,
+        SettingsUp,
+        SettingsDown,
+        SettingsBack,
+        SettingsForward,
+        CloseSettings,
+        ToggleAgenda,
+        ExportEvents,
+        QuickAdd,
+        CloseQuickAdd,
+        SearchEvents,
+        SearchUp,
+        SearchDown,
+        SearchEscape,
+        OpenCommands,
+        ShowShortcuts,
+        CommandsUp,
+        CommandsDown,
+        CommandsEscape,
         MenuUp,
         MenuDown,
         MenuEnter,
@@ -208,6 +235,9 @@ fn key_bindings() -> Vec<KeyBinding> {
     // Inside a people field: before the field's own keys.
     let people_field = Some("PeopleField > Input");
     let menu = Some(menu::MENU_CONTEXT);
+    let settings = Some(settings::SETTINGS_CONTEXT);
+    let commands_field = Some("CommandMenu > Input");
+    let search_field = Some("EventSearch > Input");
     vec![
         KeyBinding::new("1", ShowDay, grid),
         KeyBinding::new("d", ShowDay, grid),
@@ -371,8 +401,45 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("up", PeopleUp, people_field),
         KeyBinding::new("down", PeopleDown, people_field),
         KeyBinding::new("escape", PeopleEscape, people_field),
+        KeyBinding::new("alt-o", GuestOptional, people_field),
+        KeyBinding::new("alt-x", GuestRemove, people_field),
+        // After a question the keyboard is back on the panel: the chosen
+        // guest is still chosen.
+        KeyBinding::new("alt-o", GuestOptional, panel_keys),
+        KeyBinding::new("alt-x", GuestRemove, panel_keys),
         KeyBinding::new("ctrl-up", MeetShorter, people_field),
         KeyBinding::new("ctrl-down", MeetLonger, people_field),
+        // The command menu: from anywhere, a text field included.
+        KeyBinding::new("ctrl-k", OpenCommands, None),
+        KeyBinding::new("?", ShowShortcuts, grid_or_list),
+        KeyBinding::new("/", SearchEvents, grid_or_list),
+        KeyBinding::new("q", QuickAdd, grid),
+        KeyBinding::new("l", ToggleAgenda, grid),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("up", SettingsUp, settings),
+        KeyBinding::new("k", SettingsUp, settings),
+        KeyBinding::new("down", SettingsDown, settings),
+        KeyBinding::new("j", SettingsDown, settings),
+        KeyBinding::new("left", SettingsBack, settings),
+        KeyBinding::new("h", SettingsBack, settings),
+        KeyBinding::new("right", SettingsForward, settings),
+        KeyBinding::new("l", SettingsForward, settings),
+        KeyBinding::new("enter", SettingsForward, settings),
+        KeyBinding::new("space", SettingsForward, settings),
+        KeyBinding::new("escape", CloseSettings, settings),
+        KeyBinding::new("e x", ExportEvents, grid),
+        KeyBinding::new("e x", ExportEvents, panel_keys),
+        KeyBinding::new("escape", CloseQuickAdd, Some("QuickAdd > Input")),
+        KeyBinding::new("ctrl-f", SearchEvents, None),
+        // A text field has its own Ctrl+F (find in the text): the event
+        // search wins, the way Ctrl+F works everywhere else in chronos.
+        KeyBinding::new("ctrl-f", SearchEvents, Some("Input")),
+        KeyBinding::new("up", SearchUp, search_field),
+        KeyBinding::new("down", SearchDown, search_field),
+        KeyBinding::new("escape", SearchEscape, search_field),
+        KeyBinding::new("up", CommandsUp, commands_field),
+        KeyBinding::new("down", CommandsDown, commands_field),
+        KeyBinding::new("escape", CommandsEscape, commands_field),
         KeyBinding::new("up", MenuUp, menu),
         KeyBinding::new("down", MenuDown, menu),
         KeyBinding::new("enter", MenuEnter, menu),

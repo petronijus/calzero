@@ -8,6 +8,7 @@ pub mod calendar;
 pub mod event;
 pub mod google;
 mod http;
+pub mod ics;
 pub mod layout;
 pub mod lookup;
 pub mod people;

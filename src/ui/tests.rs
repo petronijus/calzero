@@ -2651,9 +2651,10 @@ fn the_question_of_a_new_meeting_lists_its_guests(cx: &mut TestAppContext) {
     h.cx.simulate_input("Planning");
     h.keys("enter");
     assert_eq!(
-        h.read(|v| v.ask.as_ref().and_then(|a| a.detail.clone())),
+        h.read(|v| v.ask.as_ref().and_then(|a| a.detail.clone()))
+            .and_then(|d| d.split_once(" · ").map(|(_, rest)| rest.to_owned())),
         Some("Invite pat@example.com, kim@example.com, with Google Meet".into()),
-        "the organiser is not among the invited"
+        "the organiser is not among the invited (after the time)"
     );
 }
 
@@ -2835,4 +2836,356 @@ fn the_right_click_menu_answers_the_event_it_was_opened_on_not_the_last_selected
         Some(json!("declined"))
     );
     assert!(h.commands.try_recv().is_err(), "B was not touched");
+}
+
+#[gpui::test]
+fn the_guests_are_chosen_with_the_arrows_and_changed_with_alt_keys(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    met_anna(&mut h);
+    let with_anna = at_hour(&mut h, "2026-11-19", 14.5);
+    h.cx.simulate_click(with_anna, gpui::Modifiers::none());
+    h.keys("enter e p");
+    h.cx.run_until_parked();
+    // The organiser (the account) is not choosable: Anna is.
+    h.keys("down");
+    assert_eq!(
+        h.read(|v| v.panel.as_ref().and_then(|p| p.guest_at)),
+        Some(1)
+    );
+    h.keys("alt-o");
+    // Changing who comes asks whether to tell them; it is a plain change.
+    if h.read(|v| v.ask.is_some()) {
+        h.keys("enter");
+    }
+    let w = next_write(&mut h);
+    let list = attendees_of(&w);
+    assert_eq!(
+        guest_of(&list, "anna.novak@example.com").map(|g| g["optional"].clone()),
+        Some(json!(true))
+    );
+    h.keys("alt-x");
+    assert!(
+        h.read(|v| v.ask.as_ref().and_then(|a| a.detail.clone()))
+            .is_some_and(|d| d.contains("anna.novak@example.com")),
+        "removing asks, naming her"
+    );
+}
+
+#[gpui::test]
+fn the_command_menu_finds_a_command_by_its_initials_and_runs_it_on_the_grid(
+    cx: &mut TestAppContext,
+) {
+    let mut h = open(cx);
+    h.keys("ctrl-k");
+    assert!(h.read(|v| v.commands_menu.is_some()));
+    h.cx.simulate_input("show mon");
+    h.cx.run_until_parked();
+    let first = h.read(|v| {
+        let m = v.commands_menu.as_ref().unwrap();
+        m.entries[m.shown[0]].title.clone()
+    });
+    assert_eq!(first, "Show the month");
+    // Its key is the keymap's.
+    let keys = h.read(|v| {
+        let m = v.commands_menu.as_ref().unwrap();
+        m.entries[m.shown[0]].keys.clone()
+    });
+    assert_eq!(keys, "M");
+    h.keys("enter");
+    assert!(h.read(|v| v.commands_menu.is_none()));
+    assert_eq!(
+        h.read(|v| v.period.kind()),
+        chronos::view::period::ViewKind::Month
+    );
+    // Back on the grid: its single keys work.
+    h.keys("w");
+    assert_eq!(
+        h.read(|v| v.period.kind()),
+        chronos::view::period::ViewKind::Week
+    );
+
+    // From a text field too, and Esc gives the keyboard back to it.
+    h.keys(".");
+    h.keys("ctrl-k");
+    assert!(h.read(|v| v.commands_menu.is_some()));
+    h.cx.simulate_input("gtd");
+    h.cx.run_until_parked();
+    h.keys("escape");
+    assert!(h.read(|v| v.commands_menu.is_none()));
+    h.cx.simulate_input("5 dec");
+    h.keys("enter");
+    assert_eq!(h.read(|v| v.period.start()), date(2026, 11, 30));
+
+    // `?` lists the shortcuts.
+    h.keys("?");
+    assert!(h.read(|v| v.commands_menu.as_ref().is_some_and(|m| m.shortcuts)));
+    h.keys("escape");
+}
+
+#[gpui::test]
+fn search_finds_an_event_without_accents_and_goes_to_it(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let mut later = organised(
+        "zapas",
+        "2027-01-14T18:00:00+01:00",
+        "2027-01-14T20:00:00+01:00",
+    );
+    later["summary"] = "Zápas Sparta".into();
+    h.store_put(cal, later);
+    h.reload();
+    h.keys("/");
+    h.cx.run_until_parked();
+    h.cx.simulate_input("zapas");
+    h.cx.run_until_parked();
+    assert_eq!(
+        h.read(|v| v.search.as_ref().map(|s| s.hits.len())),
+        Some(1),
+        "found in January, far outside the days loaded for the grid"
+    );
+    h.keys("enter");
+    assert!(h.read(|v| v.search.is_none()));
+    assert!(h.read(|v| v.period.contains(date(2027, 1, 14))));
+    h.cx.run_until_parked();
+    assert_eq!(
+        h.read(|v| v.selection.last().map(|k| k.id.clone())),
+        Some("zapas".to_string())
+    );
+    // The keyboard is on the grid: the event's keys act on it.
+    h.keys("enter");
+    assert!(h.read(|v| v.panel.as_ref().is_some_and(|p| p.key.id == "zapas")));
+}
+
+#[gpui::test]
+fn quick_add_reads_a_sentence_and_creates_it_at_once(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("q");
+    assert!(h.read(|v| v.quick_add.is_some()));
+    h.cx.simulate_input("Lunch tomorrow 12");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    assert!(h.read(|v| v.quick_add.is_none()));
+    let w = next_write(&mut h);
+    let chronos::sync::poller::WriteOp::Insert { body } = &w.op else {
+        panic!("an insert: {:?}", w.op)
+    };
+    assert_eq!(body["summary"], "Lunch");
+    assert_eq!(body["start"]["dateTime"], "2026-11-19T12:00:00");
+    // As long as the setting says (30 minutes by default).
+    assert_eq!(body["end"]["dateTime"], "2026-11-19T12:30:00");
+    assert!(body.get("attendees").is_none());
+    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+}
+
+#[gpui::test]
+fn quick_add_with_someone_met_asks_about_the_invitation(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    met_anna(&mut h);
+    h.keys("q");
+    h.cx.run_until_parked();
+    h.cx.simulate_input("Sync w/ anna fri 10 weekly");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    assert!(
+        h.read(|v| v.ask.as_ref().and_then(|a| a.detail.clone()))
+            .is_some_and(|d| d.contains("anna.novak@example.com")),
+        "the question names her"
+    );
+    h.keys("enter");
+    let w = next_write(&mut h);
+    let chronos::sync::poller::WriteOp::Insert { body } = &w.op else {
+        panic!("an insert: {:?}", w.op)
+    };
+    assert_eq!(body["summary"], "Sync");
+    assert_eq!(body["recurrence"], json!(["RRULE:FREQ=WEEKLY"]));
+    assert_eq!(body["start"]["dateTime"], "2026-11-20T10:00:00");
+    assert!(
+        body["attendees"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|g| g["email"] == "anna.novak@example.com"))
+    );
+    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+
+    // A name nobody matches is said, not guessed.
+    h.keys("q");
+    h.cx.simulate_input("Tea w/ zbigniew");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    assert!(h.read(|v| v.quick_add.is_some()), "stays open");
+    assert!(h.commands.try_recv().is_err());
+}
+
+#[gpui::test]
+fn export_writes_the_selected_event_as_a_new_ics_file(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("chronos-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut h = open(cx);
+    let to = dir.clone();
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.export_dir = Some(to)));
+    let solo = met_anna(&mut h);
+    h.cx.simulate_click(solo, gpui::Modifiers::none());
+    h.keys("e x");
+    h.cx.run_until_parked();
+    h.keys("e x");
+    h.cx.run_until_parked();
+    let first = std::fs::read_to_string(dir.join("solo.ics")).expect("the file");
+    assert!(first.contains("SUMMARY:solo\r\n"), "{first}");
+    assert!(first.contains("DTSTART"), "{first}");
+    // The second export did not overwrite the first.
+    assert!(dir.join("solo (2).ics").exists());
+    assert!(
+        h.read(|v| v.status.notice.clone())
+            .is_some_and(|n| n.contains("solo (2).ics"))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn the_agenda_lists_the_period_and_its_events_work_as_on_the_grid(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    met_anna(&mut h);
+    h.keys("l");
+    assert!(h.read(|v| v.agenda));
+    h.cx.run_until_parked();
+    // Selecting and opening work from the list.
+    h.keys("n");
+    assert!(h.read(|v| !v.selection.is_empty()));
+    h.keys("enter");
+    assert!(h.read(|v| v.panel.is_some()));
+    h.keys("escape escape");
+    // A view key is the grid again.
+    h.keys("w");
+    assert!(h.read(|v| !v.agenda));
+}
+
+#[gpui::test]
+fn settings_change_the_week_the_clock_and_new_events_and_are_stored(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("ctrl-,");
+    assert!(h.read(|v| v.settings.is_some()));
+    // Week starts on Sunday.
+    h.keys("right");
+    assert_eq!(
+        h.read(|v| v.period.week_start()),
+        jiff::civil::Weekday::Sunday
+    );
+    assert_eq!(
+        h.read(|v| v.period.start().weekday()),
+        jiff::civil::Weekday::Sunday
+    );
+    // 12-hour clock.
+    h.keys("down right");
+    assert_eq!(h.read(|v| v.prefs.clock), chronos::view::clock::Clock::H12);
+    let shown = h.read(|_| {
+        let z = "2026-11-18T14:30:00+01:00[Europe/Prague]"
+            .parse::<jiff::Zoned>()
+            .unwrap();
+        super::style::time(&z)
+    });
+    assert_eq!(shown, "2:30 pm");
+    // New events last 45 minutes.
+    h.keys("down right");
+    assert_eq!(h.read(|v| v.prefs.default_minutes), 45);
+    h.keys("escape");
+    assert!(h.read(|v| v.settings.is_none()));
+    h.cx.run_until_parked();
+    let stored = h.library.with_store(|s| {
+        (
+            s.setting("view.clock").unwrap(),
+            s.setting("view.week_start").unwrap(),
+            s.setting("event.default_minutes").unwrap(),
+        )
+    });
+    assert_eq!(
+        stored,
+        (Some("12h".into()), Some("sun".into()), Some("45".into()))
+    );
+    // `C` makes an event of the new length.
+    h.keys("c");
+    let length = h.read(|v| match v.draft.as_ref().map(|d| d.time.clone()) {
+        Some(chronos::view::create::DraftTime::Timed { start, end }) => {
+            Some((&end - &start).get_minutes())
+        }
+        _ => None,
+    });
+    assert_eq!(length, Some(45));
+}
+
+#[gpui::test]
+fn a_space_typed_in_quick_add_stays_in_the_field(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("q");
+    h.keys("a space b");
+    let text = h.read(|v| v.quick_add.as_ref().map(|b| b.input.clone()));
+    let value =
+        h.cx.update(|_, cx| text.map(|i| i.read(cx).value().to_string()));
+    assert_eq!(value.as_deref(), Some("a b"));
+    assert!(h.read(|v| v.accounts_dialog.is_none()));
+}
+
+#[gpui::test]
+fn the_global_keys_wait_while_a_question_is_open(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let solo = met_anna(&mut h);
+    h.cx.simulate_click(solo, gpui::Modifiers::none());
+    h.keys("enter e p");
+    h.cx.simulate_input("zed@elsewhere.example");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    assert!(h.read(|v| v.ask.is_some()), "the guest asks about e-mail");
+    for key in ["ctrl-k", "ctrl-f", "ctrl-,"] {
+        h.keys(key);
+        assert!(
+            h.read(|v| v.commands_menu.is_none() && v.search.is_none() && v.settings.is_none()),
+            "{key} waits"
+        );
+        assert!(
+            h.read(|v| v.ask.is_some()),
+            "the question stays after {key}"
+        );
+    }
+    h.keys("escape");
+    assert!(h.read(|v| v.ask.is_none()));
+    assert!(h.commands.try_recv().is_err(), "nothing was sent");
+}
+
+#[gpui::test]
+fn quick_add_never_guesses_between_people_of_the_same_name(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let mut two = organised(
+        "two",
+        "2026-11-19T14:00:00+01:00",
+        "2026-11-19T15:00:00+01:00",
+    );
+    two["attendees"] = json!([
+        {"email": ME, "self": true, "organizer": true, "responseStatus": "accepted"},
+        {"email": "tom.a@example.com", "displayName": "Tom Able"},
+        {"email": "tom.b@example.com", "displayName": "Tom Baker"},
+    ]);
+    h.store_put(cal, two);
+    h.reload();
+    h.keys("q");
+    h.cx.run_until_parked();
+    h.cx.simulate_input("Sync w/ tom fri 10");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    assert!(h.read(|v| v.quick_add.is_some()), "stays open");
+    assert!(h.read(|v| v.ask.is_none()));
+    assert!(
+        h.read(|v| v.status.notice.clone())
+            .is_some_and(|n| n.contains("tom.a@example.com") && n.contains("tom.b@example.com")),
+        "it lists who could be meant"
+    );
+    assert!(h.commands.try_recv().is_err());
+}
+
+#[gpui::test]
+fn a_new_week_start_keeps_today_in_sight(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let today = h.read(|v| v.today);
+    h.keys("ctrl-, right escape");
+    assert!(h.read(|v| v.period.contains(today)));
+    h.keys("ctrl-, right escape");
+    assert!(h.read(|v| v.period.contains(today)));
 }

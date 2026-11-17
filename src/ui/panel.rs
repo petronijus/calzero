@@ -86,6 +86,9 @@ pub struct EventPanel {
     pub note: Entity<InputState>,
     /// The answer `Enter` in the note field sends (`E Shift+Y/N/M`).
     pub note_for: Option<&'static str>,
+    /// The guest `↑`/`↓` in the guest field chose, for `Alt+O`
+    /// (optional) and `Alt+X` (remove).
+    pub guest_at: Option<usize>,
     pub description: Entity<TextareaState>,
     pub picker: Option<PanelList>,
     /// A chord's action waiting for the JSON.
@@ -147,11 +150,7 @@ impl CalendarView {
         let (day, start, end) = match &o.time {
             EventTime::Timed { start, end, .. } => {
                 let (s, e) = (start.to_zoned(zone.clone()), end.to_zoned(zone.clone()));
-                (
-                    s.date().to_string(),
-                    s.strftime("%H:%M").to_string(),
-                    e.strftime("%H:%M").to_string(),
-                )
+                (s.date().to_string(), style::time(&s), style::time(&e))
             }
             EventTime::AllDay { start, end } => (
                 start.to_string(),
@@ -290,6 +289,7 @@ impl CalendarView {
             repeat,
             note,
             note_for: None,
+            guest_at: None,
             description,
             picker: None,
             waiting: None,
@@ -554,11 +554,17 @@ impl CalendarView {
             }
             Field::Day | Field::Start | Field::End => {
                 let (day, start, end) = (text(&p.day, cx), text(&p.start, cx), text(&p.end, cx));
-                let Some(to) = fields::time_from(&day, &start, &end, &self.zone.clone(), &o.time)
-                else {
+                let Some(to) = fields::time_from(
+                    &day,
+                    &start,
+                    &end,
+                    &self.zone.clone(),
+                    &o.time,
+                    self.prefs.clock,
+                ) else {
                     self.status.write_errors.insert(
                         "event",
-                        "the day reads as 2026-11-17, times as 09:30".into(),
+                        "the day reads as 2026-11-17, times as 09:30 or 9:30 am".into(),
                     );
                     cx.notify();
                     return;
@@ -851,6 +857,58 @@ impl CalendarView {
             }];
             self.push_undo(undo, since, SendUpdates::None);
         }
+    }
+
+    /// `↑`/`↓` in the guest field without suggestions: chooses one of the
+    /// event's guests (not the organiser or the account itself).
+    pub(super) fn guest_step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.panel else {
+            return;
+        };
+        let choosable: Vec<usize> = p
+            .details
+            .guests
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| !g.is_self && !g.organizer)
+            .map(|(i, _)| i)
+            .collect();
+        if choosable.is_empty() {
+            return;
+        }
+        let n = choosable.len() as isize;
+        let at = p
+            .guest_at
+            .and_then(|g| choosable.iter().position(|i| *i == g))
+            .map_or(if by > 0 { 0 } else { n - 1 }, |k| {
+                (k as isize + by).rem_euclid(n)
+            });
+        p.guest_at = Some(choosable[at as usize]);
+        cx.notify();
+    }
+
+    /// `Alt+O` / `Alt+X` in the guest field: the chosen guest becomes
+    /// optional (or required again), or is removed.
+    pub(super) fn chosen_guest(
+        &mut self,
+        remove: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(i) = self.panel.as_ref().and_then(|p| p.guest_at) else {
+            self.status.notice = Some("Choose a guest with ↑/↓ first".into());
+            cx.notify();
+            return;
+        };
+        if remove && let Some(p) = &mut self.panel {
+            p.guest_at = None;
+        }
+        let action = if remove {
+            PanelAction::RemoveGuest(i)
+        } else {
+            PanelAction::ToggleOptional(i)
+        };
+        self.panel_action(action, window, cx);
     }
 
     /// `E Shift+Y/N/M`: the panel opens at the note field; `Enter` there
@@ -1271,11 +1329,10 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                 .child(Input::new(&panel.repeat)),
         );
     // Guests and the account's own answer.
-    let mut guests = div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(row("Guests", "E P · E Y/N/M · E ⇧Y note · E F time · E E"));
+    let mut guests = div().flex().flex_col().gap_1().child(row(
+        "Guests",
+        "E P · ↑↓ Alt+O Alt+X · E Y/N/M · E ⇧Y · E F · E E",
+    ));
     let editable = panel.target.is_ok();
     for (i, g) in d.guests.iter().enumerate() {
         let who = match &g.name {
@@ -1294,10 +1351,13 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
             "tentative" => "Maybe",
             _ => "Awaiting",
         };
+        let chosen = panel.guest_at == Some(i);
         guests = guests.child(
             div()
                 .flex()
                 .flex_col()
+                .rounded(px(3.0))
+                .when(chosen, |e| e.bg(p.selection))
                 .child(
                     div()
                         .flex()
