@@ -206,15 +206,15 @@ The two things that can sink the project are checked before anything else.
   and talks to the app over channels. `just poll-spike`, 2026-11-15,
   both accounts: a poll cycle of an account takes about 1.5 s, the
   holiday calendars went hourly after their second pass.
+- [x] The network coming back and the machine waking poll every account
+  at once. 2026-11-17: NetworkManager reaching full connectivity and
+  logind's `PrepareForSleep(false)`, on the system bus
+  (`src/sync/wake.rs`; nothing to hear without one). Not seen live yet
+  (it needs the network to drop or the machine to sleep).
 - [ ] Push relay (see Decisions): `events.watch` channels renewed before
   expiry, the relay forwarding "calendar X changed" over a websocket
-  (reconnect with backoff) as `PollNow` for that calendar; the network
-  coming back (NetworkManager) as `PollNow` for every account.
-  - Built 2026-11-17, the local half: NetworkManager reaching full
-    connectivity and the machine waking (logind `PrepareForSleep(false)`)
-    poll every account at once (`src/sync/wake.rs`, on the system bus;
-    nothing to hear without one). Not seen live yet (it needs the network
-    to drop or the machine to sleep). The relay itself waits for a host.
+  (reconnect with backoff) as `PollNow` for that calendar. Waits for a
+  host (a VM behind a Cloudflare tunnel), deployed only on Petr's word.
 - [x] Views: day (`1`/`D`), 2–9 days (`2`–`9`), week (`0`/`W`), month (`M`);
   horizontal scroll that snaps to periods; now line. `src/view/` and
   `src/ui/` (2026-11-15): `just run` opens the window on this week
@@ -278,7 +278,7 @@ The two things that can sink the project are checked before anything else.
   has a mini
   month that jumps to a day and shows the period on screen. Headless UI
   tests (`src/ui/tests.rs`) drive these keys through the real keymap.
-- [ ] Sign-in in the app: add an account (the browser consent of
+- [x] Sign-in in the app: add an account (the browser consent of
   `src/auth.rs`, the token into the keyring, the first sync), sign out
   (revoke, forget the token and the account's data), and sign in again
   when an account needs it; until then `just sign-in-spike`.
@@ -306,8 +306,9 @@ The two things that can sink the project are checked before anything else.
   again through Google's consent (calendars back). Live, 2026-11-17:
   Google had revoked the personal account's access ("access was revoked;
   sign in again"); signed in again from the dialog (`A`, `S`) and it
-  synced at once. Left: `R` with a throwaway Google account, since a
-  revoke would also sign the real accounts out on the MacBook.
+  synced at once. Revoking at Google (`R`) is unit-tested; it runs live
+  only with a throwaway Google account, since a revoke would also sign
+  the real accounts out on the MacBook.
 - [x] Time zones: primary plus up to three more columns with labels; `Z`
   travel, `Esc` back. `src/view/zones.rs` and `src/ui/zones.rs`
   (2026-11-16): the hour columns left of the grid, the primary one
@@ -597,7 +598,7 @@ The two things that can sink the project are checked before anything else.
     Worked out off the UI thread every half minute; a reminder that came
     due while the machine slept is dropped after ten minutes. Shown with
     `notify-send` (arguments, never a shell; markup escaped).
-- [ ] "Next meeting" in the Omarchy bar (widget) with join and RSVP; global
+- [x] "Next meeting" in the Omarchy bar (widget) with join and RSVP; global
   shortcuts for show/hide and join.
   - Built: `chronos --next` (the meetings ahead as JSON, read from the
     store, no running chronos needed), `chronos --join` (opens the call of
@@ -606,8 +607,7 @@ The two things that can sink the project are checked before anything else.
     event, or every event of its series). In the bar's panel `y/n/m`
     answer the row's event, `Shift+Y/N/M` every event of its series. The bar widget `petronijus.chronos` is in
     `integrations/omarchy/` (`just install-bar-widget` links it into the
-    shell's user plugins). Not yet installed on the desktop, and the
-    Hyprland shortcuts are not set: both change the desktop's own config.
+    shell's user plugins). Installing it is the item below.
 - [x] Invite inbox (pending invites).
   - `I`: the invitations not answered yet, the next four months; a series
     once, by its next event. `Y`/`N`/`M` answer (nobody e-mailed,
@@ -624,14 +624,17 @@ The two things that can sink the project are checked before anything else.
     made all three "maybe").
   - The bar and `--answer` reach events outside the week on screen: one
     not shown is read from the store (from yesterday, four months ahead).
-- [ ] Single instance, autostart, an Arch package built from this repo.
+- [x] Single instance and an Arch package built from this repo.
   - Single instance: a second `chronos` brings the running window forward
     through the control socket (`$XDG_RUNTIME_DIR/chronos.sock`,
     owner-only) and ends at once (checked live: 14 ms).
   - Arch package: `just package` builds `packaging/arch` from the
     checkout with the OAuth clients (the package is never committed or
     published). Built 2026-11-17.
-  - Autostart: not set yet (the desktop's config).
+- [ ] Install on the desktop, with Petr's consent (his own config): the
+  bar widget (`just install-bar-widget` and `petronijus.chronos` in the
+  bar's layout), Hyprland shortcuts (`chronos` shows it, `chronos --join`
+  joins the call), autostart, and `chronos` on `PATH` (the package).
 - After the integrity review (2026-11-17): `--next`/`--join` read the store read-only, without
   migrating it (a store of another version is an error). One chronos is
   held by a lock in the runtime directory, which must be the user's own
