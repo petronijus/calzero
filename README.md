@@ -6,10 +6,27 @@ as fits, events created and edited from the keyboard in seconds, guests and
 their availability, for several Google accounts at once — at a fraction of
 the memory an Electron calendar needs.
 
-**Status:** phase 1, read-only calendar (2026-11-15): sync and polling
-of both accounts, and a window with day, 2–9 day, week and month views.
-Accounts are added, signed in again and signed out in the app's
-accounts dialog (`A`); see [`docs/PLAN.md`](docs/PLAN.md).
+**Status:** phase 3, people (2026-11-17): on top of the read-only views,
+events are created, edited, moved, copied and deleted from the keyboard,
+and guests are suggested as you type, with their answers, free/busy and
+suggested meeting times. Accounts are added, signed in again and signed out
+in the app's accounts dialog (`A`); see [`docs/PLAN.md`](docs/PLAN.md).
+
+## Keys for people
+
+| Key | Does |
+|---|---|
+| `E P` | edit guests; `↑`/`↓` choose a suggestion, `Enter` takes it, `Esc` closes |
+| `F` | Meet with: pick people, see their calendars and suggested times |
+| `P` | teammates' calendars (Workspace) |
+| `E F` | overlay the guests' free/busy on the grid (`Esc` hides it) |
+| `E Y` / `E N` / `E M` | answer yes / no / maybe |
+| `E Shift+Y` / `Shift+N` / `Shift+M` | answer with a note |
+| right click | an event's context menu, each entry names its key |
+
+In Meet with, `Ctrl+↑`/`↓` changes the meeting length and `Enter` on an
+empty field creates the event at the chosen time. Every key is listed in
+`key_bindings` in `src/ui/mod.rs`.
 
 ## Quickstart
 
@@ -33,7 +50,9 @@ just run       # run the app
   local SQLite store; edits are applied optimistically and sent in the
   background.
 - **Sign-in:** OAuth 2.0 for installed apps (loopback redirect + PKCE);
-  tokens live in the Secret Service keyring.
+  tokens live in the Secret Service keyring. Guest suggestions use the
+  contacts, other-contacts and directory read scopes; the consent screen
+  lets each be declined, and chronos then skips that source.
 
 ## Layout
 

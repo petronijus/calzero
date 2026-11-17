@@ -462,14 +462,63 @@ The two things that can sink the project are checked before anything else.
 
 ## Phase 3 — people
 
-- [ ] Guests with autocomplete (recent, contacts, Workspace directory,
+- [x] Guests with autocomplete (recent, contacts, Workspace directory,
   groups); optional/required; organiser; RSVP states and notes.
-- [ ] Guests' free/busy overlaid on the grid (`E` `F`, Google `freeBusy`).
-- [ ] RSVP yes/no/maybe (+ note) from the panel, context menu and chords.
-- [ ] Google Meet added to meetings; join from the panel and `Mod+J`;
-  Meet/Zoom/Teams links recognised in location and description.
-- [ ] Meet with (`F`): pick people, overlay their calendars, suggested
+  - Suggestions as the user types: the stored events' guests at once
+    (`Store::people_met`, met most often first), then the accounts'
+    contacts, "other contacts" and the Workspace directory from the
+    People API as they answer. Each account has lookup workers of its own
+    (`src/lookup.rs`), apart from the poller, one per source plus one for
+    calendar reads; a worker answers only the newest text, so typing fast
+    costs one request per pause. A source the account did not grant
+    answers empty and is not asked again.
+  - Groups: a group's address is invited like a person's (Google expands
+    it); it is suggested when the user's events had it. Expanding a group
+    into its members needs the Admin SDK and is not done.
+  - Each guest shows its answer (Yes/No/Maybe/Awaiting) and its note;
+    the organiser marks guests optional or required.
+  - The first guest of an event without a call brings Google Meet along.
+- [x] Guests' free/busy overlaid on the grid (`E F`, Google `freeBusy`).
+  One narrow lane per person under the user's own events, asked again for
+  the days shown as the user moves; `Esc` on the grid hides it.
+- [x] RSVP yes/no/maybe (+ note) from the panel, context menu and chords.
+  `E Shift+Y/N/M` opens the panel at the note field and `Enter` sends the
+  answer with it; the right-click menu of an event names each command's
+  key and does what the key does. Answers never e-mail anyone.
+- [x] Google Meet added to meetings; join from the panel and `Mod+J`;
+  Meet/Zoom/Teams links recognised in location and description (also
+  Webex, Whereby, Around, BlueJeans, doxy.me).
+- [x] Meet with (`F`): pick people, overlay their calendars, suggested
   times. Teammate calendars (`P`, Workspace).
+  - Suggested times: working hours (9–18, Monday to Friday) of the next
+    two weeks when everyone, the user's own calendars included, is free;
+    with too few, the times fewest people are busy follow. `Ctrl+↑/↓`
+    changes the length. `Enter` on a time opens a new event there with the
+    people as guests and a Meet call; creating it asks whether to e-mail
+    the invitations (off unless chosen).
+  - Teammates show a colleague's events with their titles when the
+    account may read them, else their busy times. Pinning a teammate's
+    calendar to the list is not done (see Later).
+- Live run 2026-11-17, against the real accounts (read-only apart from a
+  test calendar): suggestions from the stored guests while typing; a
+  guest added to an event in "chronos test" got Google Meet with it and
+  no e-mail (`chronos.guest@example.com`); Meet with read a colleague's
+  free/busy through the work account and suggested free times; teammates
+  showed a colleague's events with titles. Cleaned up afterwards.
+- Second live run 2026-11-17, after the integrity review: a meeting made
+  with Meet with in "chronos test" (guest at example.com, no e-mail) got
+  its guest, organiser and Meet call; `Ctrl+Z` of it and of a guest added
+  with Meet both went through.
+  - Found: Google answers a write that asks for a call with the call set
+    up, and still makes a new version of the event a moment later, so the
+    undo that followed was a 412. The poller now keeps the version of
+    each own write that asked for a call; on a 412 it reads the event,
+    and when nothing but the call changed it takes Google's version as
+    its own and sends the write once more. Any other change is still a
+    conflict.
+  - Not run live: an RSVP note (it answers on the account's own copy, as
+    the answers already checked live do) and the optional/required
+    toggle (mouse only so far).
 
 ## Phase 4 — command menu, search and the rest of the GUI
 
@@ -493,6 +542,11 @@ The two things that can sink the project are checked before anything else.
   while chronos runs (a `local` primary follows it only at start).
 
 ## Later / maybe
+
+- [ ] Pin a teammate's calendar to the calendar list (`calendarList.insert`)
+  and remove it again.
+- [ ] Expand a Google Group into its members ("invite separately"), rooms
+  and resources browsable by building.
 
 - [ ] Blocks closer to the old app (observed 2026-11-16): a dashed
   outline for invitations not yet answered, one colour stripe per

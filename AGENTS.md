@@ -72,9 +72,14 @@ src/auth.rs    Google sign-in: PKCE + loopback redirect, refresh, revoke
 src/calendar.rs calendar list entries (calendarList) parsed from Google
 src/event.rs   events parsed from Google: instants + zones, all-day dates
 src/google/    Calendar API: authorized reads with retries and backoff; writes
-               (write.rs: insert/patch/delete/move, If-Match, sendUpdates)
+               (write.rs: insert/patch/delete/move, If-Match, sendUpdates);
+               people.rs: People API searches (contacts, other contacts,
+               Workspace directory), freeBusy, another calendar's events
 src/http.rs    the shared HTTP client (ureq on the blocking pool, system CAs)
 src/layout.rs  side-by-side layout of overlapping events in a day column
+src/lookup.rs  per-account lookup workers (one per People source, one for
+               calendar reads), apart from the poller, newest question wins
+src/people.rs  guest suggestions ranking, free/busy, suggested times
 src/recurrence/ RFC 5545 RRULE/RDATE/EXDATE expansion on the wall clock
 src/secrets.rs OAuth refresh tokens in the Secret Service keyring
 src/series.rs  a series' instances for a view range, minus its exceptions
@@ -95,7 +100,9 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                time grid, month, sidebar, accounts and time zones dialogs,
                creating, selecting, dragging, copying and editing events,
                the question a change asks, the event panel (state to
-               elements only);
+               elements only), people.rs (guest suggestions, free/busy
+               overlay, Meet with and teammates side panel), menu.rs (an
+               event's context menu);
                headless UI tests in src/ui/tests.rs
 examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, poll,
                writes)
