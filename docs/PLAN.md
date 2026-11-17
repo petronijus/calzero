@@ -210,6 +210,11 @@ The two things that can sink the project are checked before anything else.
   expiry, the relay forwarding "calendar X changed" over a websocket
   (reconnect with backoff) as `PollNow` for that calendar; the network
   coming back (NetworkManager) as `PollNow` for every account.
+  - Built 2026-11-17, the local half: NetworkManager reaching full
+    connectivity and the machine waking (logind `PrepareForSleep(false)`)
+    poll every account at once (`src/sync/wake.rs`, on the system bus;
+    nothing to hear without one). Not seen live yet (it needs the network
+    to drop or the machine to sleep). The relay itself waits for a host.
 - [x] Views: day (`1`/`D`), 2–9 days (`2`–`9`), week (`0`/`W`), month (`M`);
   horizontal scroll that snaps to periods; now line. `src/view/` and
   `src/ui/` (2026-11-15): `just run` opens the window on this week
@@ -298,9 +303,11 @@ The two things that can sink the project are checked before anything else.
   The selected row shows its actions as buttons with their keys, and
   "Add…" rows act on a click. Live, 2026-11-16: the personal account
   removed from this computer (its calendars left chronos) and added
-  again through Google's consent (calendars back). Left: `R` with a
-  throwaway Google account, since a revoke would also sign the real
-  accounts out on the MacBook.
+  again through Google's consent (calendars back). Live, 2026-11-17:
+  Google had revoked the personal account's access ("access was revoked;
+  sign in again"); signed in again from the dialog (`A`, `S`) and it
+  synced at once. Left: `R` with a throwaway Google account, since a
+  revoke would also sign the real accounts out on the MacBook.
 - [x] Time zones: primary plus up to three more columns with labels; `Z`
   travel, `Esc` back. `src/view/zones.rs` and `src/ui/zones.rs`
   (2026-11-16): the hour columns left of the grid, the primary one
@@ -643,9 +650,12 @@ The two things that can sink the project are checked before anything else.
 
 ## Later / maybe
 
-- [ ] `chronos --next` reads the store and expands every series each
-  time (about a second): let the running chronos keep the bar's JSON
-  fresh in the runtime directory for it to read.
+- [x] `chronos --next` took about a second (2 s at worst). Measured
+  2026-11-17: nearly all of it was reading each series' exceptions, which
+  scanned the calendar's whole table because SQLite (no statistics) took
+  the primary key over the partial index `events_series`. The two
+  queries now name the index: `--next` 60 ms in a release build, and
+  every view of the app reads the same way faster. No cache needed.
 
 - [ ] Pin a teammate's calendar to the calendar list (`calendarList.insert`)
   and remove it again.

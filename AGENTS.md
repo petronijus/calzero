@@ -87,7 +87,8 @@ src/series.rs  a series' instances for a view range, minus its exceptions
 src/store/     local SQLite store: schema migrations, sync passes, queries,
                the app's settings
 src/sync/      one account's sync: calendar list, a pass per calendar, 410 resync
-               poll schedule (focus, backoff, slow calendars) and the poller
+               poll schedule (focus, backoff, slow calendars) and the poller;
+               wake.rs: the network back or the machine awake polls all
 src/view/      views' logic without a window: periods (hidden days), occurrences
                of a range (copies across calendars merged, declined), grid
                geometry (blocks, all-day bars, month cells), density, view
