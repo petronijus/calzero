@@ -154,9 +154,8 @@ impl CalendarView {
     }
 
     /// Where a floating panel goes: beside the day column of the point
-    /// clicked (right of it, else left), its top near the point, as tall
-    /// as the window lets it be. Left, top and the most height, in
-    /// window pixels.
+    /// clicked (right of it, else left), the whole height of the window
+    /// under the toolbar. Left, top and height, in window pixels.
     fn card_box(&self, window: &Window) -> (f32, f32, f32) {
         let (vw, vh) = (
             f32::from(window.viewport_size().width),
@@ -165,10 +164,10 @@ impl CalendarView {
         let gap = 8.0;
         let w = PANEL_PX;
         let top_min = style::TOOLBAR_PX + gap;
-        // Clicked: beside that point. Opened from the keyboard: beside the
-        // event's day, near the top.
-        let (x, y) = match self.panel.as_ref().and_then(|p| p.anchor) {
-            Some(at) => (f32::from(at.x), f32::from(at.y)),
+        // Clicked: beside the column clicked. Opened from the keyboard:
+        // beside the event's day.
+        let x = match self.panel.as_ref().and_then(|p| p.anchor) {
+            Some(at) => f32::from(at.x),
             None => {
                 let day = self
                     .panel
@@ -177,7 +176,7 @@ impl CalendarView {
                     .map(|o| o.start(&self.zone).to_zoned(self.zone.clone()).date());
                 let column = day.and_then(|d| self.column_bounds.borrow().get(&d).copied());
                 match column {
-                    Some(b) => (f32::from(b.origin.x + b.size.width / 2.0), top_min + 60.0),
+                    Some(b) => f32::from(b.origin.x + b.size.width / 2.0),
                     None => return (vw - w - 2.0 * gap, top_min, vh - top_min - gap),
                 }
             }
@@ -212,9 +211,8 @@ impl CalendarView {
         } else {
             vw - w - gap
         };
-        // Its top a little above the click, but room below for most of it.
-        let top = (y - 60.0).clamp(top_min, (vh - 480.0).max(top_min));
-        (left, top, vh - top - gap)
+        // The whole height of the window, wherever the event is.
+        (left, top_min, vh - top_min - gap)
     }
 
     /// Opens the panel for `key`, reading its JSON off the UI thread.
@@ -405,6 +403,12 @@ impl CalendarView {
         };
         let raw = raw.unwrap_or_else(|| json!({}));
         let details = Details::of(&raw);
+        let guests: Vec<String> = details
+            .guests
+            .iter()
+            .filter(|g| !g.resource)
+            .map(|g| g.email.clone())
+            .collect();
         let set = |state: &Entity<InputState>,
                    value: String,
                    window: &mut Window,
@@ -437,6 +441,8 @@ impl CalendarView {
         if let Some(action) = panel.waiting.take() {
             self.panel_action(action, window, cx);
         }
+        // Who the guests are: names and photos for the avatars.
+        self.identify(guests, cx);
         cx.notify();
     }
 
@@ -1285,7 +1291,7 @@ pub fn render(
             let (left, top, max_h) = card;
             e.left(px(left))
                 .top(px(top))
-                .max_h(px(max_h))
+                .h(px(max_h))
                 .rounded(px(10.0))
                 .border_1()
                 .shadow_lg()
@@ -1417,6 +1423,21 @@ pub fn render(
     // People: how many and how they answered, the first few (all on
     // request), then the account's own answer, then a field to add one.
     let (others, me) = d.people_order();
+    // A guest's name and photo: the event's own name first, else who the
+    // People sources say they are.
+    let face = |g: &chronos::view::panel::Guest| {
+        let known = view
+            .people
+            .faces
+            .known
+            .get(&g.email.trim().to_ascii_lowercase());
+        (
+            g.name
+                .clone()
+                .or_else(|| known.and_then(|k| k.name.clone())),
+            known.and_then(|k| k.photo.clone()),
+        )
+    };
     let mut people = section(&p);
     if !d.guests.is_empty() {
         let n = d.guests.iter().filter(|g| !g.resource).count();
@@ -1471,6 +1492,7 @@ pub fn render(
                 None
             };
             let chosen = panel.guest_at == Some(i);
+            let (name, photo) = face(g);
             people = people.child(
                 div()
                     .flex()
@@ -1482,14 +1504,19 @@ pub fn render(
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(avatar(g.name.as_deref(), &g.email, &g.response))
+                            .child(avatar(
+                                name.as_deref(),
+                                &g.email,
+                                &g.response,
+                                photo.as_deref(),
+                            ))
                             .child(
                                 div()
                                     .flex_1()
                                     .overflow_hidden()
                                     .flex()
                                     .flex_col()
-                                    .child(g.name.clone().unwrap_or_else(|| g.email.clone()))
+                                    .child(name.clone().unwrap_or_else(|| g.email.clone()))
                                     .when_some(tag, |e, t| {
                                         e.child(
                                             div().text_color(p.muted).text_size(px(11.0)).child(t),
@@ -1563,18 +1590,19 @@ pub fn render(
     if let Some(i) = me {
         let g = &d.guests[i];
         let current = g.response.as_str();
+        let (name, photo) = face(g);
         people = people
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(avatar(g.name.as_deref(), &g.email, current))
+                    .child(avatar(name.as_deref(), &g.email, current, photo.as_deref()))
                     .child(
                         div()
                             .flex_1()
                             .overflow_hidden()
-                            .child(g.name.clone().unwrap_or_else(|| g.email.clone())),
+                            .child(name.clone().unwrap_or_else(|| g.email.clone())),
                     ),
             )
             .child(
@@ -1902,7 +1930,7 @@ fn primary(
 
 /// Someone's avatar: their initials on a colour of their own, and a
 /// badge for their answer (none while it is awaited).
-fn avatar(name: Option<&str>, email: &str, response: &str) -> Div {
+fn avatar(name: Option<&str>, email: &str, response: &str, photo: Option<&std::path::Path>) -> Div {
     use chronos::view::panel::{avatar_hue, initials};
     let badge = match response {
         "accepted" => Some(("check", hsla(0.38, 0.6, 0.42, 1.0))),
@@ -1914,19 +1942,24 @@ fn avatar(name: Option<&str>, email: &str, response: &str) -> Div {
         .relative()
         .flex_none()
         .size(px(22.0))
-        .child(
-            div()
-                .size_full()
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(hsla(avatar_hue(email), 0.45, 0.42, 1.0))
-                .text_color(hsla(0.0, 0.0, 1.0, 1.0))
-                .text_size(px(9.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(initials(name, email)),
-        )
+        .when_some(photo.map(std::path::Path::to_path_buf), |e, path| {
+            e.child(img(path).size_full().rounded_full())
+        })
+        .when(photo.is_none(), |e| {
+            e.child(
+                div()
+                    .size_full()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(hsla(avatar_hue(email), 0.45, 0.42, 1.0))
+                    .text_color(hsla(0.0, 0.0, 1.0, 1.0))
+                    .text_size(px(9.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(initials(name, email)),
+            )
+        })
         .when_some(badge, |e, (name, color)| {
             e.child(
                 div()

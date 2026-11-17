@@ -21,7 +21,7 @@ use jiff::tz::TimeZone;
 use super::occurrence::Occurrence;
 use super::period::start_of_day;
 use crate::event::{EventTime, day_bounds};
-use crate::layout::{Placement, Span, layout};
+use crate::layout::{Placement, Span, cascade};
 
 /// Minutes in the grid of one day.
 pub const DAY_MINUTES: i64 = 24 * 60;
@@ -88,6 +88,20 @@ pub fn day_columns(
     zone: &TimeZone,
     min_span: i64,
 ) -> Vec<Vec<TimedBlock>> {
+    nested_columns(items, days, zone, min_span, i64::MAX, 0.0)
+}
+
+/// [`day_columns`] with nesting ([`crate::layout::cascade`]): an event
+/// starting `readable` minutes or more into a longer one is drawn over it,
+/// `indent` (a fraction of the column) further right.
+pub fn nested_columns(
+    items: &[Occurrence],
+    days: &[Date],
+    zone: &TimeZone,
+    min_span: i64,
+    readable: i64,
+    indent: f32,
+) -> Vec<Vec<TimedBlock>> {
     days.iter()
         .map(|&day| {
             let (day_start, day_end) = (
@@ -142,6 +156,7 @@ pub fn day_columns(
                             lane: 0,
                             span_lanes: 1,
                             lanes: 1,
+                            depth: 0,
                         },
                         from_previous_day: start < day_start,
                         into_next_day: end > day_end,
@@ -149,9 +164,14 @@ pub fn day_columns(
                 })
                 .collect();
             let spans: Vec<Span> = blocks.iter().map(|b| Span::new(b.start, b.end)).collect();
-            for (b, p) in blocks.iter_mut().zip(layout(&spans, min_span)) {
+            for (b, p) in blocks
+                .iter_mut()
+                .zip(cascade(&spans, min_span, readable, indent))
+            {
                 b.placement = p;
             }
+            // Deeper blocks are drawn later, over the ones they sit on.
+            blocks.sort_by_key(|b| b.placement.depth);
             blocks
         })
         .collect()

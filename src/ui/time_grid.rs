@@ -7,7 +7,7 @@
 use chronos::event::{EventTime, Status as EventStatus};
 use chronos::view::density::{LANE_ROWS, Lane};
 use chronos::view::grid::{
-    Bar, TimedBlock, bars, bars_per_column, day_columns, in_all_day_lane, lane_fit,
+    Bar, TimedBlock, bars, bars_per_column, in_all_day_lane, lane_fit, nested_columns,
 };
 use chronos::view::occurrence::Occurrence;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -79,7 +79,18 @@ pub fn render(
     let shown = view.drawn_items();
     let items: &[Occurrence] = &shown;
     let min_span = (style::MIN_BLOCK_PX / hour_px * 60.0).ceil() as i64;
-    let columns = day_columns(items, &days, &view.zone, min_span);
+    // An event that starts once a longer one's title can be read is drawn
+    // over it, indented (as the old app does); sooner, they share the
+    // width.
+    let readable = ((style::LINE_PX + 4.0) / hour_px * 60.0).ceil() as i64;
+    let columns = nested_columns(
+        items,
+        &days,
+        &view.zone,
+        min_span,
+        readable,
+        style::CASCADE_INDENT_PX / col_w.max(1.0),
+    );
     // The lane is fitted per period, so a busy neighbour off screen never
     // changes how the shown days look; its height is the shown period's.
     let parts: Vec<LanePart> = periods
@@ -578,10 +589,21 @@ fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence, cx: &mut Context<CalendarView>
                 .border_l_2()
                 .border_color(accent)
                 .bg(event_fill(accent, selected))
+                // Over another block: a solid fill and a shadow, so the
+                // one underneath does not show through.
+                .when(b.placement.depth > 0 && !selected, |e| {
+                    e.bg(style::over(c.p.background, event_fill(accent, false)))
+                        .shadow_sm()
+                })
                 .when(style::awaiting(o, selected), |e| {
-                    e.bg(gpui_kit::transparent_black())
-                        .border_1()
-                        .border_dashed()
+                    // No fill, unless it lies over another block.
+                    e.bg(if b.placement.depth > 0 {
+                        c.p.background
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .border_1()
+                    .border_dashed()
                 })
                 .text_color(text)
                 .line_height(px(style::LINE_PX))

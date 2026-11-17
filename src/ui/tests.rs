@@ -3639,3 +3639,70 @@ fn a_click_opens_a_floating_card_and_a_click_beside_it_closes_it(cx: &mut TestAp
     let card = h.cx.debug_bounds("event-panel-card").expect("the panel");
     assert!(day.origin.x + day.size.width <= card.origin.x + gpui::px(1.0));
 }
+
+#[gpui::test]
+fn the_card_asks_who_the_guests_are_and_shows_their_names(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let asks = lookups(&mut h);
+    let cal = h.keys[0];
+    let mut meeting = organised(
+        "sync",
+        "2026-11-19T14:00:00+01:00",
+        "2026-11-19T15:00:00+01:00",
+    );
+    meeting["attendees"] = json!([
+        {"email": ME, "self": true, "organizer": true, "responseStatus": "accepted"},
+        {"email": "Pat@Example.com", "responseStatus": "needsAction"},
+    ]);
+    h.store_put(cal, meeting);
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-19", 14.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.panel.is_some()));
+    // Every search worker (contacts, other contacts, directory) is asked.
+    let ids: Vec<u64> = std::iter::from_fn(|| asks.try_recv().ok())
+        .filter_map(|a| match a {
+            chronos::lookup::Ask::Identify { id, emails } => {
+                assert!(emails.contains(&"pat@example.com".to_owned()), "{emails:?}");
+                Some(id)
+            }
+            _ => None,
+        })
+        .collect();
+    let id = *ids.first().expect("asked who the guests are");
+    assert!(ids.iter().all(|&i| i == id), "one question");
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.on_answer(
+                chronos::lookup::Answer::Identified {
+                    id,
+                    people: vec![chronos::people::Person {
+                        email: "pat@example.com".into(),
+                        name: Some("Pat Smith".into()),
+                        photo: None,
+                    }],
+                },
+                cx,
+            )
+        })
+    });
+    assert_eq!(
+        h.read(|v| v
+            .people
+            .faces
+            .known
+            .get("pat@example.com")
+            .and_then(|f| f.name.clone())),
+        Some("Pat Smith".into())
+    );
+    // Opened again: not asked again.
+    h.keys("escape");
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(
+        std::iter::from_fn(|| asks.try_recv().ok())
+            .all(|a| !matches!(a, chronos::lookup::Ask::Identify { .. })),
+        "asked once a session"
+    );
+}

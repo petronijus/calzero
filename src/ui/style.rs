@@ -15,6 +15,8 @@ pub const DAY_HEADER_PX: f32 = 36.0;
 pub const ROW_PX: f32 = 20.0;
 /// The smallest timed block, in pixels: one line of text.
 pub const MIN_BLOCK_PX: f32 = 18.0;
+/// How far right a block drawn over a longer one starts.
+pub const CASCADE_INDENT_PX: f32 = 14.0;
 /// The grid scrolls to this hour when the view opens on a day without now.
 pub const FIRST_HOUR: f32 = 7.0;
 pub const TEXT_PX: f32 = 12.0;
@@ -116,6 +118,20 @@ pub fn color(rgb: Option<Rgb>, fallback: Hsla) -> Hsla {
 /// The tinted fill of an event block in `accent`.
 pub fn block_fill(accent: Hsla) -> Hsla {
     Hsla { a: 0.28, ..accent }
+}
+
+/// `fg` laid over `bg` (both colours as they show): the solid colour a
+/// see-through fill makes on the background, for a block drawn over
+/// another, whose text must not show through.
+pub fn over(bg: Hsla, fg: Hsla) -> Hsla {
+    let (b, f) = (Rgba::from(bg), Rgba::from(fg));
+    let a = f.a;
+    Hsla::from(Rgba {
+        r: f.r * a + b.r * (1.0 - a),
+        g: f.g * a + b.g * (1.0 - a),
+        b: f.b * a + b.b * (1.0 - a),
+        a: 1.0,
+    })
 }
 
 /// An invitation the account has not answered (and not declined): drawn

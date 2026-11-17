@@ -25,6 +25,10 @@ use crate::people::{Busy, Found, Source};
 pub enum Ask {
     /// The people matching `query` (search workers).
     Search { id: u64, query: String },
+    /// Who `emails` are: names and photos (search workers), for an
+    /// event's guests. A newer one overtakes an older one, a search does
+    /// not.
+    Identify { id: u64, emails: Vec<String> },
     /// When `emails` are busy between `from` and `to`, RFC 3339 (the
     /// calendar worker). `topic` names what asks: a newer question with
     /// the same topic overtakes an older one.
@@ -50,6 +54,7 @@ impl Ask {
     fn topic(&self) -> (u8, u32) {
         match self {
             Ask::Search { .. } => (0, 0),
+            Ask::Identify { .. } => (3, 0),
             Ask::FreeBusy { topic, .. } => (1, *topic),
             Ask::Events { topic, .. } => (2, *topic),
         }
@@ -70,6 +75,11 @@ pub enum Answer {
         account: String,
         result: Result<Vec<Busy>, String>,
     },
+    /// The ones of an [`Ask::Identify`] this source knows.
+    Identified {
+        id: u64,
+        people: Vec<crate::people::Person>,
+    },
     /// `None`: the account may not read that calendar's events.
     Events {
         id: u64,
@@ -85,6 +95,9 @@ pub enum Role {
     Search(Source),
     Calendar,
 }
+
+/// The most guests one [`Ask::Identify`] looks up (one request each).
+pub const IDENTIFY_MAX: usize = 30;
 
 /// Serves `asks` for `account` with `api` until either channel closes.
 pub async fn serve<T: Transport, C: Credentials>(
@@ -133,6 +146,22 @@ pub async fn serve<T: Transport, C: Credentials>(
                     source,
                     found,
                 }
+            }
+            (Ask::Identify { id, emails }, Role::Search(source)) => {
+                let mut people = Vec::new();
+                if available {
+                    for email in emails.iter().take(IDENTIFY_MAX) {
+                        match api.identify(source, email).await {
+                            Ok(Some(p)) => people.push(p),
+                            Ok(None) => {}
+                            Err(e) => {
+                                available = !unavailable(&e);
+                                break;
+                            }
+                        }
+                    }
+                }
+                Answer::Identified { id, people }
             }
             (
                 Ask::FreeBusy {

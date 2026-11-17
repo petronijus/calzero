@@ -69,6 +69,7 @@ needs a manual run against a test calendar.
 src/lib.rs     library: everything testable without a window
 src/account.rs signing accounts in and out: keyring token, revoke, in order
 src/auth.rs    Google sign-in: PKCE + loopback redirect, refresh, revoke
+src/avatars.rs guests' photos fetched from Google's photo hosts into ~/.cache/chronos
 src/calendar.rs calendar list entries (calendarList) parsed from Google
 src/event.rs   events parsed from Google: instants + zones, all-day dates
 src/google/    Calendar API: authorized reads with retries and backoff; writes
@@ -111,7 +112,7 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                (`E X`, iCalendar file);
                headless UI tests in src/ui/tests.rs
 examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, poll,
-               writes)
+               writes, who a guest is in the People sources)
 tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
                with-oauth.sh (OAuth clients from 1Password into the build)
 docs/          PLAN.md (phases, status), development.md, research/

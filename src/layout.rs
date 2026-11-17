@@ -20,6 +20,13 @@
 //!
 //! Events touching end-to-start (`a.end == b.start`) do not overlap.
 //!
+//! [`cascade`] lays the column out as the old app does (and Google
+//! Calendar): an event that starts inside a longer one once that one's
+//! title can be read above it is drawn *over* it, indented to the right,
+//! so the long event keeps its whole width underneath; events that start
+//! together (closer than that) share the width side by side, by the rules
+//! above, inside the room they have.
+//!
 //! Units are the caller's: the views pass minutes from the top of the
 //! visible day. The caller clips events to that day (multi-day and
 //! past-midnight events), maps wall-clock time to grid position (DST days
@@ -56,6 +63,9 @@ pub struct Placement {
     pub span_lanes: usize,
     /// Lanes in the event's overlap cluster.
     pub lanes: usize,
+    /// How many events it is drawn over ([`cascade`]); a deeper block is
+    /// drawn later, on top. 0 with [`layout`].
+    pub depth: usize,
 }
 
 impl Placement {
@@ -87,6 +97,7 @@ pub fn layout(spans: &[Span], min_span: i64) -> Vec<Placement> {
             lane: 0,
             span_lanes: 1,
             lanes: 1,
+            depth: 0,
         };
         spans.len()
     ];
@@ -150,13 +161,183 @@ fn place_cluster(occ: &[(i64, i64)], cluster: &[usize], out: &mut [Placement]) {
             lane,
             span_lanes,
             lanes,
+            depth: 0,
         };
     }
+}
+
+/// Lays `spans` out with nesting (see the module notes). `readable` is how
+/// long after an event's start its title can be read (in the spans' unit):
+/// an event starting at least that much later inside it is drawn over it,
+/// `indent` (a fraction of the column) further right, to the same right
+/// edge. One starting sooner shares the width with it side by side.
+pub fn cascade(spans: &[Span], min_span: i64, readable: i64, indent: f32) -> Vec<Placement> {
+    let min_span = min_span.max(0);
+    let readable = readable.max(1);
+    let indent = indent.clamp(0.0, 0.5);
+    let occ: Vec<(i64, i64)> = spans
+        .iter()
+        .map(|s| (s.start, s.end.max(s.start.saturating_add(min_span))))
+        .collect();
+    let mut order: Vec<usize> = (0..spans.len()).collect();
+    order.sort_by_key(|&i| (occ[i].0, std::cmp::Reverse(occ[i].1), i));
+
+    // Groups of events that share a room side by side. A group lives
+    // inside the room its parent event leaves (the whole column for the
+    // first level); `parent` is that event, `first` the group's start.
+    struct Group {
+        parent: Option<usize>,
+        first: i64,
+        members: Vec<usize>,
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    let mut group_of = vec![usize::MAX; spans.len()];
+    let mut depth = vec![0usize; spans.len()];
+    let mut placed: Vec<usize> = Vec::new();
+    for &i in &order {
+        let start = occ[i].0;
+        // The block drawn on top where this one starts: the deepest of
+        // those running then, the latest placed on a tie.
+        let under = placed
+            .iter()
+            .copied()
+            .filter(|&j| occ[j].0 <= start && start < occ[j].1)
+            .max_by_key(|&j| (depth[j], occ[j].0));
+        let g = match under {
+            // It started long enough before: this one goes over it, in a
+            // group of its own (or one that began there just before).
+            Some(j) if start - occ[j].0 >= readable => {
+                let near = groups.iter().position(|g| {
+                    g.parent == Some(j)
+                        && start - g.first < readable
+                        && g.members
+                            .iter()
+                            .any(|&m| occ[m].0 <= start && start < occ[m].1)
+                });
+                depth[i] = depth[j] + 1;
+                near.unwrap_or_else(|| {
+                    groups.push(Group {
+                        parent: Some(j),
+                        first: start,
+                        members: Vec::new(),
+                    });
+                    groups.len() - 1
+                })
+            }
+            // Started together: side by side with it.
+            Some(j) => {
+                depth[i] = depth[j];
+                group_of[j]
+            }
+            None => {
+                let open = groups.iter().position(|g| {
+                    g.parent.is_none() && g.members.iter().any(|&m| start < occ[m].1)
+                });
+                open.unwrap_or_else(|| {
+                    groups.push(Group {
+                        parent: None,
+                        first: start,
+                        members: Vec::new(),
+                    });
+                    groups.len() - 1
+                })
+            }
+        };
+        groups[g].members.push(i);
+        group_of[i] = g;
+        placed.push(i);
+    }
+
+    // Each group shares its room by the side-by-side rules; a group's room
+    // is its parent's block, indented. Parents are placed first (groups
+    // are made in start order, a parent always before its children).
+    let mut out = vec![
+        Placement {
+            left: 0.0,
+            right: 1.0,
+            lane: 0,
+            span_lanes: 1,
+            lanes: 1,
+            depth: 0,
+        };
+        spans.len()
+    ];
+    for g in &groups {
+        let (left, right) = match g.parent {
+            None => (0.0, 1.0),
+            Some(j) => {
+                let p = out[j];
+                let left = (p.left + indent).min(p.right - indent.max(0.05));
+                (left.max(p.left), p.right)
+            }
+        };
+        let member_spans: Vec<Span> = g.members.iter().map(|&m| spans[m]).collect();
+        for (&m, inner) in g.members.iter().zip(layout(&member_spans, min_span)) {
+            let width = right - left;
+            out[m] = Placement {
+                left: left + inner.left * width,
+                right: if inner.right >= 1.0 {
+                    right
+                } else {
+                    left + inner.right * width
+                },
+                depth: depth[m],
+                ..inner
+            };
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nest(spans: &[(i64, i64)]) -> Vec<Placement> {
+        let spans: Vec<Span> = spans.iter().map(|&(s, e)| Span::new(s, e)).collect();
+        cascade(&spans, MIN, 30, 0.15)
+    }
+
+    #[test]
+    fn an_event_inside_a_long_one_is_drawn_over_it_indented() {
+        // A workshop 10:00–17:00, a daily at 11:00, a call at 11:10.
+        let p = nest(&[(600, 1020), (660, 690), (670, 700)]);
+        assert_close(p[0].left, 0.0);
+        assert_close(p[0].right, 1.0);
+        assert_eq!(p[0].depth, 0);
+        // The daily goes over the workshop, indented; with the call it
+        // shares the room up to the workshop's right edge.
+        assert_eq!(p[1].depth, 1);
+        assert_close(p[1].left, 0.15);
+        assert_close(p[2].right, 1.0);
+        // The call starts 10 minutes into the daily: beside it, not over.
+        assert_eq!(p[2].depth, 1);
+        assert!(
+            p[1].right <= p[2].left + 1e-6 || p[2].right <= p[1].left + 1e-6,
+            "{p:?}"
+        );
+        assert!(p[1].left >= 0.15 - 1e-6 && p[2].left >= 0.15 - 1e-6);
+    }
+
+    #[test]
+    fn events_starting_together_share_the_width() {
+        let p = nest(&[(600, 660), (600, 630), (610, 640)]);
+        assert!(p.iter().all(|x| x.depth == 0));
+        let spans: Vec<Span> = [(600, 660), (600, 630), (610, 640)]
+            .iter()
+            .map(|&(s, e)| Span::new(s, e))
+            .collect();
+        assert_valid(&spans, MIN, &p);
+    }
+
+    #[test]
+    fn nesting_goes_deeper_and_events_apart_keep_the_whole_column() {
+        let p = nest(&[(600, 900), (660, 840), (720, 780), (960, 1000)]);
+        assert_eq!(p.iter().map(|x| x.depth).collect::<Vec<_>>(), [0, 1, 2, 0]);
+        assert!(p[2].left > p[1].left && p[1].left > p[0].left);
+        assert_close(p[3].left, 0.0);
+        assert_close(p[3].right, 1.0);
+    }
 
     /// Minimum span used by most tests: 15 minutes.
     const MIN: i64 = 15;

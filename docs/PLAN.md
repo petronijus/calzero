@@ -570,8 +570,20 @@ The two things that can sink the project are checked before anything else.
     add one; the call (its service, code and Join); the agenda; then
     place, links, calendar, busy, visibility, reminders. Lucide icons
     (the kit's bundled set) mark each row; the keys stay at the end of
-    each row. Avatars are initials for now: names and portraits from the
-    People API are the next step.
+    each row. Guests' names and photos come from the People sources
+    when the event's JSON has no name (`Ask::Identify`, once a session per
+    address; the directory is asked for the part before the `@`, which it
+    matches, not a whole address); photos are fetched only from Google's
+    photo hosts into `~/.cache/chronos/avatars` and kept 30 days. Checked
+    live 2026-11-18: names for every Acme guest, photos where one is set
+    (`examples/identify_spike.rs`). Initials on a colour stand in for the
+    others.
+  - The card has the window's whole height; only its side follows the
+    click.
+  - Overlapping events cascade as the old app's: one starting inside a
+    longer one once that one's title can be read is drawn over it,
+    indented, with a solid fill (`chronos::layout::cascade`); events that
+    start together still share the width.
   - The event panel heads the guests with how they answered: "4 guests ·
     2 yes · 1 no · 1 awaiting" (rooms not counted); each guest's answer
     and note were already there.

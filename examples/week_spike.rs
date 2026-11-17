@@ -96,7 +96,8 @@ impl WeekSpike {
                 right: 1.0,
                 lane: 0,
                 span_lanes: 1,
-                lanes: 1
+                lanes: 1,
+                depth: 0
             };
             self.events.len()
         ];

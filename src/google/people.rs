@@ -25,6 +25,8 @@ const SEARCH_PAGE: u32 = 10;
 
 /// The fields a search returns.
 const READ_MASK: &str = "names,emailAddresses";
+/// ... and who someone is, with their photo.
+const IDENTITY_MASK: &str = "names,emailAddresses,photos";
 
 /// `freeBusy` takes at most 50 calendars per query.
 pub const FREE_BUSY_MAX: usize = 50;
@@ -38,38 +40,69 @@ impl<T: Transport, C: Credentials> CalendarApi<T, C> {
         source: Source,
         query: &str,
     ) -> Result<Vec<Found>, ApiError> {
-        let page = SEARCH_PAGE.to_string();
-        let url = match source {
-            Source::Contacts => format!(
-                "{PEOPLE_BASE}/people:searchContacts?{}",
-                query_string(&[
-                    ("query", Some(query)),
-                    ("readMask", Some(READ_MASK)),
-                    ("pageSize", Some(&page)),
-                ])
-            ),
-            Source::OtherContacts => format!(
-                "{PEOPLE_BASE}/otherContacts:search?{}",
-                query_string(&[
-                    ("query", Some(query)),
-                    ("readMask", Some(READ_MASK)),
-                    ("pageSize", Some(&page)),
-                ])
-            ),
-            Source::Directory => format!(
-                "{PEOPLE_BASE}/people:searchDirectoryPeople?{}&sources=DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE&sources=DIRECTORY_SOURCE_TYPE_DOMAIN_CONTACT",
-                query_string(&[
-                    ("query", Some(query)),
-                    ("readMask", Some(READ_MASK)),
-                    ("pageSize", Some(&page)),
-                ])
-            ),
-            Source::Recent => return Ok(Vec::new()),
+        let Some(url) = people_url(source, query, READ_MASK) else {
+            return Ok(Vec::new());
         };
         let body: Value = self.get_json(url, "people search").await?;
         Ok(crate::people::found_in(&body, source))
     }
 
+    /// Who `email` is in one source: their name and photo, when the
+    /// source knows exactly that address. The directory does not match a
+    /// whole address (checked live, 2026-11-18), only its parts: it is
+    /// asked for the part before the `@`, and the answer is held to the
+    /// whole address.
+    pub async fn identify(
+        &mut self,
+        source: Source,
+        email: &str,
+    ) -> Result<Option<crate::people::Person>, ApiError> {
+        let query = match source {
+            Source::Directory => email.split('@').next().unwrap_or(email),
+            _ => email,
+        };
+        let Some(url) = people_url(source, query, IDENTITY_MASK) else {
+            return Ok(None);
+        };
+        let body: Value = self.get_json(url, "people search").await?;
+        Ok(crate::people::identity_in(&body, email))
+    }
+}
+
+/// A search of `source` for `query`, returning `mask`; `None` for a source
+/// that is not asked (the stored events' guests).
+fn people_url(source: Source, query: &str, mask: &str) -> Option<String> {
+    let page = SEARCH_PAGE.to_string();
+    Some(match source {
+        Source::Contacts => format!(
+            "{PEOPLE_BASE}/people:searchContacts?{}",
+            query_string(&[
+                ("query", Some(query)),
+                ("readMask", Some(mask)),
+                ("pageSize", Some(&page)),
+            ])
+        ),
+        Source::OtherContacts => format!(
+            "{PEOPLE_BASE}/otherContacts:search?{}",
+            query_string(&[
+                ("query", Some(query)),
+                ("readMask", Some(mask)),
+                ("pageSize", Some(&page)),
+            ])
+        ),
+        Source::Directory => format!(
+            "{PEOPLE_BASE}/people:searchDirectoryPeople?{}&sources=DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE&sources=DIRECTORY_SOURCE_TYPE_DOMAIN_CONTACT",
+            query_string(&[
+                ("query", Some(query)),
+                ("readMask", Some(mask)),
+                ("pageSize", Some(&page)),
+            ])
+        ),
+        Source::Recent => return None,
+    })
+}
+
+impl<T: Transport, C: Credentials> CalendarApi<T, C> {
     /// When each of `emails` (people, rooms or calendars) is busy between
     /// `from` and `to` (RFC 3339). A calendar Google will not tell about
     /// (not shared, not found) is missing from the answer's busy list and

@@ -139,6 +139,24 @@ pub struct Side {
     _subscription: Subscription,
 }
 
+/// Who the guests of the events opened are: names and photos.
+#[derive(Default)]
+pub struct Faces {
+    /// By address (lower case).
+    pub known: HashMap<String, Face>,
+    /// Addresses asked about already (asked once a session).
+    asked: std::collections::HashSet<String>,
+    /// The questions asked, for their answers.
+    ids: std::collections::HashSet<u64>,
+}
+
+/// One person's name and photo on disk, as far as known.
+#[derive(Debug, Clone, Default)]
+pub struct Face {
+    pub name: Option<String>,
+    pub photo: Option<std::path::PathBuf>,
+}
+
 /// Lookups and what they found.
 pub struct People {
     workers: HashMap<String, Vec<(Role, Sender<Ask>)>>,
@@ -151,6 +169,7 @@ pub struct People {
     pub search: Option<PeopleSearch>,
     pub overlay: Option<Overlay>,
     pub side: Option<Side>,
+    pub faces: Faces,
 }
 
 impl People {
@@ -166,6 +185,7 @@ impl People {
             search: None,
             overlay: None,
             side: None,
+            faces: Faces::default(),
         }
     }
 
@@ -250,9 +270,94 @@ impl CalendarView {
         self.people.tasks.remove(account);
     }
 
+    /// The guests `emails` of an event opened: their photos kept on disk
+    /// are read, and the People sources asked who they are (once a
+    /// session each), off the UI thread.
+    pub(super) fn identify(&mut self, emails: Vec<String>, cx: &mut Context<Self>) {
+        let new: Vec<String> = emails
+            .into_iter()
+            .map(|e| e.trim().to_ascii_lowercase())
+            .filter(|e| chronos::people::is_email(e))
+            .filter(|e| self.people.faces.asked.insert(e.clone()))
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let id = self.people.next();
+        self.people.faces.ids.insert(id);
+        self.people.send(
+            None,
+            |r| matches!(r, Role::Search(_)),
+            &Ask::Identify {
+                id,
+                emails: new.clone(),
+            },
+        );
+        let Some(dir) = chronos::avatars::cache_dir() else {
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let kept: Vec<(String, std::path::PathBuf)> = cx
+                .background_executor()
+                .spawn(async move {
+                    new.into_iter()
+                        .filter_map(|e| chronos::avatars::cached(&dir, &e).map(|p| (e, p)))
+                        .collect()
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                for (email, path) in kept {
+                    v.people.faces.known.entry(email).or_default().photo = Some(path);
+                }
+                cx.notify();
+            });
+        });
+        task.detach();
+    }
+
+    /// Someone's photo to fetch: fetched off the UI thread into the cache,
+    /// shown when it is there.
+    fn fetch_face(&mut self, email: String, url: String, cx: &mut Context<Self>) {
+        let Some(dir) = chronos::avatars::cache_dir() else {
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let fetched = cx
+                .background_executor()
+                .spawn({
+                    let email = email.clone();
+                    async move { chronos::avatars::fetch(&dir, &email, &url) }
+                })
+                .await;
+            if let Ok(path) = fetched {
+                let _ = this.update(cx, |v, cx| {
+                    v.people.faces.known.entry(email).or_default().photo = Some(path);
+                    cx.notify();
+                });
+            }
+        });
+        task.detach();
+    }
+
     /// A lookup answered.
     pub(super) fn on_answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
         match answer {
+            Answer::Identified { id, people } => {
+                if !self.people.faces.ids.contains(&id) {
+                    return;
+                }
+                for p in people {
+                    let face = self.people.faces.known.entry(p.email.clone()).or_default();
+                    if face.name.is_none() {
+                        face.name = p.name;
+                    }
+                    let want_photo = face.photo.is_none();
+                    if want_photo && let Some(url) = p.photo {
+                        self.fetch_face(p.email, url, cx);
+                    }
+                }
+                cx.notify();
+            }
             Answer::Found { id, found, .. } => {
                 if let Some(s) = &mut self.people.search
                     && s.id == id

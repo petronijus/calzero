@@ -103,6 +103,64 @@ pub fn found_in(body: &Value, source: Source) -> Vec<Found> {
     out
 }
 
+/// Who someone is, as a People source knows them: for the avatars and
+/// names of an event's guests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    pub email: String,
+    pub name: Option<String>,
+    /// Their own photo's address (Google's generic silhouette is left
+    /// out); [`crate::avatars::fetch`] checks it before fetching.
+    pub photo: Option<String>,
+}
+
+/// The person of a People answer whose addresses include `email`
+/// exactly (case aside); `None` when nobody's do. Contacts answer with
+/// `results[].person`, the directory with `people[]`.
+pub fn identity_in(body: &Value, email: &str) -> Option<Person> {
+    let people: Vec<&Value> = match body.get("results").and_then(Value::as_array) {
+        Some(results) => results.iter().filter_map(|r| r.get("person")).collect(),
+        None => body
+            .get("people")
+            .and_then(Value::as_array)
+            .map(|p| p.iter().collect())
+            .unwrap_or_default(),
+    };
+    let person = people.into_iter().find(|p| {
+        p.get("emailAddresses")
+            .and_then(Value::as_array)
+            .is_some_and(|a| {
+                a.iter()
+                    .filter_map(|e| e.get("value").and_then(Value::as_str))
+                    .any(|v| v.trim().eq_ignore_ascii_case(email.trim()))
+            })
+    })?;
+    let name = person
+        .get("names")
+        .and_then(Value::as_array)
+        .and_then(|n| n.first())
+        .and_then(|n| n.get("displayName"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(email.trim()))
+        .map(str::to_owned);
+    let photo = person
+        .get("photos")
+        .and_then(Value::as_array)
+        .and_then(|p| {
+            p.iter()
+                .find(|x| x.get("default").and_then(Value::as_bool) != Some(true))
+        })
+        .and_then(|x| x.get("url"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Some(Person {
+        email: email.trim().to_ascii_lowercase(),
+        name,
+        photo,
+    })
+}
+
 /// Whether `text` looks like one e-mail address.
 pub fn is_email(text: &str) -> bool {
     let text = text.trim();
@@ -395,6 +453,48 @@ fn at(day: civil::Date, minute: i64, zone: &TimeZone) -> Option<Timestamp> {
     let z: Zoned = wall.to_zoned(zone.clone()).ok()?;
     // A skipped wall time resolves to a later one: not a slot.
     (z.datetime() == wall).then(|| z.timestamp())
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_person_with_that_exact_address_and_their_own_photo() {
+        let body = json!({"results": [
+            {"person": {"emailAddresses": [{"value": "patrick@x.com"}], "names": [{"displayName": "Patrick"}]}},
+            {"person": {
+                "emailAddresses": [{"value": "Pat@X.com"}],
+                "names": [{"displayName": "Pat Smith"}],
+                "photos": [{"url": "https://lh3.googleusercontent.com/a/p=s100"}]
+            }},
+        ]});
+        let p = identity_in(&body, "pat@x.com").unwrap();
+        assert_eq!(p.name.as_deref(), Some("Pat Smith"));
+        assert_eq!(
+            p.photo.as_deref(),
+            Some("https://lh3.googleusercontent.com/a/p=s100")
+        );
+        // Google's silhouette is no photo of theirs.
+        let silhouette = json!({"results": [{"person": {
+            "emailAddresses": [{"value": "a@x.com"}],
+            "photos": [{"url": "https://lh3.googleusercontent.com/d", "default": true}]
+        }}]});
+        assert_eq!(identity_in(&silhouette, "a@x.com").unwrap().photo, None);
+        assert_eq!(identity_in(&body, "nobody@x.com"), None);
+        // The directory's answer has its people at the top.
+        let directory = json!({"people": [{
+            "emailAddresses": [{"value": "felix@x.com"}],
+            "names": [{"displayName": "Felix"}]
+        }]});
+        assert_eq!(
+            identity_in(&directory, "felix@x.com")
+                .and_then(|p| p.name)
+                .as_deref(),
+            Some("Felix")
+        );
+    }
 }
 
 #[cfg(test)]
