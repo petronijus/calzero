@@ -8,7 +8,7 @@
 # as confidential, but it is not published.
 
 pkgname=chronos
-pkgver=r56.d5d6bc8.dirty
+pkgver=r62.00a73a0.dirty
 pkgrel=1
 pkgdesc="Keyboard-first Google Calendar client for the Linux desktop"
 arch=('x86_64' 'aarch64')
