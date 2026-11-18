@@ -954,6 +954,7 @@ dependencies = [
  "jiff",
  "oo7 0.7.1",
  "rusqlite",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2 0.10.9",
