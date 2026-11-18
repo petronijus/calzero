@@ -149,8 +149,12 @@ pub struct Side {
 pub struct Faces {
     /// By address (lower case).
     pub known: HashMap<String, Face>,
-    /// Addresses asked about already (asked once a session).
-    asked: std::collections::HashSet<String>,
+    /// Addresses asked about already, by the account whose People sources
+    /// were asked (each account once a session: a colleague is found in
+    /// the work account's directory, not in the personal contacts).
+    asked: std::collections::HashSet<(String, String)>,
+    /// Addresses whose photo was looked for on the disk this session.
+    read: std::collections::HashSet<String>,
     /// The questions asked, for their answers.
     ids: std::collections::HashSet<u64>,
 }
@@ -251,6 +255,19 @@ impl CalendarView {
         }
         self.people.workers.insert(account.clone(), workers);
         self.people.tasks.insert(account, tasks);
+        self.identify_calendar_people(cx);
+    }
+
+    /// The people whose calendars are in the list: their names and
+    /// portraits for the sidebar.
+    pub(super) fn identify_calendar_people(&mut self, cx: &mut Context<Self>) {
+        let emails: Vec<String> = self
+            .snapshot
+            .rows
+            .iter()
+            .filter_map(|r| r.person.clone())
+            .collect();
+        self.identify(emails, cx);
     }
 
     /// Registers a stand-in for `account`'s lookup workers in tests: every
@@ -276,28 +293,51 @@ impl CalendarView {
     }
 
     /// The guests `emails` of an event opened: their photos kept on disk
-    /// are read, and the People sources asked who they are (once a
-    /// session each), off the UI thread.
+    /// are read, and the People sources of every signed-in account asked
+    /// who they are (each account once a session), off the UI thread.
+    ///
+    /// An account whose workers do not run yet (the first load comes from
+    /// the store, ahead of the sign-in) is asked when they start
+    /// (`start_lookups` asks again for the calendar list's people).
     pub(super) fn identify(&mut self, emails: Vec<String>, cx: &mut Context<Self>) {
-        let new: Vec<String> = emails
+        let mut emails: Vec<String> = emails
             .into_iter()
             .map(|e| e.trim().to_ascii_lowercase())
             .filter(|e| chronos::people::is_email(e))
-            .filter(|e| self.people.faces.asked.insert(e.clone()))
+            .collect();
+        emails.sort();
+        emails.dedup();
+        let accounts: Vec<String> = self.people.workers.keys().cloned().collect();
+        for account in accounts {
+            let new: Vec<String> = emails
+                .iter()
+                .filter(|e| {
+                    self.people
+                        .faces
+                        .asked
+                        .insert((account.clone(), (*e).clone()))
+                })
+                .cloned()
+                .collect();
+            if new.is_empty() {
+                continue;
+            }
+            let id = self.people.next();
+            self.people.faces.ids.insert(id);
+            self.people.send(
+                Some(&account),
+                |r| matches!(r, Role::Search(_)),
+                &Ask::Identify { id, emails: new },
+            );
+        }
+        // The disk is looked at once a session for each address.
+        let new: Vec<String> = emails
+            .into_iter()
+            .filter(|e| self.people.faces.read.insert(e.clone()))
             .collect();
         if new.is_empty() {
             return;
         }
-        let id = self.people.next();
-        self.people.faces.ids.insert(id);
-        self.people.send(
-            None,
-            |r| matches!(r, Role::Search(_)),
-            &Ask::Identify {
-                id,
-                emails: new.clone(),
-            },
-        );
         let Some(dir) = chronos::avatars::cache_dir() else {
             return;
         };

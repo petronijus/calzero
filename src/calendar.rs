@@ -103,6 +103,19 @@ impl CalendarEntry {
     pub fn display_name(&self) -> &str {
         self.summary_override.as_deref().unwrap_or(&self.summary)
     }
+
+    /// The address of the person whose calendar this is, for their
+    /// portrait: a primary calendar's id is its owner's e-mail. `None` for
+    /// calendars of no one in particular, whose ids are addresses on
+    /// Google's calendar hosts (`…@group.calendar.google.com`, holidays,
+    /// rooms under `…@resource.calendar.google.com`, imports).
+    pub fn person(&self) -> Option<&str> {
+        let (user, host) = self.id.rsplit_once('@')?;
+        let host = host.to_ascii_lowercase();
+        let calendar_host = host == "calendar.google.com" || host.ends_with(".calendar.google.com");
+        (crate::people::is_email(&self.id) && !user.contains('#') && !calendar_host)
+            .then_some(self.id.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +176,24 @@ mod tests {
         assert!(c.primary && c.selected && !c.hidden);
         assert!(c.access_role.can_write());
         assert_eq!(c.raw, v);
+    }
+
+    #[test]
+    fn a_person_is_an_address_off_googles_calendar_hosts() {
+        let entry = |id: &str| {
+            CalendarEntry::from_google(json!({"id": id, "accessRole": "reader"})).unwrap()
+        };
+        assert_eq!(entry("jana@example.com").person(), Some("jana@example.com"));
+        for id in [
+            "c_0123abc@group.calendar.google.com",
+            "cs.czech#holiday@group.v.calendar.google.com",
+            "c_1886@resource.calendar.google.com",
+            "addressbook#contacts@group.v.calendar.google.com",
+            "weird#id@example.com",
+            "not an address",
+        ] {
+            assert_eq!(entry(id).person(), None, "{id}");
+        }
     }
 
     #[test]

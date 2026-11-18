@@ -6,7 +6,9 @@
 //! Keyboard (when the list has focus, `Tab` from the grid): arrows or
 //! `J`/`K` select, `Space` shows or hides, `C` cycles the colour,
 //! `Shift+C` returns to Google's, `Enter` makes it the default,
-//! `Alt+↑`/`Alt+↓` move it, `Tab`/`Esc` go back to the grid. An account's
+//! `Alt+↑`/`Alt+↓` move it, `Del` takes someone else's calendar out of the
+//! list (pressed twice), `Tab`/`Esc` go back to the grid. A person's
+//! calendar shows their portrait; the bin on a row's hover removes it. An account's
 //! name, and "Accounts…" under the list, open the accounts dialog (`A`).
 
 use chronos::sync::schedule::AccountState;
@@ -241,8 +243,63 @@ fn calendar_list(
                 if row.shown { "eye" } else { "eye-off" },
                 p.muted,
             ));
+        // Someone else's calendar leaves the list from its row: the bin
+        // shows on hover, the first click (or `Del`) asks, the second
+        // sends; while it asks it stays, in the warning colour.
+        let confirming = row.can_unpin && view.confirm_unpin == Some(key);
+        let remove = row.can_unpin.then(|| {
+            div()
+                .id(("calendar-bin", i))
+                .debug_selector(move || format!("calendar-bin-{i}"))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .when(!confirming, |e| {
+                    e.invisible().group_hover(group.clone(), |e| e.visible())
+                })
+                .cursor_pointer()
+                .rounded(px(4.0))
+                .hover(|e| e.bg(p.selection))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.selection.clear();
+                    v.unpin_calendar(key, cx);
+                    cx.stop_propagation();
+                }))
+                .when(confirming, |e| {
+                    e.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(p.warning)
+                            .child("Remove?"),
+                    )
+                })
+                .child(super::panel::icon(
+                    "trash",
+                    if confirming { p.warning } else { p.muted },
+                ))
+        });
+        let known = row
+            .person
+            .as_deref()
+            .and_then(|email| view.people.faces.known.get(email));
+        let face = row.person.as_deref().map(|email| {
+            super::panel::portrait(
+                known.and_then(|f| f.name.as_deref()),
+                email,
+                known.and_then(|f| f.photo.as_deref()),
+                16.0,
+            )
+        });
+        // A person's calendar is titled with their address unless renamed:
+        // their name reads better.
+        let name = match (row.person.as_deref(), known.and_then(|f| f.name.clone())) {
+            (Some(email), Some(person)) if row.name.eq_ignore_ascii_case(email) => person,
+            _ => row.name.clone(),
+        };
         let item = div()
             .id(("calendar", i))
+            .debug_selector(move || format!("calendar-row-{i}"))
             .group(group)
             .flex()
             .items_center()
@@ -255,6 +312,9 @@ fn calendar_list(
             .hover(|e| e.bg(p.hover))
             .on_click(cx.listener(move |v, _, _, cx| {
                 v.confirm_unpin = None;
+                // The keyboard stays in the grid: a `Del` meant for this
+                // calendar must not delete the events selected there.
+                v.selection.clear();
                 v.selected_calendar = Some(key);
                 v.palette_open = if v.palette_open == Some(key) {
                     None
@@ -264,13 +324,14 @@ fn calendar_list(
                 cx.notify();
             }))
             .child(swatch)
+            .children(face)
             .child(
                 div()
                     .flex_1()
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_color(if row.shown { p.foreground } else { p.muted })
-                    .child(row.name.clone()),
+                    .child(name),
             )
             .when(row.is_default, |e| {
                 e.child(
@@ -280,7 +341,8 @@ fn calendar_list(
                         .child("default"),
                 )
             })
-            .child(eye);
+            .when(!confirming, |e| e.child(eye))
+            .children(remove);
         list = list.child(item);
         if view.palette_open == Some(key) {
             // `Some(confirming)` for someone else's calendar, which can leave

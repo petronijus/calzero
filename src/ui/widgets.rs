@@ -54,6 +54,36 @@ pub fn button(
         .child(div().text_color(p.muted).child(key))
 }
 
+/// A borderless square button with an icon, for the toolbar.
+pub fn icon_button(
+    id: &'static str,
+    icon: &'static str,
+    p: &Palette,
+    cx: &mut Context<CalendarView>,
+    on_click: impl Fn(&mut CalendarView, &mut Window, &mut Context<CalendarView>) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(24.0))
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(|e| e.bg(p.hover))
+        .on_mouse_down(MouseButton::Left, keep_out_of_titlebar_drag)
+        .on_click(cx.listener(move |v, e: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            if e.click_count() > 1 {
+                return;
+            }
+            on_click(v, window, cx);
+        }))
+        .child(super::panel::icon(icon, p.muted))
+}
+
 /// A dialog's backdrop, over the whole window: the views underneath take
 /// no clicks and dim, and a click anywhere keeps the keyboard in the
 /// dialog (`focus`).

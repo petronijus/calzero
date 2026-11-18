@@ -104,6 +104,7 @@ actions!(
         MakeDefaultCalendar,
         MoveCalendarUp,
         MoveCalendarDown,
+        RemoveCalendar,
         OpenAccounts,
         AccountsUp,
         AccountsDown,
@@ -312,6 +313,10 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", MakeDefaultCalendar, list),
         KeyBinding::new("alt-up", MoveCalendarUp, list),
         KeyBinding::new("alt-down", MoveCalendarDown, list),
+        // Someone else's calendar out of the list: the first press asks,
+        // the second sends.
+        KeyBinding::new("delete", RemoveCalendar, list),
+        KeyBinding::new("backspace", RemoveCalendar, list),
         // The accounts dialog.
         KeyBinding::new("a", OpenAccounts, grid_or_list),
         KeyBinding::new("up", AccountsUp, accounts),

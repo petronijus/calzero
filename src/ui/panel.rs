@@ -1928,20 +1928,18 @@ fn primary(
         )
 }
 
-/// Someone's avatar: their initials on a colour of their own, and a
-/// badge for their answer (none while it is awaited).
-fn avatar(name: Option<&str>, email: &str, response: &str, photo: Option<&std::path::Path>) -> Div {
+/// Someone's face, `size` px round: their photo, else their initials on
+/// a colour of their own.
+pub(super) fn portrait(
+    name: Option<&str>,
+    email: &str,
+    photo: Option<&std::path::Path>,
+    size: f32,
+) -> Div {
     use chronos::view::panel::{avatar_hue, initials};
-    let badge = match response {
-        "accepted" => Some(("check", hsla(0.38, 0.6, 0.42, 1.0))),
-        "declined" => Some(("x", hsla(0.0, 0.65, 0.5, 1.0))),
-        "tentative" => Some(("", hsla(0.11, 0.8, 0.5, 1.0))),
-        _ => None,
-    };
     div()
-        .relative()
         .flex_none()
-        .size(px(22.0))
+        .size(px(size))
         .when_some(photo.map(std::path::Path::to_path_buf), |e, path| {
             e.child(img(path).size_full().rounded_full())
         })
@@ -1955,11 +1953,24 @@ fn avatar(name: Option<&str>, email: &str, response: &str, photo: Option<&std::p
                     .justify_center()
                     .bg(hsla(avatar_hue(email), 0.45, 0.42, 1.0))
                     .text_color(hsla(0.0, 0.0, 1.0, 1.0))
-                    .text_size(px(9.0))
+                    .text_size(px((size * 0.4).round()))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(initials(name, email)),
             )
         })
+}
+
+/// Someone's avatar: [`portrait`], and a badge for their answer (none
+/// while it is awaited).
+fn avatar(name: Option<&str>, email: &str, response: &str, photo: Option<&std::path::Path>) -> Div {
+    let badge = match response {
+        "accepted" => Some(("check", hsla(0.38, 0.6, 0.42, 1.0))),
+        "declined" => Some(("x", hsla(0.0, 0.65, 0.5, 1.0))),
+        "tentative" => Some(("", hsla(0.11, 0.8, 0.5, 1.0))),
+        _ => None,
+    };
+    portrait(name, email, photo, 22.0)
+        .relative()
         .when_some(badge, |e, (name, color)| {
             e.child(
                 div()

@@ -510,7 +510,10 @@ The two things that can sink the project are checked before anything else.
     from the sidebar (`calendarList.delete`, two clicks, never an own
     calendar). It needs a calendar the account may read; with only
     free/busy shared nothing is added and Meet with (`F`) is the way.
-    2026-11-18.
+    2026-11-18. The same day: a bin on the row's hover and `Del` in the
+    list remove it (the first press asks), and a person's calendar shows
+    their portrait and name from the People sources instead of their
+    address; a toolbar button collapses and opens the sidebar.
 - Live run 2026-11-17, against the real accounts (read-only apart from a
   test calendar): suggestions from the stored guests while typing; a
   guest added to an event in "chronos test" got Google Meet with it and

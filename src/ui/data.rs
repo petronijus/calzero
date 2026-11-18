@@ -61,6 +61,9 @@ pub struct CalendarRow {
     pub can_unpin: bool,
     /// The list entry's version, sent with the removal.
     pub etag: Option<String>,
+    /// Whose calendar it is, for their portrait: someone else's personal
+    /// calendar (`CalendarEntry::person`), lower case.
+    pub person: Option<String>,
 }
 
 /// A popup reminder of an event.
@@ -249,6 +252,11 @@ impl Library {
                     can_unpin: !c.entry.primary
                         && c.entry.access_role != chronos::calendar::AccessRole::Owner,
                     etag: c.entry.etag.clone(),
+                    person: c
+                        .entry
+                        .person()
+                        .filter(|_| !c.entry.primary)
+                        .map(str::to_ascii_lowercase),
                 });
             }
             let mut occurrences = occurrences(

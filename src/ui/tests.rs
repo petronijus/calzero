@@ -757,6 +757,175 @@ fn someone_elses_calendar_leaves_the_list_on_the_second_click_only(cx: &mut Test
     assert_eq!(h.read(|v| v.confirm_unpin), None);
 }
 
+/// A friend's calendar pinned to `ME`'s list beside its own two; their
+/// keys.
+fn with_friend(h: &mut Harness) -> Vec<CalendarKey> {
+    let friend = CalendarEntry::from_google(json!({
+        "id": "Friend@Example.com", "summary": "Friend", "accessRole": "reader",
+        "selected": true, "etag": "\"e1\"", "timeZone": "Europe/Prague",
+    }))
+    .expect("a calendar entry");
+    let keys = h.library.with_store_mut(|s| {
+        s.replace_calendar_list(ME, &[entry(ME), entry("team"), friend])
+            .expect("calendars")
+    });
+    h.reload();
+    keys
+}
+
+#[gpui::test]
+fn del_in_the_list_takes_someone_elses_calendar_out_on_the_second_press(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let keys = with_friend(&mut h);
+    // To the friend's row: the list's third.
+    h.keys("tab");
+    while h.read(|v| v.selected_calendar) != Some(keys[2]) {
+        h.keys("j");
+    }
+    h.keys("delete");
+    assert!(h.commands.try_recv().is_err(), "asked first");
+    assert_eq!(h.read(|v| v.confirm_unpin), Some(keys[2]));
+    h.keys("delete");
+    let Ok(Command::List(change)) = h.commands.try_recv() else {
+        panic!("expected a calendar-list change");
+    };
+    assert_eq!(change.calendar_id, "Friend@Example.com");
+    // The account's own calendar: Del does nothing.
+    h.keys("k delete delete");
+    assert!(h.commands.try_recv().is_err(), "an own calendar stays");
+}
+
+#[gpui::test]
+fn the_bin_on_a_row_asks_then_removes(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let keys = with_friend(&mut h);
+    let row = h
+        .read(|v| v.snapshot.rows.iter().position(|r| r.key == keys[2]))
+        .expect("the friend's row");
+    let bin: &'static str = Box::leak(format!("calendar-bin-{row}").into_boxed_str());
+    // The bin shows while the pointer is over the row.
+    let bounds = h.cx.debug_bounds(bin).expect("the bin is laid out");
+    h.cx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    click(&mut h, bin);
+    assert_eq!(h.read(|v| v.confirm_unpin), Some(keys[2]));
+    assert!(h.commands.try_recv().is_err(), "asked first");
+    click(&mut h, bin);
+    assert!(matches!(h.commands.try_recv(), Ok(Command::List(_))));
+    // The account's own calendars have no bin.
+    let own = h
+        .read(|v| v.snapshot.rows.iter().position(|r| r.key == keys[1]))
+        .expect("the team row");
+    let own: &'static str = Box::leak(format!("calendar-bin-{own}").into_boxed_str());
+    assert!(h.cx.debug_bounds(own).is_none());
+}
+
+#[gpui::test]
+fn the_sidebar_button_collapses_and_opens_it(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    assert!(h.read(|v| v.prefs.sidebar));
+    click(&mut h, "sidebar-toggle");
+    assert!(!h.read(|v| v.prefs.sidebar));
+    assert_eq!(h.setting("view.sidebar").as_deref(), Some("0"));
+    click(&mut h, "sidebar-toggle");
+    assert!(h.read(|v| v.prefs.sidebar));
+}
+
+#[gpui::test]
+fn a_pinned_persons_name_and_portrait_are_asked_for(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let asks =
+        h.cx.update(|_, cx| h.view.update(cx, |v, _| v.fake_lookups(ME)));
+    with_friend(&mut h);
+    let asked: Vec<Vec<String>> = std::iter::from_fn(|| asks.try_recv().ok())
+        .filter_map(|a| match a {
+            chronos::lookup::Ask::Identify { emails, .. } => Some(emails),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        asked
+            .iter()
+            .any(|e| e == &["friend@example.com".to_owned()]),
+        "{asked:?}"
+    );
+    // The account's own and group calendars are no one to ask about.
+    assert!(
+        asked.iter().flatten().all(|e| e == "friend@example.com"),
+        "{asked:?}"
+    );
+}
+
+#[gpui::test]
+fn del_after_a_click_on_a_calendar_deletes_no_event(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    met_anna(&mut h);
+    h.keys("n");
+    assert!(h.read(|v| !v.selection.is_empty()));
+    click(&mut h, "calendar-row-1");
+    assert!(
+        h.read(|v| v.selection.is_empty()),
+        "the click lets the events go"
+    );
+    let shown = h.read(|v| v.shown_items().len());
+    h.keys("delete");
+    assert_eq!(h.read(|v| v.shown_items().len()), shown, "nothing deleted");
+    assert!(h.commands.try_recv().is_err());
+}
+
+#[gpui::test]
+fn a_removal_asked_about_is_forgotten_when_the_list_is_left(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let keys = with_friend(&mut h);
+    h.keys("tab");
+    while h.read(|v| v.selected_calendar) != Some(keys[2]) {
+        h.keys("j");
+    }
+    h.keys("delete");
+    assert_eq!(h.read(|v| v.confirm_unpin), Some(keys[2]));
+    h.keys("escape");
+    assert_eq!(h.read(|v| v.confirm_unpin), None);
+    // Back on the row: a single `Del` asks again, it does not send.
+    h.keys("tab");
+    while h.read(|v| v.selected_calendar) != Some(keys[2]) {
+        h.keys("j");
+    }
+    h.keys("delete");
+    assert!(h.commands.try_recv().is_err(), "asked again");
+    // Moving to another row forgets it too.
+    h.keys("k");
+    assert_eq!(h.read(|v| v.confirm_unpin), None);
+}
+
+#[gpui::test]
+fn every_account_is_asked_about_a_pinned_person(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let personal =
+        h.cx.update(|_, cx| h.view.update(cx, |v, _| v.fake_lookups(ME)));
+    with_friend(&mut h);
+    // A second account's workers start later: its sources are asked too.
+    let work = h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            let rx = v.fake_lookups("work@example.com");
+            v.identify_calendar_people(cx);
+            rx
+        })
+    });
+    let identified = |rx: &Receiver<chronos::lookup::Ask>| {
+        // Drained: every search worker gets its copy.
+        let asks: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        asks.into_iter().any(|a| {
+            matches!(a, chronos::lookup::Ask::Identify { ref emails, .. }
+                if emails.contains(&"friend@example.com".to_owned()))
+        })
+    };
+    assert!(identified(&personal), "the first account");
+    assert!(identified(&work), "the second account");
+    // Asked once a session each.
+    h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.identify_calendar_people(cx)));
+    assert!(!identified(&personal) && !identified(&work));
+}
+
 /// Clicks the middle of the element with `selector`.
 fn click(h: &mut Harness, selector: &'static str) {
     let bounds =

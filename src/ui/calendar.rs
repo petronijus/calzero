@@ -608,6 +608,7 @@ impl CalendarView {
                     Ok(snapshot) => {
                         v.snapshot = Rc::new(snapshot);
                         v.status.error = None;
+                        v.identify_calendar_people(cx);
                         // New events and changes this load already shows.
                         v.pending
                             .retain(|p| p.shown_by_load.is_none_or(|by| seq < by));
@@ -775,6 +776,8 @@ impl CalendarView {
 
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prefs.sidebar = !self.prefs.sidebar;
+        // A removal asked about is not left armed out of sight.
+        self.confirm_unpin = None;
         if !self.prefs.sidebar && self.list_focus.is_focused(window) {
             window.focus(&self.focus, cx);
         }
@@ -880,6 +883,7 @@ impl CalendarView {
 
     fn select_calendar(&mut self, forward: bool, cx: &mut Context<Self>) {
         let keys: Vec<CalendarKey> = self.snapshot.rows.iter().map(|r| r.key).collect();
+        self.confirm_unpin = None;
         self.selected_calendar = step_selection(&keys, self.selected_row_key(), forward);
         cx.notify();
     }
@@ -1144,6 +1148,17 @@ impl CalendarView {
             .border_b_1()
             .border_color(p.border)
             .on_mouse_down(MouseButton::Left, |e, window, _| titlebar_drag(e, window))
+            .child(widgets::icon_button(
+                "sidebar-toggle",
+                if self.prefs.sidebar {
+                    "panel-left-close"
+                } else {
+                    "panel-left-open"
+                },
+                &p,
+                cx,
+                |v, w, cx| v.toggle_sidebar(w, cx),
+            ))
             .child(widgets::button(
                 "today",
                 "Today",
@@ -1432,6 +1447,7 @@ impl CalendarView {
             .on_action(cx.listener(|v, _: &FocusCalendarList, w, cx| v.focus_list(w, cx)))
             .on_action(cx.listener(|v, _: &FocusGrid, w, cx| {
                 v.palette_open = None;
+                v.confirm_unpin = None;
                 w.focus(&v.focus, cx);
                 cx.notify();
             }))
@@ -1695,6 +1711,11 @@ impl CalendarView {
             }))
             .on_action(cx.listener(|v, _: &MoveCalendarUp, _, cx| v.move_calendar(true, cx)))
             .on_action(cx.listener(|v, _: &MoveCalendarDown, _, cx| v.move_calendar(false, cx)))
+            .on_action(cx.listener(|v, _: &RemoveCalendar, _, cx| {
+                if let Some(key) = v.selected_row_key() {
+                    v.unpin_calendar(key, cx);
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
