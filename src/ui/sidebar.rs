@@ -36,6 +36,11 @@ pub fn render(
         .id("sidebar")
         .key_context(LIST_CONTEXT)
         .track_focus(&view.list_focus)
+        // The mouse does not take the keyboard into the list (only `Tab`
+        // does): a click on a calendar or a day leaves the grid's keys
+        // working. Runs before the focus transfer GPUI registers for
+        // `track_focus` (bubble listeners run last-registered first).
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .flex_none()
         .w(px(style::SIDEBAR_PX))
         .h_full()

@@ -18,6 +18,7 @@ use chronos::sync::poller::Update;
 use chronos::sync::schedule::AccountState;
 use chronos::view::accounts::{Message, Phase};
 use chronos::view::color::CALENDAR_PALETTE;
+use chronos::view::period::ViewKind;
 use chronos::view::prefs::Prefs;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
@@ -853,6 +854,49 @@ fn a_pinned_persons_name_and_portrait_are_asked_for(cx: &mut TestAppContext) {
     assert!(
         asked.iter().flatten().all(|e| e == "friend@example.com"),
         "{asked:?}"
+    );
+}
+
+#[gpui::test]
+fn the_mouse_in_the_sidebar_leaves_the_keyboard_in_the_grid(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    // A click on a calendar's row (its palette) does not take the keys:
+    // `M` still switches the view.
+    click(&mut h, "calendar-row-1");
+    h.keys("m");
+    assert_eq!(h.read(|v| v.period.kind()), ViewKind::Month);
+}
+
+#[gpui::test]
+fn a_click_in_the_grid_takes_the_keyboard_back_from_the_list(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("tab");
+    assert!(h.cx.update(|w, cx| h.view.read(cx).list_focus.is_focused(w)));
+    let bounds = h.cx.debug_bounds("time-grid").expect("the time grid");
+    h.cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    h.keys("escape escape m");
+    assert_eq!(h.read(|v| v.period.kind()), ViewKind::Month);
+
+    // A press on an event, which stops the press there, too.
+    h.keys("w tab");
+    let cal = h.keys[0];
+    h.store_put(
+        cal,
+        timed(
+            "focus",
+            "2026-11-19T10:00:00+01:00",
+            "2026-11-19T11:00:00+01:00",
+        ),
+    );
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-19", 10.5);
+    h.cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(
+        !h.cx
+            .update(|w, cx| h.view.read(cx).list_focus.is_focused(w)),
+        "the list let the keyboard go"
     );
 }
 

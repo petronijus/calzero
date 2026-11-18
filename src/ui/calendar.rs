@@ -1730,6 +1730,16 @@ impl CalendarView {
                     div()
                         .key_context(GRID_CONTEXT)
                         .track_focus(&self.focus)
+                        // A press in the views takes the keyboard back from
+                        // the calendar list, or from nowhere, before an
+                        // event or the grid handles (and stops) it; a field
+                        // or the panel keeps it.
+                        .capture_any_mouse_down(cx.listener(|v, _, window, cx| {
+                            let lost = window.focused(cx).is_none_or(|f| f == v.list_focus);
+                            if lost {
+                                window.focus(&v.focus, cx);
+                            }
+                        }))
                         .flex_1()
                         .min_w_0()
                         .flex()
