@@ -718,6 +718,47 @@ The two things that can sink the project are checked before anything else.
     gives way and stays as a secondary zone), `Alt+N` keeps the zone and
     does not ask about that one again.
 
+## Performance review (2026-11-18)
+
+Measured on the desktop against the real store (9,400 events, 688
+series, 16 calendars), release build:
+
+- Reading a view's events (`occurrences`) cost about 60 ms whatever the
+  range: the range query walked every event that ever started before the
+  range ends (30 ms), and each series' exceptions were two queries per
+  series (25–50 ms). Now the range is read through indexes by the end
+  (schema V5), and the exceptions of every series in one pass by the start
+  they replace: 9–11 ms for a week, three weeks, a month or the inbox's
+  120 days (`examples/load_spike.rs`; a test holds the exceptions of a
+  long series that began before the range).
+- `chronos --next` (the bar, every 30 s): 1–2 s in the morning, 60 ms
+  after the first index fix, 14 ms now.
+- The running app: 0.4 % of one core over a minute in the background,
+  210–260 MB resident (of which the GPU driver is about 120 MB), 46
+  threads; the window shows 280–600 ms after launch.
+- Rendering keeps the loaded events borrowed (no copy unless a drag or a
+  write is shown); the views reload after a sync pass that changed
+  something and on navigation, off the UI thread.
+- Rendering, measured with the app's own benchmark (`CHRONOS_BENCH=week,
+  month,days3,card,scroll chronos`, see `src/ui/bench.rs`; 1900×1040,
+  release, the real store): building the element tree was 1.2 ms a frame
+  for the week and 5 ms for the month, but a whole frame (GPUI's layout,
+  paint and GPU submission included) cost 8.5 ms of CPU for the week,
+  10.5 ms with the event card open and 20 ms for the month: over the 8.3 ms
+  a frame has at 120 Hz. Two causes: 23 hour-line elements in each of the
+  21 day columns (the periods before and after are built too, for a pan),
+  and the neighbouring periods' events built while nothing pans. Now the
+  hour lines are painted by the column's canvas and the neighbours' events
+  are built only while a pan can show them: build 0.5 ms (month 1.2 ms),
+  CPU per frame 3.2–3.6 ms for the week, 5.1 ms with the card, 6.3 ms for
+  the month, all of it on the main thread. (The frame rate on the virtual
+  monitor, about 27 fps, is the compositor's pacing of a window nobody
+  sees, not the app's.)
+- Left as it is: polling. With focus every calendar is asked every 10 s
+  (16 calendars, about 80 requests a minute, holiday calendars hourly),
+  without it every minute. Small `syncToken` reads, far under Google's
+  quota; the push relay (phase 1) would replace most of them.
+
 ## Later / maybe
 
 - [x] `chronos --next` took about a second (2 s at worst). Measured

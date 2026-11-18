@@ -92,3 +92,15 @@ Personal overrides go into `lefthook-local.yml` (gitignored).
 | `docs-check` names a path or recipe that is right in context (another repo's file, a future file in a plan) | write the reference so it cannot be misread, or put `<!-- docs-check: ignore -->` on that line (above a code fence: the whole block); docs that record history go to `EXCLUDE` in `tools/dev/docs-check.py` |
 | `rust-toolchain.toml` seems ignored | Arch's `rust` package has no rustup; the file only matters on rustup machines. `just doctor` checks the minimum version |
 | `gpui-component` and `gpui` versions do not line up | `gpui-component` 0.9.x depends on its own `gpui-pre` fork, not crates.io `gpui`; the choice is phase 0 in `docs/PLAN.md` |
+
+## Rendering benchmark
+
+`CHRONOS_BENCH=week,month,days3,card,scroll cargo run --release` opens the
+window on the real store, sets each scenario up, draws every frame for six
+seconds (`CHRONOS_BENCH_SECONDS`) and prints, per scenario, the time the
+element tree takes to build (median, 95th percentile), the process's CPU
+time per frame and the frame rate, then quits. Reminders stay quiet and
+nothing is written to Google. Run it where its window does not take your
+desk (a second Hyprland output, `hyprctl output create headless`): a
+window nobody sees is paced by the compositor, so read the CPU per frame,
+not the frame rate. `examples/load_spike.rs` times the event loads.

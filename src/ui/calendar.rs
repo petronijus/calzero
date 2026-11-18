@@ -172,6 +172,8 @@ pub struct CalendarView {
     pub(super) inbox: Option<super::inbox::InboxDialog>,
     /// Reminders shown and snoozed (`notify.rs`).
     pub(super) reminders: super::notify::Reminders,
+    /// The rendering benchmark, when `CHRONOS_BENCH` asks for one.
+    pub(super) bench: Option<super::bench::Bench>,
     /// Writes the bar asked for (`control.rs`), whose failure is said on
     /// the desktop.
     pub(super) outside_writes: std::collections::HashSet<u64>,
@@ -223,6 +225,8 @@ pub(super) struct Status {
 impl CalendarView {
     pub fn new(zone: TimeZone, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self::build(zone, None, window, cx);
+        // A benchmark run shows nothing on the desktop.
+        this.reminders.quiet |= this.bench.is_some();
         let start = Self::start(window.is_window_active(), cx);
         this._tasks.push(start);
         // Reminders: looked for every half minute; a notification's button
@@ -319,6 +323,7 @@ impl CalendarView {
             invites: Default::default(),
             inbox: None,
             reminders: Default::default(),
+            bench: super::bench::Bench::from_env(),
             outside_writes: Default::default(),
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle(),
@@ -1328,6 +1333,22 @@ impl Focusable for CalendarView {
 
 impl Render for CalendarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let started = Instant::now();
+        let element = self.render_view(window, cx).into_any_element();
+        if self.bench.is_some() {
+            self.bench_frame(started.elapsed(), window, cx);
+        }
+        element
+    }
+}
+
+impl CalendarView {
+    /// The benchmark's way to a view kind (`show` is private to this file).
+    pub(super) fn bench_show(&mut self, kind: ViewKind, cx: &mut Context<Self>) {
+        self.show(kind, cx);
+    }
+
+    fn render_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let period_px = self.period_px(window);
         let steps = self.pan.tick(period_px, Instant::now());
         if steps != 0 {

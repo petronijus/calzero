@@ -55,11 +55,13 @@ pub fn render(
         .left_0()
         .w(px(width))
         .top(px(-(month_h + view.pan.offset())))
-        .children(
-            months
-                .iter()
-                .map(|m| month_block(view, items, &p, m, month_h, col_w, cx)),
-        );
+        .children(months.iter().enumerate().map(|(i, m)| {
+            // The months before and after with their events only while a
+            // pan can show them.
+            let panning = view.pan.is_moving() || view.pan.offset() != 0.0;
+            let events: &[Occurrence] = if panning || i == 1 { items } else { &[] };
+            month_block(view, events, &p, m, month_h, col_w, cx)
+        }));
 
     div()
         .flex_1()

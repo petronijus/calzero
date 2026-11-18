@@ -73,6 +73,7 @@ pub fn render(
     }
 
     let periods = [view.period.prev(), view.period, view.period.next()];
+    let panning = view.pan.is_moving() || view.pan.offset() != 0.0;
     let days: Vec<Date> = periods.iter().flat_map(|q| q.days()).collect();
     let strip_left = -(period_px + view.pan.offset());
     let strip_w = col_w * days.len() as f32;
@@ -264,25 +265,35 @@ pub fn render(
 
     let grid_h = 24.0 * hour_px;
     let gutter = super::zones::gutter(c.view, super::zones::reference_day(c.view), hour_px, grid_h);
-    let body = div()
-        .id("time-grid")
-        .debug_selector(|| "time-grid".to_owned())
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(&view.scroll)
-        .child(
-            div().flex().h(px(grid_h)).child(gutter).child(strip(
-                strip_left,
-                strip_w,
-                div().flex().h(px(grid_h)).children(
-                    days.iter()
-                        .zip(&columns)
-                        .zip(&ghosts)
-                        .map(|((&d, col), ghosts)| day_column(&c, d, col, ghosts, cx)),
-                ),
-            )),
-        );
+    let body =
+        div()
+            .id("time-grid")
+            .debug_selector(|| "time-grid".to_owned())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&view.scroll)
+            .child(
+                div().flex().h(px(grid_h)).child(gutter).child(strip(
+                    strip_left,
+                    strip_w,
+                    div().flex().h(px(grid_h)).children(
+                        days.iter()
+                            .zip(&columns)
+                            .zip(&ghosts)
+                            .map(|((&d, col), ghosts)| {
+                                // The neighbouring periods' events only while
+                                // they can be seen: a pan redraws before it
+                                // moves them in.
+                                if panning || view.period.contains(d) {
+                                    day_column(&c, d, col, ghosts, cx)
+                                } else {
+                                    day_column(&c, d, &[], &[], cx)
+                                }
+                            }),
+                    ),
+                )),
+            );
 
     div()
         .flex_1()
@@ -393,16 +404,29 @@ fn day_column(
     cx: &mut Context<CalendarView>,
 ) -> Div {
     let bounds = c.view.column_bounds.clone();
+    let (hour_px, line) = (c.hour_px, c.p.hour_line);
     let mut col = div()
         .debug_selector(|| format!("day-{d}"))
         .relative()
-        // Where the column is on screen, for the time under a click.
+        // Where the column is on screen, for the time under a click; and
+        // its hour lines, painted, not 23 elements to lay out per column
+        // (a rendering benchmark, 2026-11-18).
         .child(
             canvas(
                 move |b, _, _| {
                     bounds.borrow_mut().insert(d, b);
                 },
-                |_, _, _, _| {},
+                move |b, _, window, _| {
+                    for hour in 1..24 {
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: point(b.origin.x, b.origin.y + px(hour as f32 * hour_px)),
+                                size: size(b.size.width, px(1.0)),
+                            },
+                            line,
+                        ));
+                    }
+                },
             )
             .absolute()
             .size_full(),
@@ -418,17 +442,6 @@ fn day_column(
         .border_l_1()
         .border_color(c.p.border)
         .when(style::is_weekend(d), |e| e.bg(c.p.weekend));
-    for hour in 1..24 {
-        col = col.child(
-            div()
-                .absolute()
-                .top(px(hour as f32 * c.hour_px))
-                .left_0()
-                .right_0()
-                .h(px(1.0))
-                .bg(c.p.hour_line),
-        );
-    }
     // Other people's time, under the user's own events.
     col = col.children(super::people::overlay_blocks(c.view, d, c.hour_px));
     let items = c.items;

@@ -112,7 +112,8 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                (`E X`, iCalendar file);
                headless UI tests in src/ui/tests.rs
 examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, poll,
-               writes, who a guest is in the People sources)
+               writes, who a guest is in the People sources, how long the views'
+               event loads take)
 tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
                with-oauth.sh (OAuth clients from 1Password into the build)
 docs/          PLAN.md (phases, status), development.md, research/

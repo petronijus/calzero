@@ -5,6 +5,7 @@
 mod accounts;
 mod agenda;
 mod ask;
+mod bench;
 mod calendar;
 mod clip;
 mod commands;
