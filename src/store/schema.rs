@@ -185,7 +185,23 @@ UPDATE events SET
 WHERE kind IN ('timed', 'all_day') AND json_valid(raw);
 "#;
 
-pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
+/// Version 5: events by their end, so a view's range reads only the
+/// events that end after it starts (`Store::events_between`), not every
+/// event that ever started before it ends (the whole history, measured
+/// 2026-11-18: 30 ms of a 60 ms load on a store of 9,400 events); and
+/// series exceptions by the start they replace.
+const V5: &str = r#"
+CREATE INDEX events_timed_end ON events (end_utc) WHERE kind = 'timed';
+CREATE INDEX events_all_day_end ON events (end_date) WHERE kind = 'all_day';
+-- Exceptions by the instant or date of the instance they replace, so a
+-- view reads only the ones near its range (`Store::exceptions_between`).
+CREATE INDEX events_exception_utc ON events (original_start_utc)
+    WHERE recurring_event_id IS NOT NULL AND original_start_utc IS NOT NULL;
+CREATE INDEX events_exception_date ON events (original_start_date)
+    WHERE recurring_event_id IS NOT NULL AND original_start_date IS NOT NULL;
+"#;
+
+pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
 
 /// The version a database has after every migration ran.
 pub const LATEST: u32 = MIGRATIONS.len() as u32;

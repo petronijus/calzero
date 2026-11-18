@@ -178,11 +178,45 @@ pub fn occurrences(
             out.items.push(Occurrence::from_stored(e));
         }
     }
-    for master in store.series_masters()? {
+    let masters = store.series_masters()?;
+    // The exceptions that can replace an instance overlapping the range:
+    // their original start lies within the range, or before it by as long
+    // as the longest series' events last (and a day for all-day dates).
+    // All of them in one read, not one per series.
+    let longest = masters
+        .iter()
+        .map(|m| match &m.time {
+            EventTime::Timed { start, end, .. } => (end.as_second() - start.as_second()).max(0),
+            EventTime::AllDay { start, end } => {
+                start.until(*end).map_or(0, |s| i64::from(s.get_days())) * 86_400
+            }
+        })
+        .max()
+        .unwrap_or(0);
+    let lookback = jiff::SignedDuration::from_secs(longest + 86_400);
+    let ahead = jiff::SignedDuration::from_secs(86_400);
+    let (lo, hi) = (
+        from.checked_sub(lookback).unwrap_or(from),
+        to.checked_add(ahead).unwrap_or(to),
+    );
+    let (lo_day, hi_day) = (
+        lo.to_zoned(zone.clone())
+            .date()
+            .yesterday()
+            .unwrap_or(lo.to_zoned(zone.clone()).date()),
+        hi.to_zoned(zone.clone())
+            .date()
+            .tomorrow()
+            .unwrap_or(hi.to_zoned(zone.clone()).date()),
+    );
+    let mut all_exceptions = store.exceptions_between(lo, hi, lo_day, hi_day)?;
+    for master in masters {
         if !shown(&master.cal) {
             continue;
         }
-        let exceptions = store.series_exceptions(master.cal, &master.id)?;
+        let exceptions = all_exceptions
+            .remove(&(master.cal, master.id.clone()))
+            .unwrap_or_default();
         match instances_between(&master, &exceptions, from, to, zone) {
             Ok(instances) => out.items.extend(instances.into_iter().map(|i| Occurrence {
                 cal: i.cal,
@@ -458,6 +492,41 @@ mod tests {
         );
         assert_eq!(o.items[1].summary.as_deref(), Some("Standup (moved)"));
         assert_eq!(o.items[1].master_id.as_deref(), Some("standup"));
+    }
+
+    #[test]
+    fn exceptions_hide_instances_that_began_before_the_range() {
+        // A three-day trip every week, from Saturday: the one of 14 Nov runs
+        // into the week shown and was cancelled; the one of 21 Nov was
+        // moved out of the week; an all-day series likewise.
+        let (s, keys) = store(
+            &[ACCOUNT],
+            vec![
+                json!({"id": "trip", "summary": "Trip",
+                    "start": {"dateTime": "2026-11-07T10:00:00+01:00"},
+                    "end": {"dateTime": "2026-11-10T10:00:00+01:00"},
+                    "recurrence": ["RRULE:FREQ=WEEKLY"]}),
+                json!({"id": "trip_20261114T090000Z", "status": "cancelled",
+                    "recurringEventId": "trip",
+                    "originalStartTime": {"dateTime": "2026-11-14T10:00:00+01:00"}}),
+                json!({"id": "trip_20261121T090000Z", "summary": "Trip",
+                    "recurringEventId": "trip",
+                    "originalStartTime": {"dateTime": "2026-11-21T10:00:00+01:00"},
+                    "start": {"dateTime": "2026-12-05T10:00:00+01:00"},
+                    "end": {"dateTime": "2026-12-08T10:00:00+01:00"}}),
+                json!({"id": "away", "summary": "Away",
+                    "start": {"date": "2026-11-01"}, "end": {"date": "2026-11-04"},
+                    "recurrence": ["RRULE:FREQ=WEEKLY"]}),
+                json!({"id": "away_20261115", "status": "cancelled",
+                    "recurringEventId": "away",
+                    "originalStartTime": {"date": "2026-11-15"}}),
+            ],
+        );
+        let o = week(&s, &keys);
+        // Only the trip of 21 Nov would fall in: it moved away. The all-day
+        // series' 15 Nov occurrence (15–17 Nov) is cancelled; its 22 Nov
+        // one shows.
+        assert_eq!(ids(&o), ["away_20261122"], "{:?}", ids(&o));
     }
 
     #[test]

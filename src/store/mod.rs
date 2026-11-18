@@ -43,6 +43,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use std::collections::HashMap;
+
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -788,15 +790,25 @@ impl Store {
         view_zone: &TimeZone,
     ) -> Result<Vec<StoredEvent>, Error> {
         let (first_day, end_day) = day_bounds(from, to, view_zone);
+        // Each kind through its index by the end: an event that overlaps
+        // ends at or after the start (its end is never before its start),
+        // so only those are read, not the whole history before `to`.
         let sql = format!(
-            "SELECT {EVENT_COLUMNS} FROM events e JOIN calendars c ON c.cal = e.cal
-             WHERE e.recurrence IS NULL AND e.status IN ('confirmed', 'tentative')
-               AND ((e.kind = 'timed' AND e.start_utc < ?2
-                     AND (e.end_utc > ?1 OR e.start_utc >= ?1))
-                 OR (e.kind = 'all_day' AND e.start_date < ?4
-                     AND (e.end_date > ?3 OR e.start_date >= ?3)))
-             ORDER BY e.kind, e.start_date, e.start_utc, e.end_utc, e.cal, e.id"
+            "SELECT {EVENT_COLUMNS} FROM events e INDEXED BY events_timed_end
+             JOIN calendars c ON c.cal = e.cal
+             WHERE e.kind = 'timed' AND e.end_utc >= ?1 AND e.start_utc < ?2
+               AND (e.end_utc > ?1 OR e.start_utc >= ?1)
+               AND e.recurrence IS NULL AND e.status IN ('confirmed', 'tentative')
+             UNION ALL
+             SELECT {EVENT_COLUMNS} FROM events e INDEXED BY events_all_day_end
+             JOIN calendars c ON c.cal = e.cal
+             WHERE e.kind = 'all_day' AND e.end_date >= ?3 AND e.start_date < ?4
+               AND (e.end_date > ?3 OR e.start_date >= ?3)
+               AND e.recurrence IS NULL AND e.status IN ('confirmed', 'tentative')
+             ORDER BY 7, 12, 8, 9, 1, 2"
         );
+        // (A compound query orders by result columns: kind, start_date,
+        // start_utc, end_utc, cal, id of EVENT_COLUMNS.)
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(
             params![
@@ -874,6 +886,78 @@ impl Store {
             cancelled,
             unreadable,
         })
+    }
+
+    /// The exceptions of every series whose original start lies in
+    /// `[from, to)` (a timed one by its instant, an all-day one by its date
+    /// in `[first_day, end_day)`), by calendar and series: what a view
+    /// needs to hide the instances they replace, in two passes over the
+    /// series index instead of two queries per series.
+    pub fn exceptions_between(
+        &self,
+        from: Timestamp,
+        to: Timestamp,
+        first_day: Date,
+        end_day: Date,
+    ) -> Result<HashMap<(CalendarKey, String), SeriesExceptions>, Error> {
+        let mut out: HashMap<(CalendarKey, String), SeriesExceptions> = HashMap::new();
+        // A timed and an all-day half, each through its index by the
+        // start replaced.
+        let halves = |columns: &str, statuses: &str| {
+            format!(
+                "SELECT {columns} FROM events e INDEXED BY events_exception_utc
+                 JOIN calendars c ON c.cal = e.cal
+                 WHERE e.recurring_event_id IS NOT NULL AND e.original_start_utc IS NOT NULL
+                   AND e.original_start_utc >= ?1 AND e.original_start_utc < ?2
+                   AND e.status IN ({statuses})
+                 UNION ALL
+                 SELECT {columns} FROM events e INDEXED BY events_exception_date
+                 JOIN calendars c ON c.cal = e.cal
+                 WHERE e.recurring_event_id IS NOT NULL AND e.original_start_date IS NOT NULL
+                   AND e.original_start_date >= ?3 AND e.original_start_date < ?4
+                   AND e.status IN ({statuses})"
+            )
+        };
+        let sql = halves(EVENT_COLUMNS, "'confirmed', 'tentative'");
+        let bounds = params![
+            from.as_second(),
+            to.as_second(),
+            first_day.to_string(),
+            end_day.to_string()
+        ];
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        for row in stmt.query_map(bounds, read_event)? {
+            let e = row?;
+            let Some(master) = e.recurring_event_id.clone() else {
+                continue;
+            };
+            out.entry((e.cal, master)).or_default().changed.push(e);
+        }
+        let sql = halves(
+            "e.status, e.id, e.original_start_utc, e.original_start_date, e.cal, \
+             e.recurring_event_id",
+            "'cancelled', 'invalid'",
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query(bounds)?;
+        while let Some(r) = rows.next()? {
+            let status: String = r.get(0)?;
+            let cal = CalendarKey(r.get(4)?);
+            let master: String = r.get(5)?;
+            let hidden = Tombstone {
+                cal,
+                id: r.get(1)?,
+                recurring_event_id: master.clone(),
+                original_start: original_start(r, 2, 3)?,
+            };
+            let entry = out.entry((cal, master)).or_default();
+            if status == "cancelled" {
+                entry.cancelled.push(hidden);
+            } else {
+                entry.unreadable.push(hidden);
+            }
+        }
+        Ok(out)
     }
 
     /// The ids of the displayable exceptions (changed instances) stored
