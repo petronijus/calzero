@@ -56,6 +56,11 @@ pub struct CalendarRow {
     pub time_zone: Option<String>,
     /// Its events may have a Google Meet call.
     pub allows_meet: bool,
+    /// Someone else's calendar the account subscribed to: it can be taken
+    /// out of the list again (the account's own calendars cannot).
+    pub can_unpin: bool,
+    /// The list entry's version, sent with the removal.
+    pub etag: Option<String>,
 }
 
 /// A popup reminder of an event.
@@ -241,6 +246,9 @@ impl Library {
                     is_primary: c.entry.primary,
                     time_zone: c.entry.time_zone.clone(),
                     allows_meet: c.entry.allows_meet(),
+                    can_unpin: !c.entry.primary
+                        && c.entry.access_role != chronos::calendar::AccessRole::Owner,
+                    etag: c.entry.etag.clone(),
                 });
             }
             let mut occurrences = occurrences(

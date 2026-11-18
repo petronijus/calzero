@@ -31,7 +31,7 @@ signed in again and signed out in the app's accounts dialog (`A`); see
 |---|---|
 | `E P` | edit guests; `↑`/`↓` choose a guest or suggestion, `Enter` takes it, `Alt+O` optional/required, `Alt+X` remove, `Esc` closes |
 | `F` | Meet with: pick people, see their calendars and suggested times |
-| `P` | teammates' calendars (Workspace) |
+| `P` | add someone's calendar to your list (a dialog; colour, hide or remove it from the sidebar) |
 | `E F` | overlay the guests' free/busy on the grid (`Esc` hides it) |
 | `E Y` / `E N` / `E M` | answer yes / no / maybe |
 | `E Shift+Y` / `Shift+N` / `Shift+M` | answer with a note |

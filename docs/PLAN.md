@@ -504,9 +504,13 @@ The two things that can sink the project are checked before anything else.
     changes the length. `Enter` on a time opens a new event there with the
     people as guests and a Meet call; creating it asks whether to e-mail
     the invitations (off unless chosen).
-  - Teammates show a colleague's events with their titles when the
-    account may read them, else their busy times. Pinning a teammate's
-    calendar to the list is not done (see Later).
+  - Teammates (`P`) is a dialog in the middle of the window that pins a
+    colleague's calendar to the account's list (`calendarList.insert`),
+    where it syncs like the others: coloured, hidden (kept) or removed
+    from the sidebar (`calendarList.delete`, two clicks, never an own
+    calendar). It needs a calendar the account may read; with only
+    free/busy shared nothing is added and Meet with (`F`) is the way.
+    2026-11-18.
 - Live run 2026-11-17, against the real accounts (read-only apart from a
   test calendar): suggestions from the stored guests while typing; a
   guest added to an event in "chronos test" got Google Meet with it and
@@ -768,8 +772,9 @@ series, 16 calendars), release build:
   queries now name the index: `--next` 60 ms in a release build, and
   every view of the app reads the same way faster. No cache needed.
 
-- [ ] Pin a teammate's calendar to the calendar list (`calendarList.insert`)
-  and remove it again.
+- [x] Pin a teammate's calendar to the calendar list (`calendarList.insert`)
+  and remove it again. Done 2026-11-18 (see Teammates above); a live run
+  against a real colleague's calendar is still to do.
 - [ ] Expand a Google Group into its members ("invite separately"), rooms
   and resources browsable by building.
 

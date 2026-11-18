@@ -384,8 +384,8 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
         ("View", "Refresh", "sync reload poll", Box::new(Refresh)),
         (
             "People",
-            "Show a teammate's calendar…",
-            "colleague workspace",
+            "Add someone's calendar…",
+            "colleague workspace teammate pin subscribe",
             Box::new(Teammates),
         ),
         (

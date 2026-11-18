@@ -10,6 +10,21 @@ use jiff::civil::{Date, Weekday};
 pub const GUTTER_PX: f32 = 56.0;
 pub const SIDEBAR_PX: f32 = 240.0;
 pub const TOOLBAR_PX: f32 = 40.0;
+
+/// The bubble that shows the time now in the hour gutter.
+pub const NOW_BUBBLE_PX: f32 = 16.0;
+
+/// macOS draws no titlebar of its own: the toolbar is the titlebar, with the
+/// traffic lights inside it (`window_options` in `mod.rs`).
+pub const TOOLBAR_IS_TITLEBAR: bool = cfg!(target_os = "macos");
+
+/// The toolbar's left padding: room for the traffic lights where it is the
+/// titlebar.
+pub const TOOLBAR_LEFT_PX: f32 = if TOOLBAR_IS_TITLEBAR { 82.0 } else { 16.0 };
+
+/// The traffic lights' top-left corner, centred in the toolbar (they are
+/// 12 px high).
+pub const TRAFFIC_LIGHTS_POS: (f32, f32) = (14.0, (TOOLBAR_PX - 12.0) / 2.0);
 pub const DAY_HEADER_PX: f32 = 36.0;
 /// One row of the all-day lane, and one line in a month cell.
 pub const ROW_PX: f32 = 20.0;

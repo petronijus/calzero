@@ -1,7 +1,7 @@
 //! The calendar window's root view: the period on screen, its data, the
 //! poller's state, the sidebar, and the actions that move through time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -126,6 +126,10 @@ pub struct CalendarView {
     pub(super) pending: Vec<Pending>,
     /// The number of the last write sent to the poller.
     pub(super) next_request: u64,
+    /// Calendar-list changes sent and not answered (`pin.rs`).
+    pub(super) list_ops: HashMap<u64, super::pin::ListPending>,
+    /// The calendar whose removal from the list the next click confirms.
+    pub(super) confirm_unpin: Option<CalendarKey>,
     /// The number of the last load started.
     pub(super) load_seq: u64,
     /// A press-and-drag on the grid that will become a new event.
@@ -220,6 +224,20 @@ pub(super) struct Status {
     /// The latest failure of each step that is failing, per account and
     /// calendar (`None`: the calendar list); cleared by its next success.
     pub failures: BTreeMap<(String, Option<CalendarKey>), String>,
+}
+
+/// Where the toolbar is the window's titlebar (macOS: the system bar is
+/// transparent, see `window_options` in `mod.rs`) a press on its own surface
+/// moves the window and a double-click zooms it, as in any titlebar.
+fn titlebar_drag(e: &MouseDownEvent, window: &mut Window) {
+    if !style::TOOLBAR_IS_TITLEBAR {
+        return;
+    }
+    if e.click_count == 2 {
+        window.titlebar_double_click();
+    } else {
+        window.start_window_move();
+    }
 }
 
 impl CalendarView {
@@ -368,6 +386,8 @@ impl CalendarView {
             draft: None,
             pending: Vec::new(),
             next_request: 0,
+            list_ops: HashMap::new(),
+            confirm_unpin: None,
             load_seq: 0,
             create_drag: None,
             selection: Selection::default(),
@@ -955,11 +975,16 @@ impl CalendarView {
         } else {
             0.0
         };
-        // A docked event panel and the people panel take the right of the
-        // window: the days fit beside them. A floating panel is over them.
+        // A docked event panel and Meet with's column take the right of the
+        // window: the days fit beside them. A floating panel is over them,
+        // and so is the dialog that pins a calendar (`P`).
         let docked = self.panel.is_some() && self.prefs.panel_docked;
-        let panel = (u8::from(docked) + u8::from(self.people.side.is_some())) as f32
-            * super::panel::PANEL_PX;
+        let column = self
+            .people
+            .side
+            .as_ref()
+            .is_some_and(|s| s.mode == super::people::SideMode::MeetWith);
+        let panel = (u8::from(docked) + u8::from(column)) as f32 * super::panel::PANEL_PX;
         (f32::from(window.viewport_size().width) - sidebar - panel).max(1.0)
     }
 
@@ -1041,6 +1066,7 @@ impl CalendarView {
                 .cursor_pointer()
                 .when(on, |e| e.bg(p.selection))
                 .hover(|e| e.bg(p.hover))
+                .on_mouse_down(MouseButton::Left, widgets::keep_out_of_titlebar_drag)
                 .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     v.show(kind, cx);
@@ -1111,11 +1137,13 @@ impl CalendarView {
             .flex()
             .flex_none()
             .h(px(style::TOOLBAR_PX))
-            .px_4()
+            .pr_4()
+            .pl(px(style::TOOLBAR_LEFT_PX))
             .gap_3()
             .items_center()
             .border_b_1()
             .border_color(p.border)
+            .on_mouse_down(MouseButton::Left, |e, window, _| titlebar_drag(e, window))
             .child(widgets::button(
                 "today",
                 "Today",
@@ -1150,13 +1178,6 @@ impl CalendarView {
                 )
             })
             .child(div().flex_1())
-            .when(!self.invites.list.is_empty(), |e| {
-                let n = self.invites.list.len();
-                e.child(div().text_size(px(12.0)).text_color(p.today).child(format!(
-                    "{n} invitation{} to answer · I",
-                    if n == 1 { "" } else { "s" }
-                )))
-            })
             .when_some(self.status.notice.clone(), |e, notice| {
                 e.child(
                     div()

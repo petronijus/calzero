@@ -21,6 +21,7 @@ mod month;
 mod notify;
 mod panel;
 mod people;
+mod pin;
 mod quickadd;
 mod search;
 mod select;
@@ -546,8 +547,16 @@ pub fn run() {
                 app_id: Some("chronos".into()),
                 titlebar: Some(TitlebarOptions {
                     title: Some("chronos".into()),
-                    ..Default::default()
+                    // macOS: no system bar; the toolbar is the titlebar.
+                    appears_transparent: style::TOOLBAR_IS_TITLEBAR,
+                    traffic_light_position: style::TOOLBAR_IS_TITLEBAR.then(|| {
+                        point(
+                            px(style::TRAFFIC_LIGHTS_POS.0),
+                            px(style::TRAFFIC_LIGHTS_POS.1),
+                        )
+                    }),
                 }),
+                app_owns_titlebar_drag: style::TOOLBAR_IS_TITLEBAR,
                 ..Default::default()
             };
             let opened = gpui_kit::open_window(options, cx, |window, cx| {

@@ -458,7 +458,7 @@ impl CalendarView {
         {
             super::notify::tell(&format!("chronos: the answer was not sent ({e})"));
         }
-        if self.change_written(request, &result, cx) {
+        if self.change_written(request, &result, cx) || self.list_written(request, &result, cx) {
             return;
         }
         let Some(at) = self.pending.iter().position(|p| p.request == request) else {

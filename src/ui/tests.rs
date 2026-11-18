@@ -716,6 +716,47 @@ fn the_zone_search_is_picked_with_the_arrows(cx: &mut TestAppContext) {
     assert!(h.read(|v| v.picker.is_none()));
 }
 
+#[gpui::test]
+fn someone_elses_calendar_leaves_the_list_on_the_second_click_only(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let friend = CalendarEntry::from_google(json!({
+        "id": "friend@example.com", "summary": "Friend", "accessRole": "reader",
+        "selected": true, "etag": "\"e1\"", "timeZone": "Europe/Prague",
+    }))
+    .expect("a calendar entry");
+    let keys = h.library.with_store_mut(|s| {
+        s.replace_calendar_list(ME, &[entry(ME), entry("team"), friend])
+            .expect("calendars")
+    });
+    h.reload();
+    let (team, friend) = (keys[1], keys[2]);
+    let unpin = |h: &mut Harness, key| {
+        h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.unpin_calendar(key, cx)));
+        h.cx.run_until_parked();
+    };
+
+    // The account's own calendar never leaves the list.
+    unpin(&mut h, team);
+    unpin(&mut h, team);
+    assert!(h.commands.try_recv().is_err(), "an own calendar stays");
+
+    // Someone else's: the first click asks, the second sends.
+    unpin(&mut h, friend);
+    assert!(h.commands.try_recv().is_err(), "asked first");
+    assert_eq!(h.read(|v| v.confirm_unpin), Some(friend));
+    unpin(&mut h, friend);
+    let Ok(Command::List(change)) = h.commands.try_recv() else {
+        panic!("expected a calendar-list change");
+    };
+    assert_eq!(change.calendar_id, "friend@example.com");
+    assert_eq!(change.account, ME);
+    assert!(matches!(
+        change.op,
+        chronos::sync::poller::ListOp::Unpin { etag: Some(ref e) } if e == "\"e1\""
+    ));
+    assert_eq!(h.read(|v| v.confirm_unpin), None);
+}
+
 /// Clicks the middle of the element with `selector`.
 fn click(h: &mut Harness, selector: &'static str) {
     let bounds =
@@ -3480,10 +3521,44 @@ fn the_bar_answers_an_event_of_a_week_not_shown(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_event_made_on_the_grid_beside_a_teammate_invites_them(cx: &mut TestAppContext) {
+fn p_pins_the_person_and_says_when_only_free_busy_is_shared(cx: &mut TestAppContext) {
     let mut h = open(cx);
     let _asks = lookups(&mut h);
     h.keys("p");
+    h.cx.simulate_input("pat@example.com");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    let Ok(Command::List(change)) = h.commands.try_recv() else {
+        panic!("expected a calendar-list change");
+    };
+    assert_eq!(change.calendar_id, "pat@example.com");
+    assert!(matches!(change.op, chronos::sync::poller::ListOp::Pin));
+    assert!(h.commands.try_recv().is_err(), "one change");
+    let message =
+        |h: &mut Harness| h.read(|v| v.people.side.as_ref().and_then(|s| s.message.clone()));
+    assert!(message(&mut h).unwrap().starts_with("Adding"));
+
+    // Google's answer: no calendar shared. Nothing was added; the dialog says so.
+    let answer = Err(chronos::sync::Error::NotShared {
+        calendar_id: "pat@example.com".into(),
+    });
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            assert!(v.list_written(change.request, &answer, cx))
+        })
+    });
+    assert!(message(&mut h).unwrap().contains("free/busy"));
+    assert_eq!(
+        h.read(|v| v.people.side.as_ref().map(|s| s.pinning)),
+        Some(None)
+    );
+}
+
+#[gpui::test]
+fn an_event_made_on_the_grid_beside_a_teammate_invites_them(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let _asks = lookups(&mut h);
+    h.keys("f");
     h.cx.simulate_input("pat@example.com");
     h.cx.run_until_parked();
     h.keys("enter");
@@ -3491,8 +3566,8 @@ fn an_event_made_on_the_grid_beside_a_teammate_invites_them(cx: &mut TestAppCont
         h.read(|v| v.people.side.as_ref().map(|s| s.people.len())),
         Some(1)
     );
-    // `C` (or a click or drag on the grid) while Pat's calendar is beside
-    // the user's: a meeting with Pat.
+    // `C` (or a click or drag on the grid) while Pat is picked in Meet with
+    // (`F`): a meeting with Pat.
     h.cx.update(|window, cx| h.view.update(cx, |v, cx| v.create_by_key(window, cx)));
     let guests: Vec<String> = h.read(|v| {
         v.draft
@@ -3547,7 +3622,7 @@ fn a_new_meeting_starts_late_and_ends_early_as_set(cx: &mut TestAppContext) {
     assert_eq!((minute % 15, length), (0, 30));
     h.keys("escape");
     // With someone picked: five minutes late, five early.
-    h.keys("p");
+    h.keys("f");
     h.cx.simulate_input("pat@example.com");
     h.cx.run_until_parked();
     h.keys("enter");
@@ -3566,7 +3641,7 @@ fn a_meeting_on_a_personal_calendar_gets_no_call_when_set_to_work_only(cx: &mut 
         h.read(|v| v.prefs.auto_meet),
         chronos::view::prefs::AutoMeet::WorkOnly
     );
-    h.keys("p");
+    h.keys("f");
     h.cx.simulate_input("pat@example.com");
     h.cx.run_until_parked();
     h.keys("enter");

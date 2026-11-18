@@ -473,6 +473,23 @@ fn day_column(
             );
         }
     }
+    // The shown days other than today carry the same line, faint, so the
+    // time now reads across the whole week.
+    if d != c.view.today && c.view.period.contains(c.view.today) && c.view.period.contains(d) {
+        let now = c.view.now.to_zoned(c.view.zone.clone());
+        let minute = f32::from(now.hour()) * 60.0 + f32::from(now.minute());
+        let mut faint = c.p.now;
+        faint.a = 0.3;
+        col = col.child(
+            div()
+                .absolute()
+                .top(px(minute * c.hour_px / 60.0 - 0.5))
+                .left_0()
+                .right_0()
+                .h(px(1.0))
+                .bg(faint),
+        );
+    }
     if d == c.view.today {
         let now = c.view.now.to_zoned(c.view.zone.clone());
         let minute = f32::from(now.hour()) * 60.0 + f32::from(now.minute());

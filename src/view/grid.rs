@@ -71,6 +71,17 @@ pub struct MonthWeek {
 
 /// Whether the time grid shows `time` in the all-day lane: an all-day
 /// event, or a timed one that lasts 24 hours or more.
+/// Whether the hour label at the top of hour `hour` (1–23) sits under the
+/// bubble that shows the current time on the left of the grid, so it is
+/// left out: the bubble (`bubble_px` high, centred on the now line) would
+/// cover it.
+pub fn hour_label_under_now(hour: usize, minute_of_day: f32, hour_px: f32, bubble_px: f32) -> bool {
+    let label_y = hour as f32 * hour_px;
+    let now_y = minute_of_day * hour_px / 60.0;
+    // The label is about 14 px high around its line; the bubble, `bubble_px`.
+    (label_y - now_y).abs() < (bubble_px + 14.0) / 2.0
+}
+
 pub fn in_all_day_lane(time: &EventTime) -> bool {
     match time {
         EventTime::AllDay { .. } => true,
@@ -362,6 +373,17 @@ fn wall_minute(t: Timestamp, zone: &TimeZone) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_hour_label_under_the_now_bubble_is_left_out() {
+        // 48 px an hour, bubble 16 px: labels within 15 px of the line go.
+        let hide = |h, minute| super::hour_label_under_now(h, minute, 48.0, 16.0);
+        assert!(hide(10, 10.0 * 60.0), "exactly on the hour");
+        assert!(hide(10, 10.0 * 60.0 + 10.0), "8 px below the label");
+        assert!(!hide(10, 10.0 * 60.0 + 30.0), "24 px away");
+        assert!(hide(11, 10.0 * 60.0 + 55.0), "the next hour, 4 px away");
+        assert!(!hide(9, 10.0 * 60.0 + 30.0));
+    }
+
     use super::*;
     use crate::event::Status;
     use crate::store::CalendarKey;

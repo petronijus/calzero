@@ -15,9 +15,10 @@
 //!   suggested. `Enter` on a suggestion opens a new event there with them
 //!   as guests and a Google Meet call; creating it asks whether to e-mail
 //!   the invitations.
-//! - **Teammates** (`P`): someone's calendar beside the user's, with
-//!   titles when the account may read them (a Workspace colleague's
-//!   shared calendar), else their busy times.
+//! - **Teammates** (`P`): a dialog that pins someone's calendar to the
+//!   calendar list (`pin.rs`), so it syncs and can be coloured, hidden and
+//!   removed like the others. It needs a calendar the account may read;
+//!   free/busy alone is Meet with's.
 //!
 //! All of it reads only; nothing here writes to Google until the user
 //! creates the event.
@@ -136,6 +137,10 @@ pub struct Side {
     pub at: usize,
     pub focus: FocusHandle,
     back: FocusHandle,
+    /// Teammates: the calendar-list change sent and not answered yet.
+    pub pinning: Option<u64>,
+    /// Teammates: what the last attempt came to.
+    pub message: Option<String>,
     _subscription: Subscription,
 }
 
@@ -822,7 +827,7 @@ impl CalendarView {
         }
         let placeholder = match mode {
             SideMode::MeetWith => "Meet with: name or e-mail, Enter",
-            SideMode::Teammates => "Teammate: name or e-mail, Enter",
+            SideMode::Teammates => "Add a calendar: name or e-mail, Enter",
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let sub = cx.subscribe_in(
@@ -854,8 +859,16 @@ impl CalendarView {
             at: 0,
             focus: cx.focus_handle(),
             back,
+            pinning: None,
+            message: None,
             _subscription: sub,
         });
+        // Teammates are pinned to the list, not laid over the grid: no
+        // overlay (`pin.rs`).
+        if mode == SideMode::Teammates {
+            cx.notify();
+            return;
+        }
         // A new overlay for the panel's people; the user's own time counts
         // for suggestions without a lane.
         let account = self.side_account(None);
@@ -931,7 +944,7 @@ impl CalendarView {
 
     /// The account that asks about `email`'s time: the one of the same
     /// domain (a Workspace colleague), else the default calendar's.
-    fn side_account(&self, email: Option<&str>) -> Option<String> {
+    pub(super) fn side_account(&self, email: Option<&str>) -> Option<String> {
         let domain = email
             .and_then(|e| e.split_once('@'))
             .map(|(_, d)| d.to_lowercase());
@@ -975,7 +988,16 @@ impl CalendarView {
             return;
         };
         input.update(cx, |s, cx| s.set_value("", window, cx));
-        self.side_add(found, cx);
+        if self
+            .people
+            .side
+            .as_ref()
+            .is_some_and(|s| s.mode == SideMode::Teammates)
+        {
+            self.pin_calendar(found, cx);
+        } else {
+            self.side_add(found, cx);
+        }
     }
 
     fn side_add(&mut self, found: Found, cx: &mut Context<Self>) {
@@ -1290,6 +1312,28 @@ pub fn suggestions(view: &CalendarView, to: SearchFor, p: &Palette) -> Option<Di
 pub fn render_side(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Div> {
     let s = view.people.side.as_ref()?;
     let p = palette();
+    if s.mode == SideMode::Teammates {
+        // A dialog in the middle of the window, not a column (`pin.rs`).
+        let mut dialog = super::widgets::panel(&p)
+            .child(div().text_size(px(14.0)).child("Add a calendar"))
+            .child(div().text_color(p.muted).child(
+                "Someone's calendar joins your list, to colour, hide or remove. \
+                 Enter adds · Esc closes",
+            ))
+            .child(Input::new(&s.input));
+        if let Some(list) = suggestions(view, SearchFor::Side, &p) {
+            dialog = dialog.child(list);
+        }
+        if let Some(message) = &s.message {
+            dialog = dialog.child(div().text_color(p.foreground).child(message.clone()));
+        }
+        return Some(
+            super::widgets::modal(&s.focus, PEOPLE_FIELD_CONTEXT, cx)
+                .pt(px(0.0))
+                .items_center()
+                .child(dialog),
+        );
+    }
     let (title, keys) = match s.mode {
         SideMode::MeetWith => (
             "Meet with",

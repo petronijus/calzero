@@ -5,6 +5,13 @@ use gpui_kit::*;
 use super::calendar::CalendarView;
 use super::style::{self, Palette};
 
+/// A press on a control is not a press on the toolbar's own surface: where
+/// the toolbar doubles as the macOS titlebar it would start moving the
+/// window (`calendar.rs`, `titlebar_drag`).
+pub fn keep_out_of_titlebar_drag(_: &MouseDownEvent, _: &mut Window, cx: &mut App) {
+    cx.stop_propagation();
+}
+
 /// A button that names its key: "Sign out  Del". A click does what the
 /// key does.
 pub fn button(
@@ -32,6 +39,7 @@ pub fn button(
         .text_size(px(11.0))
         .cursor_pointer()
         .hover(|e| e.bg(p.hover))
+        .on_mouse_down(MouseButton::Left, keep_out_of_titlebar_drag)
         .on_click(cx.listener(move |v, e: &ClickEvent, window, cx| {
             cx.stop_propagation();
             // The second click of a double-click is not a press of this

@@ -9,6 +9,7 @@
 
 use std::rc::Rc;
 
+use chronos::view::grid;
 use chronos::view::zones::{self, Column, MAX_ZONES, header, hour_labels, resolve};
 use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -380,6 +381,14 @@ impl CalendarView {
 pub fn gutter(view: &CalendarView, day: Date, hour_px: f32, grid_h: f32) -> Div {
     let p = palette();
     let primary = view.zone.clone();
+    // The time now, on the primary column, while the shown days include today.
+    let now = view.period.contains(view.today).then(|| {
+        let z = view.now.to_zoned(view.zone.clone());
+        (
+            f32::from(z.hour()) * 60.0 + f32::from(z.minute()),
+            style::clock().of(&z),
+        )
+    });
     div()
         .flex()
         .flex_none()
@@ -390,19 +399,50 @@ pub fn gutter(view: &CalendarView, day: Date, hour_px: f32, grid_h: f32) -> Div 
             } else {
                 hour_labels(day, &primary, &tz, style::clock())
             };
+            let now = now.clone().filter(|_| c.primary);
+            let minute = now.as_ref().map(|(m, _)| *m);
             div()
                 .relative()
                 .flex_none()
                 .w(px(style::GUTTER_PX))
                 .h(px(grid_h))
-                .children(labels.into_iter().enumerate().map(move |(i, label)| {
+                .children(
+                    labels
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(move |(i, label)| {
+                            let hour = i + 1;
+                            if minute.is_some_and(|m| {
+                                grid::hour_label_under_now(hour, m, hour_px, style::NOW_BUBBLE_PX)
+                            }) {
+                                return None;
+                            }
+                            Some(
+                                div()
+                                    .absolute()
+                                    .top(px(hour as f32 * hour_px - 7.0))
+                                    .right(px(6.0))
+                                    .text_size(px(11.0))
+                                    .text_color(if c.primary { p.muted } else { p.faint })
+                                    .child(label),
+                            )
+                        }),
+                )
+                .children(now.map(|(minute, text)| {
                     div()
                         .absolute()
-                        .top(px((i + 1) as f32 * hour_px - 7.0))
-                        .right(px(6.0))
-                        .text_size(px(11.0))
-                        .text_color(if c.primary { p.muted } else { p.faint })
-                        .child(label)
+                        .top(px(minute * hour_px / 60.0 - style::NOW_BUBBLE_PX / 2.0))
+                        .right(px(4.0))
+                        .h(px(style::NOW_BUBBLE_PX))
+                        .px_1()
+                        .flex()
+                        .items_center()
+                        .rounded(px(style::NOW_BUBBLE_PX / 2.0))
+                        .bg(p.now)
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(gpui_kit::white())
+                        .child(text)
                 }))
         }))
 }

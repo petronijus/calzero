@@ -224,8 +224,26 @@ fn calendar_list(
                 v.toggle_calendar_shown(key, cx);
                 cx.stop_propagation();
             }));
+        let group = SharedString::from(format!("calendar-row-{i}"));
+        let eye = div()
+            .id(("calendar-eye", i))
+            .flex_none()
+            .invisible()
+            .group_hover(group.clone(), |e| e.visible())
+            .cursor_pointer()
+            .rounded(px(4.0))
+            .hover(|e| e.bg(p.selection))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.toggle_calendar_shown(key, cx);
+                cx.stop_propagation();
+            }))
+            .child(super::panel::icon(
+                if row.shown { "eye" } else { "eye-off" },
+                p.muted,
+            ));
         let item = div()
             .id(("calendar", i))
+            .group(group)
             .flex()
             .items_center()
             .gap_2()
@@ -236,6 +254,7 @@ fn calendar_list(
             .when(selected, |e| e.bg(p.selection))
             .hover(|e| e.bg(p.hover))
             .on_click(cx.listener(move |v, _, _, cx| {
+                v.confirm_unpin = None;
                 v.selected_calendar = Some(key);
                 v.palette_open = if v.palette_open == Some(key) {
                     None
@@ -260,10 +279,21 @@ fn calendar_list(
                         .text_color(p.muted)
                         .child("default"),
                 )
-            });
+            })
+            .child(eye);
         list = list.child(item);
         if view.palette_open == Some(key) {
-            list = list.child(palette_row(i, key, row.color_override.is_some(), p, cx));
+            // `Some(confirming)` for someone else's calendar, which can leave
+            // the list: the first click on "Remove" asks, the second sends.
+            let remove = row.can_unpin.then_some(view.confirm_unpin == Some(key));
+            list = list.child(palette_row(
+                i,
+                key,
+                row.color_override.is_some(),
+                remove,
+                p,
+                cx,
+            ));
         }
     }
     div()
@@ -279,6 +309,7 @@ fn palette_row(
     i: usize,
     key: chronos::store::CalendarKey,
     overridden: bool,
+    remove: Option<bool>,
     p: &Palette,
     cx: &mut Context<CalendarView>,
 ) -> Div {
@@ -313,6 +344,26 @@ fn palette_row(
                         v.set_calendar_color(key, None, cx);
                     }))
                     .child("Google's colour"),
+            )
+        })
+        .when_some(remove, |e, confirming| {
+            e.child(
+                div()
+                    .id(("calendar-remove", i))
+                    .w_full()
+                    .text_size(px(11.0))
+                    .text_color(if confirming { p.warning } else { p.muted })
+                    .cursor_pointer()
+                    .hover(|e| e.text_color(p.foreground))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.unpin_calendar(key, cx);
+                        cx.stop_propagation();
+                    }))
+                    .child(if confirming {
+                        "Click again to remove from your list"
+                    } else {
+                        "Remove from list"
+                    }),
             )
         })
 }
