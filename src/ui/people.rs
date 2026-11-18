@@ -526,6 +526,15 @@ impl CalendarView {
         }));
     }
 
+    /// Focus is in the side panel: its input, or the dialog around it
+    /// (a click on the dialog's own surface takes focus off the input,
+    /// and `Esc` must still close it).
+    fn side_has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.people.side.as_ref().is_some_and(|s| {
+            s.input.focus_handle(cx).is_focused(window) || s.focus.contains_focused(window, cx)
+        })
+    }
+
     /// `↑`/`↓` in a people field.
     pub(super) fn people_step(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
         let Some(s) = &mut self.people.search else {
@@ -582,11 +591,7 @@ impl CalendarView {
 
     /// `↑`/`↓` in a people field.
     pub(super) fn people_key(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let in_side = self
-            .people
-            .side
-            .as_ref()
-            .is_some_and(|s| s.input.focus_handle(cx).is_focused(window));
+        let in_side = self.side_has_focus(window, cx);
         if in_side {
             self.side_step(by, cx);
         } else if !self.people_step(by, cx) {
@@ -598,11 +603,7 @@ impl CalendarView {
     /// `Esc` in a people field: the list, then the side panel or the
     /// field.
     pub(super) fn people_key_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let in_side = self
-            .people
-            .side
-            .as_ref()
-            .is_some_and(|s| s.input.focus_handle(cx).is_focused(window));
+        let in_side = self.side_has_focus(window, cx);
         if in_side {
             self.side_escape(window, cx);
         } else if !self.people_escape(cx) {
@@ -1314,7 +1315,19 @@ pub fn render_side(view: &CalendarView, cx: &mut Context<CalendarView>) -> Optio
     let p = palette();
     if s.mode == SideMode::Teammates {
         // A dialog in the middle of the window, not a column (`pin.rs`).
+        // A click on the dialog keeps the keyboard in its field (the
+        // backdrop's own handler would take it to the dialog's frame and
+        // typing would go nowhere); a click beside it closes the dialog.
         let mut dialog = super::widgets::panel(&p)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, _, window, cx| {
+                    if let Some(s) = &v.people.side {
+                        window.focus(&s.input.focus_handle(cx), cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            )
             .child(div().text_size(px(14.0)).child("Add a calendar"))
             .child(div().text_color(p.muted).child(
                 "Someone's calendar joins your list, to colour, hide or remove. \
@@ -1329,6 +1342,10 @@ pub fn render_side(view: &CalendarView, cx: &mut Context<CalendarView>) -> Optio
         }
         return Some(
             super::widgets::modal(&s.focus, PEOPLE_FIELD_CONTEXT, cx)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|v, _, window, cx| v.close_side(window, cx)),
+                )
                 .pt(px(0.0))
                 .items_center()
                 .child(dialog),
