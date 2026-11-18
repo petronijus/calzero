@@ -72,6 +72,10 @@ pub enum Command<T, C> {
     /// credentials and lands in the store between two sync steps, in the
     /// order the user made them.
     Write(Box<Write>),
+    /// Changes the account's calendar list (see [`ListChange`]); answered
+    /// with [`Update::Written`] like a write, and followed by a read of
+    /// the list.
+    List(Box<ListChange>),
     Activity(Activity),
     /// Polls at once: the user asked for a refresh, a push notification
     /// named a calendar, or the network came back.
@@ -97,6 +101,29 @@ pub struct Write {
     /// and when its time is not this one (changed elsewhere since), the
     /// write is a conflict instead of going over that change.
     pub seen: Option<EventTime>,
+}
+
+/// A change to an account's calendar list, made by the user.
+#[derive(Debug, Clone)]
+pub struct ListChange {
+    /// The app's number for it, echoed in [`Update::Written`].
+    pub request: u64,
+    pub account: String,
+    /// Google's id of the calendar (a colleague's address).
+    pub calendar_id: String,
+    pub op: ListOp,
+}
+
+/// What a [`ListChange`] does.
+#[derive(Debug, Clone)]
+pub enum ListOp {
+    /// Adds the calendar to the list, when the account can read its
+    /// events (a calendar with only free/busy shared is no calendar to
+    /// show: [`Error::NotShared`]).
+    Pin,
+    /// Takes the calendar out of the list; `etag` is the entry's version
+    /// the user saw.
+    Unpin { etag: Option<String> },
 }
 
 /// What a [`Write`] does.
@@ -330,6 +357,11 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
                 let result = self.write(*write).await;
                 send(updates, Update::Written { request, result }).await?;
             }
+            Command::List(change) => {
+                let request = change.request;
+                let result = self.list_change(*change).await;
+                send(updates, Update::Written { request, result }).await?;
+            }
             Command::Activity(activity) => self.schedule.set_activity(activity),
             Command::PollNow(target) => self.schedule.poll_now(&target, now),
         }
@@ -397,6 +429,46 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
             let _ = self.store.put_written(at, event);
         }
         let _ = id;
+        result
+    }
+
+    /// Changes the account's calendar list at Google. The list is read
+    /// again at once whatever the outcome, and the store follows it: a
+    /// calendar taken out goes from the store with its events only then,
+    /// never on this call's word alone.
+    async fn list_change(&mut self, change: ListChange) -> Result<(), Error> {
+        let Some(api) = self.apis.get_mut(&change.account) else {
+            return Err(Error::NotPolled {
+                account: change.account,
+            });
+        };
+        let result = match &change.op {
+            ListOp::Pin => {
+                let from = jiff::Timestamp::now();
+                let to = from + jiff::SignedDuration::from_hours(24);
+                match api
+                    .others_events(&change.calendar_id, &from.to_string(), &to.to_string())
+                    .await
+                {
+                    Ok(Some(_)) => api
+                        .list_insert(&change.calendar_id)
+                        .await
+                        .map(|_| ())
+                        .map_err(Error::Api),
+                    Ok(None) => Err(Error::NotShared {
+                        calendar_id: change.calendar_id.clone(),
+                    }),
+                    Err(e) => Err(Error::Api(e)),
+                }
+            }
+            ListOp::Unpin { etag } => api
+                .list_delete(&change.calendar_id, etag.clone().map(Etag).as_ref())
+                .await
+                .map(|_| ())
+                .map_err(Error::Api),
+        };
+        self.schedule
+            .poll_now(&Target::Account(change.account), Instant::now());
         result
     }
 
@@ -1130,6 +1202,105 @@ mod tests {
             requests + 3,
             "nothing was polled between the sign-out and the sign-in"
         );
+        stop(commands, handle);
+    }
+
+    #[test]
+    fn a_readable_calendar_is_pinned_and_taken_out_again_on_the_users_word() {
+        let google = google(Arc::new(Mutex::new(true)));
+        google.answer_writes(|w| {
+            Ok(crate::google::Response {
+                status: if w.method.as_str() == "DELETE" {
+                    204
+                } else {
+                    200
+                },
+                body: String::new(),
+                retry_after: None,
+            })
+        });
+        let (commands, updates, handle) = start();
+        add(&commands, &google, FakeCredentials::default());
+        take(&updates, 4);
+        let friend = "friend@example.com";
+        let change = |request, op| {
+            Command::List(Box::new(ListChange {
+                request,
+                account: ACCOUNT.into(),
+                calendar_id: friend.into(),
+                op,
+            }))
+        };
+        // Nothing is sent before a command: sync only reads.
+        assert!(google.sent.lock().unwrap().is_empty());
+
+        commands.send_blocking(change(1, ListOp::Pin)).unwrap();
+        assert!(matches!(
+            written(&updates),
+            Update::Written {
+                request: 1,
+                result: Ok(())
+            }
+        ));
+        commands
+            .send_blocking(change(
+                2,
+                ListOp::Unpin {
+                    etag: Some("\"9\"".into()),
+                },
+            ))
+            .unwrap();
+        assert!(matches!(
+            written(&updates),
+            Update::Written {
+                request: 2,
+                result: Ok(())
+            }
+        ));
+        let sent = google.sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].method.as_str(), "POST");
+        assert!(sent[0].url.ends_with("/users/me/calendarList"));
+        assert!(sent[0].body.as_deref().unwrap().contains(friend));
+        assert_eq!(sent[1].method.as_str(), "DELETE");
+        assert!(
+            sent[1]
+                .url
+                .ends_with(&format!("/users/me/calendarList/{friend}"))
+        );
+        assert_eq!(sent[1].if_match.as_deref(), Some("\"9\""));
+        drop(sent);
+        stop(commands, handle);
+    }
+
+    #[test]
+    fn a_calendar_with_only_free_busy_shared_is_not_pinned() {
+        let google = FakeGoogle::new(|r| match r.path.as_str() {
+            "/users/me/calendarList" => ok(calendar_list(&[ACCOUNT])),
+            "/calendars/friend@example.com/events" => status(403, "forbidden"),
+            path if path.ends_with("/events") => ok(last_page(vec![], "s1")),
+            other => panic!("unexpected request {other}"),
+        });
+        // No write handler: a write would fail the test.
+        let (commands, updates, handle) = start();
+        add(&commands, &google, FakeCredentials::default());
+        take(&updates, 3);
+        commands
+            .send_blocking(Command::List(Box::new(ListChange {
+                request: 5,
+                account: ACCOUNT.into(),
+                calendar_id: "friend@example.com".into(),
+                op: ListOp::Pin,
+            })))
+            .unwrap();
+        assert!(matches!(
+            written(&updates),
+            Update::Written {
+                request: 5,
+                result: Err(Error::NotShared { .. })
+            }
+        ));
+        assert!(google.sent.lock().unwrap().is_empty());
         stop(commands, handle);
     }
 

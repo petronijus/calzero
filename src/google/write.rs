@@ -1,5 +1,6 @@
 //! Writes to Google Calendar: `events.insert`, `events.patch`,
-//! `events.delete` and `events.move`. Each one is sent only for an explicit
+//! `events.delete` and `events.move`, and the two writes to the account's
+//! calendar list: `calendarList.insert` and `calendarList.delete`. Each one is sent only for an explicit
 //! user action; nothing in sync calls these.
 //!
 //! The rules are in the types, so a call site cannot forget them:
@@ -18,7 +19,7 @@
 //!   have, so the error goes back to the caller, which reads the event
 //!   again before deciding.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
     API_BASE, ApiError, CalendarApi, Credentials, Method, Outgoing, Repeat, Request, Transport,
@@ -265,6 +266,60 @@ impl<T: Transport, C: Credentials> CalendarApi<T, C> {
     }
 }
 
+/// What `calendarList.insert` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listed {
+    /// The calendar is in the list now.
+    Added,
+    /// It already was (Google answers 409): nothing changed.
+    Already,
+}
+
+impl<T: Transport, C: Credentials> CalendarApi<T, C> {
+    /// Adds the calendar `calendar_id` (a colleague's address, a shared
+    /// calendar's id) to the account's calendar list: what "Other
+    /// calendars → Subscribe" does in Google Calendar. Adding one already
+    /// in the list is not an error. Nobody is told.
+    pub async fn list_insert(&mut self, calendar_id: &str) -> Result<Listed, ApiError> {
+        let request = Request::Send(Outgoing {
+            method: Method::Post,
+            url: format!("{API_BASE}/users/me/calendarList"),
+            body: Some(json!({ "id": calendar_id }).to_string()),
+            if_match: None,
+        });
+        match self.call(request, Repeat::Throttled).await {
+            Ok(_) => Ok(Listed::Added),
+            Err(ApiError::Google { status: 409, .. }) => Ok(Listed::Already),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Takes the calendar `calendar_id` out of the account's calendar list.
+    /// The calendar itself, its events and its owner are untouched; the
+    /// account can subscribe again. Carries the entry's `etag` when it is
+    /// known: a changed entry is a conflict for the user to look at.
+    pub async fn list_delete(
+        &mut self,
+        calendar_id: &str,
+        etag: Option<&Etag>,
+    ) -> Result<Deleted, ApiError> {
+        let request = Request::Send(Outgoing {
+            method: Method::Delete,
+            url: format!(
+                "{API_BASE}/users/me/calendarList/{}",
+                path_segment(calendar_id)
+            ),
+            body: None,
+            if_match: etag.map(|e| e.0.clone()),
+        });
+        match self.call(request, Repeat::NotCarriedOut).await {
+            Ok(_) => Ok(Deleted::Now),
+            Err(ApiError::Gone) => Ok(Deleted::Already),
+            Err(e) => Err(e),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -310,6 +365,38 @@ mod tests {
         assert!(!sent[0].url.contains("supportsAttachments"));
         assert!(!sent[1].url.contains("conferenceDataVersion"));
         assert!(sent[1].url.contains("sendUpdates=all"));
+    }
+
+    #[test]
+    fn the_calendar_list_takes_and_gives_back_a_calendar() {
+        let google = Scripted::new(vec![
+            (200, json!({"id": CAL})),
+            error(409, "duplicate"),
+            (204, json!({})),
+        ]);
+        let mut api = api(&google);
+        assert_eq!(block_on(api.list_insert(CAL)).unwrap(), Listed::Added);
+        assert_eq!(block_on(api.list_insert(CAL)).unwrap(), Listed::Already);
+        let etag = Etag("\"7\"".into());
+        assert_eq!(
+            block_on(api.list_delete(CAL, Some(&etag))).unwrap(),
+            Deleted::Now
+        );
+        let sent = google.sent.lock().unwrap();
+        assert!(
+            sent[0].url.ends_with("/users/me/calendarList"),
+            "{}",
+            sent[0].url
+        );
+        assert!(sent[0].body.as_deref().unwrap().contains(CAL));
+        assert!(
+            sent[2]
+                .url
+                .contains("/users/me/calendarList/c_test@group.calendar.google.com"),
+            "{}",
+            sent[2].url
+        );
+        assert_eq!(sent[2].if_match.as_deref(), Some("\"7\""));
     }
 
     #[test]

@@ -53,6 +53,11 @@ pub enum Error {
     NotPolled {
         account: String,
     },
+    /// Someone's calendar cannot be added to the list: only their free/busy
+    /// times are shared (or nothing is), so there is no calendar to show.
+    NotShared {
+        calendar_id: String,
+    },
     /// A write of two steps went half way and could not be taken back.
     HalfDone {
         what: String,
@@ -69,6 +74,10 @@ impl fmt::Display for Error {
                 "sync: the calendar list lacks the primary calendar of {account}"
             ),
             Error::NotPolled { account } => write!(f, "{account} is not signed in here"),
+            Error::NotShared { calendar_id } => write!(
+                f,
+                "{calendar_id} shares no calendar with this account (at most free/busy times)"
+            ),
             Error::HalfDone { what } => write!(f, "{what}; the next sync shows how it is"),
         }
     }
@@ -92,7 +101,10 @@ impl std::error::Error for Error {
         match self {
             Error::Api(e) => Some(e),
             Error::Store(e) => Some(e),
-            Error::ForeignList { .. } | Error::NotPolled { .. } | Error::HalfDone { .. } => None,
+            Error::ForeignList { .. }
+            | Error::NotPolled { .. }
+            | Error::NotShared { .. }
+            | Error::HalfDone { .. } => None,
         }
     }
 }
