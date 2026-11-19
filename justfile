@@ -56,6 +56,11 @@ ci: check build
 build:
     cargo build --locked --release
 
+# Remove build artifacts of toolchains no longer installed and anything unused for 14 days
+sweep:
+    cargo sweep --installed
+    cargo sweep --time 14
+
 # Run the app (debug build, OAuth clients from 1Password); arguments go to calzero
 run *args:
     tools/dev/with-oauth.sh cargo run --locked -- {{args}}

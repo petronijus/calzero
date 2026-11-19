@@ -37,3 +37,12 @@ security-framework = "3.7.0"
 # feature does not resolve in 0.9.1 (its gpui-fast branch pins other
 # wgpu and unicode-properties versions).
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+
+# Dependencies keep only line tables (file:line in backtraces and profiles,
+# no variable info); calzero's own code keeps full debug info. Full debug info
+# of the GPUI, wgpu and zbus trees was most of target/ (13 GB of debug
+# artifacts before this) and slowed every link. To step through one
+# dependency, give it full info: `[profile.dev.package.<crate>] debug = true`.
+# `just sweep` removes stale artifacts.
+[profile.dev.package."*"]
+debug = "line-tables-only"
