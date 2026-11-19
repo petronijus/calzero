@@ -7,7 +7,7 @@
 //! signs the selected account in again when it needs to (`S` does it for
 //! any account); Delete asks to sign the selected
 //! account out: Enter removes it from this computer, `R` also revokes
-//! chronos's access at Google (every computer); Esc cancels what is
+//! calzero's access at Google (every computer); Esc cancels what is
 //! pending, then closes.
 
 use crate::auth::ClientKind;
@@ -57,7 +57,7 @@ pub enum Effect {
         again: Option<String>,
     },
     /// Forgets the account's token and its data on this computer; with
-    /// `revoke`, first revokes chronos's access at Google.
+    /// `revoke`, first revokes calzero's access at Google.
     SignOut {
         account: String,
         revoke: bool,

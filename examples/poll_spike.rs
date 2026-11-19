@@ -1,4 +1,4 @@
-//! Phase 1 spike: run `chronos::sync::poller` against the real accounts
+//! Phase 1 spike: run `calzero::sync::poller` against the real accounts
 //! for a while and print every step it takes, as the app will run it.
 //!
 //!   just poll-spike          # two minutes, focused intervals
@@ -14,13 +14,13 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use async_io::Timer;
-use chronos::auth::{ClientKind, OAuthClient};
-use chronos::google::GoogleCalendar;
-use chronos::secrets::TokenStore;
-use chronos::store::{CalendarKey, Store};
-use chronos::sync::PassOutcome;
-use chronos::sync::poller::{Command, Poller, Update};
-use chronos::sync::schedule::{Activity, PollConfig};
+use calzero::auth::{ClientKind, OAuthClient};
+use calzero::google::GoogleCalendar;
+use calzero::secrets::TokenStore;
+use calzero::store::{CalendarKey, Store};
+use calzero::sync::PassOutcome;
+use calzero::sync::poller::{Command, Poller, Update};
+use calzero::sync::schedule::{Activity, PollConfig};
 use futures_lite::future;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -41,6 +41,9 @@ fn main() {
 }
 
 async fn run(duration: Duration) -> Result<(), BoxError> {
+    // A store from before the rename moves first, as the app's first start
+    // would move it; a fresh one made here would leave it behind.
+    calzero::legacy::prepare().map_err(|r| r.to_string())?;
     let path = Store::default_path()?;
     let store = Store::open(&path)?;
     let emails = store.accounts()?;

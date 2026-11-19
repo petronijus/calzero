@@ -1,6 +1,6 @@
-# chronos — instructions for coding agents
+# calzero — instructions for coding agents
 
-chronos is a native, keyboard-first Google Calendar client for the Linux
+calzero is a native, keyboard-first Google Calendar client for the Linux
 desktop (Omarchy/Hyprland, Wayland), written in Rust with GPUI. It replaces
 an Electron app that stays open all day: dense week and day views, fast
 event creation and editing from the keyboard, guests and availability, for
@@ -56,7 +56,7 @@ design, not a spec to copy).
 | `just sync-spike [e-mail…]` | sync signed-in accounts into the local store (phase 1 spike) |
 | `just poll-spike [seconds]` | run the poller against the signed-in accounts (phase 1 spike) |
 | `just write-spike <e-mail> <calendar> <second calendar>` | insert, patch, move, etag conflicts and delete on two test calendars (phase 2 spike) |
-| `just build` | optimised build (`target/release/chronos`) |
+| `just build` | optimised build (`target/release/calzero`) |
 | `just doctor` | check this machine against the pins below |
 
 There is no hosted CI. `just ci` is the CI, run on the Omarchy desktop. A
@@ -69,7 +69,7 @@ needs a manual run against a test calendar.
 src/lib.rs     library: everything testable without a window
 src/account.rs signing accounts in and out: keyring token, revoke, in order
 src/auth.rs    Google sign-in: PKCE + loopback redirect, refresh, revoke
-src/avatars.rs guests' photos fetched from Google's photo hosts into ~/.cache/chronos
+src/avatars.rs guests' photos fetched from Google's photo hosts into ~/.cache/calzero
 src/calendar.rs calendar list entries (calendarList) parsed from Google
 src/event.rs   events parsed from Google: instants + zones, all-day dates
 src/google/    Calendar API: authorized reads with retries and backoff; writes
@@ -79,6 +79,7 @@ src/google/    Calendar API: authorized reads with retries and backoff; writes
 src/http.rs    the shared HTTP client (ureq on the blocking pool, system CAs)
 src/ics.rs     events as an iCalendar file (RFC 5545), for export
 src/layout.rs  side-by-side layout of overlapping events in a day column
+src/legacy.rs  moves an install from the app's former name (chronos) on first start
 src/lookup.rs  per-account lookup workers (one per People source, one for
                calendar reads), apart from the poller, newest question wins
 src/people.rs  guest suggestions ranking, free/busy, suggested times

@@ -11,10 +11,10 @@
 
 use std::fmt;
 
-/// The attributes that identify chronos' items. `application` keeps them
+/// The attributes that identify calzero' items. `application` keeps them
 /// apart from every other app's secrets; `kind` leaves room for other
 /// secret types later.
-const APPLICATION: &str = "chronos";
+const APPLICATION: &str = "calzero";
 const KIND_REFRESH_TOKEN: &str = "google-refresh-token";
 
 /// An OAuth refresh token. `Debug` and `Display` never print it.
@@ -43,7 +43,7 @@ pub enum Error {
     /// The keyring could not be reached or refused the request (locked and
     /// the unlock prompt was dismissed, no Secret Service provider, …).
     Keyring(backend::Error),
-    /// The stored secret is not valid UTF-8: not written by chronos.
+    /// The stored secret is not valid UTF-8: not written by calzero.
     Corrupt,
 }
 
@@ -51,7 +51,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Keyring(e) => write!(f, "keyring: {e}"),
-            Error::Corrupt => f.write_str("keyring item is not a chronos token"),
+            Error::Corrupt => f.write_str("keyring item is not a calzero token"),
         }
     }
 }
@@ -81,23 +81,61 @@ impl TokenStore {
     /// Stores or replaces the refresh token for `account` (the Google
     /// account's e-mail address).
     pub async fn store(&self, account: &str, token: &RefreshToken) -> Result<(), Error> {
-        Ok(self.keyring.store(account, token.expose()).await?)
+        let _one = ONE_AT_A_TIME.lock().await;
+        Ok(self
+            .keyring
+            .store(APPLICATION, account, token.expose())
+            .await?)
     }
 
-    /// The refresh token for `account`, if one is stored.
+    /// The refresh token for `account`, if one is stored. A token the app
+    /// stored under its former name ([`crate::legacy::FORMER_NAME`]) moves
+    /// to calzero's item here: stored anew first, the former item removed
+    /// only once that worked. A former item that will not go (a dismissed
+    /// confirmation) stays, and the next load tries again.
     pub async fn load(&self, account: &str) -> Result<Option<RefreshToken>, Error> {
-        let Some(secret) = self.keyring.load(account).await? else {
+        let _one = ONE_AT_A_TIME.lock().await;
+        if let Some(secret) = self.keyring.load(APPLICATION, account).await? {
+            if let Err(e) = self.keyring.delete(FORMER, account).await {
+                eprintln!("calzero: the former chronos keyring item for {account} stays: {e}");
+            }
+            return Ok(Some(token_of(secret)?));
+        }
+        let Some(secret) = self.keyring.load(FORMER, account).await? else {
             return Ok(None);
         };
-        let token = std::str::from_utf8(&secret).map_err(|_| Error::Corrupt)?;
-        Ok(Some(RefreshToken::new(token)))
+        let token = token_of(secret)?;
+        self.keyring
+            .store(APPLICATION, account, token.expose())
+            .await?;
+        if let Err(e) = self.keyring.delete(FORMER, account).await {
+            eprintln!("calzero: the former chronos keyring item for {account} stays: {e}");
+        }
+        Ok(Some(token))
     }
 
-    /// Removes the refresh token for `account` (sign-out). Removing one that
-    /// does not exist is not an error.
+    /// Removes the refresh token for `account` (sign-out), also one still
+    /// stored under the app's former name. Removing one that does not exist
+    /// is not an error.
     pub async fn delete(&self, account: &str) -> Result<(), Error> {
-        Ok(self.keyring.delete(account).await?)
+        let _one = ONE_AT_A_TIME.lock().await;
+        self.keyring.delete(APPLICATION, account).await?;
+        Ok(self.keyring.delete(FORMER, account).await?)
     }
+}
+
+/// The app's former name in the keyring.
+const FORMER: &str = crate::legacy::FORMER_NAME;
+
+/// One keyring operation at a time in the whole process: a load that moves
+/// a former item reads, stores and deletes, and a sign-out or sign-in in
+/// between would otherwise see its work undone (a deleted token stored
+/// back, a new token replaced by the older one).
+static ONE_AT_A_TIME: async_lock::Mutex<()> = async_lock::Mutex::new(());
+
+fn token_of(secret: Vec<u8>) -> Result<RefreshToken, Error> {
+    let token = String::from_utf8(secret).map_err(|_| Error::Corrupt)?;
+    Ok(RefreshToken::new(token))
 }
 
 /// The Secret Service, through `oo7`: one item per account, found by its
@@ -109,9 +147,9 @@ mod backend {
     pub use oo7::Error;
 
     /// The attributes of one account's refresh-token item.
-    pub(super) fn attributes(account: &str) -> HashMap<&'static str, String> {
+    pub(super) fn attributes(app: &str, account: &str) -> HashMap<&'static str, String> {
         HashMap::from([
-            ("application", super::APPLICATION.to_string()),
+            ("application", app.to_string()),
             ("kind", super::KIND_REFRESH_TOKEN.to_string()),
             ("account", account.to_string()),
         ])
@@ -119,7 +157,7 @@ mod backend {
 
     /// The label the keyring UI (Seahorse, KeePassXC) shows for the item.
     fn label(account: &str) -> String {
-        format!("chronos: Google refresh token for {account}")
+        format!("calzero: Google refresh token for {account}")
     }
 
     pub struct Keyring(oo7::Keyring);
@@ -129,17 +167,17 @@ mod backend {
             Ok(Self(oo7::Keyring::new().await?))
         }
 
-        pub async fn store(&self, account: &str, secret: &str) -> Result<(), Error> {
+        pub async fn store(&self, app: &str, account: &str, secret: &str) -> Result<(), Error> {
             self.0.unlock().await?;
             self.0
-                .create_item(&label(account), &attributes(account), secret, true)
+                .create_item(&label(account), &attributes(app, account), secret, true)
                 .await?;
             Ok(())
         }
 
-        pub async fn load(&self, account: &str) -> Result<Option<Vec<u8>>, Error> {
+        pub async fn load(&self, app: &str, account: &str) -> Result<Option<Vec<u8>>, Error> {
             self.0.unlock().await?;
-            let items = self.0.search_items(&attributes(account)).await?;
+            let items = self.0.search_items(&attributes(app, account)).await?;
             let Some(item) = items.first() else {
                 return Ok(None);
             };
@@ -147,14 +185,14 @@ mod backend {
             Ok(Some(item.secret().await?.to_vec()))
         }
 
-        pub async fn delete(&self, account: &str) -> Result<(), Error> {
-            self.0.delete(&attributes(account)).await
+        pub async fn delete(&self, app: &str, account: &str) -> Result<(), Error> {
+            self.0.delete(&attributes(app, account)).await
         }
     }
 }
 
 /// The login Keychain, through Security.framework: one generic password per
-/// account (service `chronos`, account `google-refresh-token:<e-mail>`).
+/// account (service `calzero`, account `google-refresh-token:<e-mail>`).
 #[cfg(target_os = "macos")]
 mod backend {
     use security_framework::passwords::{
@@ -177,24 +215,20 @@ mod backend {
             Ok(Self)
         }
 
-        pub async fn store(&self, account: &str, secret: &str) -> Result<(), Error> {
-            set_generic_password(
-                super::APPLICATION,
-                &keychain_account(account),
-                secret.as_bytes(),
-            )
+        pub async fn store(&self, app: &str, account: &str, secret: &str) -> Result<(), Error> {
+            set_generic_password(app, &keychain_account(account), secret.as_bytes())
         }
 
-        pub async fn load(&self, account: &str) -> Result<Option<Vec<u8>>, Error> {
-            match get_generic_password(super::APPLICATION, &keychain_account(account)) {
+        pub async fn load(&self, app: &str, account: &str) -> Result<Option<Vec<u8>>, Error> {
+            match get_generic_password(app, &keychain_account(account)) {
                 Ok(secret) => Ok(Some(secret)),
                 Err(e) if e.code() == NOT_FOUND => Ok(None),
                 Err(e) => Err(e),
             }
         }
 
-        pub async fn delete(&self, account: &str) -> Result<(), Error> {
-            match delete_generic_password(super::APPLICATION, &keychain_account(account)) {
+        pub async fn delete(&self, app: &str, account: &str) -> Result<(), Error> {
+            match delete_generic_password(app, &keychain_account(account)) {
                 Err(e) if e.code() != NOT_FOUND => Err(e),
                 _ => Ok(()),
             }
@@ -216,8 +250,8 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn items_are_keyed_by_application_kind_and_account() {
-        let a = backend::attributes("someone@example.com");
-        assert_eq!(a["application"], "chronos");
+        let a = backend::attributes(APPLICATION, "someone@example.com");
+        assert_eq!(a["application"], "calzero");
         assert_eq!(a["kind"], "google-refresh-token");
         assert_eq!(a["account"], "someone@example.com");
         assert_eq!(a.len(), 3);
@@ -227,9 +261,16 @@ mod tests {
     #[test]
     fn two_accounts_never_share_an_item() {
         assert_ne!(
-            backend::attributes("a@example.com"),
-            backend::attributes("b@example.com")
+            backend::attributes(APPLICATION, "a@example.com"),
+            backend::attributes(APPLICATION, "b@example.com")
         );
+    }
+
+    #[test]
+    fn the_former_name_is_another_item() {
+        // The migration in `TokenStore::load` reads the former item and
+        // removes it: it must never be calzero's own.
+        assert_ne!(APPLICATION, crate::legacy::FORMER_NAME);
     }
 
     #[cfg(target_os = "macos")]

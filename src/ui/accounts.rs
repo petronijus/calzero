@@ -1,19 +1,19 @@
 //! The accounts dialog (`A`): the signed-in accounts with their state,
 //! adding one (Google's consent page in the browser), signing one in again
-//! and signing one out. Its logic is `chronos::view::accounts`; this maps
+//! and signing one out. Its logic is `calzero::view::accounts`; this maps
 //! it to elements and carries out what it asks for.
 //!
-//! Sign-out: the token leaves the keyring (`chronos::account::sign_out`;
-//! with `R`, after chronos's access is revoked at Google, which signs the
+//! Sign-out: the token leaves the keyring (`calzero::account::sign_out`;
+//! with `R`, after calzero's access is revoked at Google, which signs the
 //! account out on every computer), then the poller deletes the account's
 //! calendars and events from the store. Nothing changes when Google or
 //! the keyring cannot be reached, so it can be tried again.
 
-use chronos::account::SignedIn;
-use chronos::google::GoogleCalendar;
-use chronos::sync::schedule::AccountState;
-use chronos::sync::{self};
-use chronos::view::accounts::{AccountsDialog, Effect, Message, Phase, Row, SignOutFailure, rows};
+use calzero::account::SignedIn;
+use calzero::google::GoogleCalendar;
+use calzero::sync::schedule::AccountState;
+use calzero::sync::{self};
+use calzero::view::accounts::{AccountsDialog, Effect, Message, Phase, Row, SignOutFailure, rows};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -214,7 +214,7 @@ impl CalendarView {
             .is_ok()
         });
         if !handed {
-            let problem = format!("{email}: signed in, but the sync has stopped; restart chronos");
+            let problem = format!("{email}: signed in, but the sync has stopped; restart calzero");
             self.status
                 .problems
                 .insert(Some(email.clone()), problem.clone());
@@ -411,8 +411,8 @@ pub fn render(
         Phase::ConfirmSignOut(a) => (
             Some(format!(
                 "Sign {a} out? Removing it from this computer takes its calendars \
-                 out of chronos here; nothing is deleted at Google. Revoking also \
-                 ends chronos's access at Google, which signs it out on every computer."
+                 out of calzero here; nothing is deleted at Google. Revoking also \
+                 ends calzero's access at Google, which signs it out on every computer."
             )),
             Some(
                 div()

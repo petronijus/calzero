@@ -12,17 +12,17 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use async_channel::{Receiver, Sender};
-use chronos::account::{self, Keyring, SignedIn};
-use chronos::auth::{ClientKind, OAuthClient};
-use chronos::google::{GoogleCalendar, HttpTransport, OAuthCredentials};
-use chronos::secrets::TokenStore;
-use chronos::store::{self, CalendarKey, Store};
-use chronos::sync::poller;
-use chronos::view::color::Rgb;
-use chronos::view::occurrence::{Occurrences, is_shown, occurrences, shown_calendars};
-use chronos::view::period::start_of_day;
-use chronos::view::prefs::Prefs;
-use chronos::view::zones::{KEY_ZONES, Zones};
+use calzero::account::{self, Keyring, SignedIn};
+use calzero::auth::{ClientKind, OAuthClient};
+use calzero::google::{GoogleCalendar, HttpTransport, OAuthCredentials};
+use calzero::secrets::TokenStore;
+use calzero::store::{self, CalendarKey, Store};
+use calzero::sync::poller;
+use calzero::view::color::Rgb;
+use calzero::view::occurrence::{Occurrences, is_shown, occurrences, shown_calendars};
+use calzero::view::period::start_of_day;
+use calzero::view::prefs::Prefs;
+use calzero::view::zones::{KEY_ZONES, Zones};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
@@ -32,7 +32,7 @@ pub type Poller = poller::Poller<HttpTransport, OAuthCredentials>;
 /// How a calendar is drawn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CalendarStyle {
-    /// Its colour in chronos: the user's choice, else Google's.
+    /// Its colour in calzero: the user's choice, else Google's.
     pub color: Option<Rgb>,
 }
 
@@ -69,7 +69,7 @@ pub struct CalendarRow {
 /// A popup reminder of an event.
 #[derive(Debug, Clone)]
 pub struct Reminder {
-    pub occurrence: chronos::view::occurrence::Occurrence,
+    pub occurrence: calzero::view::occurrence::Occurrence,
     /// When it pops up.
     pub at: jiff::Timestamp,
     pub start: jiff::Timestamp,
@@ -116,7 +116,7 @@ impl Snapshot {
     }
 }
 
-/// A change to a calendar the user made in the sidebar; local to chronos,
+/// A change to a calendar the user made in the sidebar; local to calzero,
 /// never sent to Google.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CalendarChange {
@@ -177,7 +177,7 @@ pub fn open() -> Result<Opened, store::Error> {
 }
 
 /// The store for reading only, from a process beside the app (the bar's
-/// `chronos --next`): no migration, no second connection.
+/// `calzero --next`): no migration, no second connection.
 pub fn open_read_only() -> Result<(Library, Prefs, Zones), store::Error> {
     let store = Store::open_read_only(&Store::default_path()?)?;
     let prefs = Prefs::load(|key| store.setting(key).ok().flatten());
@@ -250,7 +250,7 @@ impl Library {
                     time_zone: c.entry.time_zone.clone(),
                     allows_meet: c.entry.allows_meet(),
                     can_unpin: !c.entry.primary
-                        && c.entry.access_role != chronos::calendar::AccessRole::Owner,
+                        && c.entry.access_role != calzero::calendar::AccessRole::Owner,
                     etag: c.entry.etag.clone(),
                     person: c
                         .entry
@@ -331,11 +331,11 @@ impl Library {
             };
             let empty = serde_json::Value::Null;
             let defaults = defaults.get(&o.cal).unwrap_or(&empty);
-            let join = chronos::view::panel::Details::of(&raw).join;
-            let mut ats = chronos::upcoming::reminders(&raw, defaults, *start);
+            let join = calzero::view::panel::Details::of(&raw).join;
+            let mut ats = calzero::upcoming::reminders(&raw, defaults, *start);
             // A meeting with a call: a minute before it starts too.
             if join.is_some()
-                && matches!(o.time, chronos::event::EventTime::Timed { .. })
+                && matches!(o.time, calzero::event::EventTime::Timed { .. })
                 && let Ok(minute_before) = start.checked_sub(jiff::Span::new().minutes(1))
                 && !ats.contains(&minute_before)
             {
@@ -355,7 +355,7 @@ impl Library {
 
     /// The people the stored events had as guests (the guest field's
     /// first suggestions). Blocking: call on the background executor.
-    pub fn people_met(&self, limit: usize) -> Vec<chronos::people::Found> {
+    pub fn people_met(&self, limit: usize) -> Vec<calzero::people::Found> {
         let store = self
             .store
             .lock()
@@ -381,7 +381,7 @@ impl Library {
         &self,
         cal: CalendarKey,
         master_id: &str,
-    ) -> Result<Option<chronos::view::edit::SeriesParts>, LoadError> {
+    ) -> Result<Option<calzero::view::edit::SeriesParts>, LoadError> {
         let store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
         let Some(master) = store.raw_event(cal, master_id)? else {
             return Ok(None);
@@ -399,7 +399,7 @@ impl Library {
             .chain(&ex.unreadable)
             .filter_map(|t| t.original_start)
             .collect();
-        Ok(Some(chronos::view::edit::SeriesParts {
+        Ok(Some(calzero::view::edit::SeriesParts {
             master,
             cancelled,
             changed,
@@ -480,16 +480,16 @@ impl Library {
 impl Library {
     /// The invitations the inbox no longer lists; `None` when the inbox
     /// has never stored any (its first reading). Blocking.
-    pub fn inbox_seen(&self) -> Result<Option<chronos::view::inbox::Seen>, LoadError> {
-        use chronos::view::inbox::Seen;
+    pub fn inbox_seen(&self) -> Result<Option<calzero::view::inbox::Seen>, LoadError> {
+        use calzero::view::inbox::Seen;
         let store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
         Ok(store.setting(Seen::KEY)?.map(|s| Seen::from_setting(&s)))
     }
 
     /// Stores them. Blocking.
-    pub fn save_inbox_seen(&self, seen: &chronos::view::inbox::Seen) -> Result<(), LoadError> {
+    pub fn save_inbox_seen(&self, seen: &calzero::view::inbox::Seen) -> Result<(), LoadError> {
         let mut store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
-        store.set_setting(chronos::view::inbox::Seen::KEY, &seen.to_setting())?;
+        store.set_setting(calzero::view::inbox::Seen::KEY, &seen.to_setting())?;
         Ok(())
     }
 }
@@ -531,7 +531,7 @@ pub struct Unpolled {
 pub struct Added {
     pub email: String,
     pub client: OAuthClient,
-    pub refresh: chronos::secrets::RefreshToken,
+    pub refresh: calzero::secrets::RefreshToken,
 }
 
 /// Reads each account's refresh token from the keyring and hands the

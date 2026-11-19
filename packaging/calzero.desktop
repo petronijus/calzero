@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=chronos
+Name=calzero
 GenericName=Calendar
 Comment=Keyboard-first Google Calendar
-Exec=chronos
+Exec=calzero
 Icon=x-office-calendar
 Terminal=false
 Categories=Office;Calendar;
-StartupWMClass=chronos
+StartupWMClass=calzero
 Keywords=calendar;meeting;google;events;

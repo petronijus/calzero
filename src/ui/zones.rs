@@ -1,6 +1,6 @@
 //! Time zone columns beside the time grid, travel (`Z`, `Esc` back) and
 //! the time zones dialog (`Shift+Z`). The list's logic is
-//! `chronos::view::zones`; this maps it to elements and keys.
+//! `calzero::view::zones`; this maps it to elements and keys.
 //!
 //! Dialog keys: up/down select; Enter makes the selected zone primary, or
 //! on "Add time zone…" opens the search; `R` renames (an empty label
@@ -9,8 +9,8 @@
 
 use std::rc::Rc;
 
-use chronos::view::grid;
-use chronos::view::zones::{self, Column, MAX_ZONES, header, hour_labels, resolve};
+use calzero::view::grid;
+use calzero::view::zones::{self, Column, MAX_ZONES, header, hour_labels, resolve};
 use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -724,7 +724,7 @@ pub const SYSTEM_ZONE_CHECK: std::time::Duration = std::time::Duration::from_sec
 
 impl CalendarView {
     /// The system's zone as read just now (off the UI thread). When it is
-    /// not the one chronos started in, the toolbar asks whether to make
+    /// not the one calzero started in, the toolbar asks whether to make
     /// it the primary zone; each new zone is asked about once.
     pub(super) fn system_zone_seen(&mut self, now: jiff::tz::TimeZone, cx: &mut Context<Self>) {
         let (Some(new), Some(old)) = (now.iana_name(), self.system_zone.iana_name()) else {
@@ -751,7 +751,7 @@ impl CalendarView {
             return;
         };
         self.system_zone = new;
-        if self.zones.primary() == chronos::view::zones::LOCAL {
+        if self.zones.primary() == calzero::view::zones::LOCAL {
             self.zones_changed(false, cx);
             return;
         }

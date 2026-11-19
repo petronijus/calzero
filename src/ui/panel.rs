@@ -8,21 +8,21 @@
 //! the guests, `E O` open in Google Calendar); `Ctrl+J` joins the call.
 //!
 //! Each field goes to Google on its own when it is left or `Enter` is
-//! pressed in it, as one patch of that field (`chronos::view::panel`),
+//! pressed in it, as one patch of that field (`calzero::view::panel`),
 //! through the same path as a drag (`edit.rs`): the organiser's copy,
 //! asking first for a series or guests, shown at once, `Ctrl+Z` takes it
 //! back. Adding or removing a guest always asks whether to e-mail them.
 //! `Esc` leaves a field, a second `Esc` closes the panel.
 
-use chronos::event::EventTime;
-use chronos::google::write::{SendUpdates, new_event_id};
-use chronos::sync::poller::WriteOp;
-use chronos::view::edit::{self, Target};
-use chronos::view::occurrence::Occurrence;
-use chronos::view::panel::{
+use calzero::event::EventTime;
+use calzero::google::write::{SendUpdates, new_event_id};
+use calzero::sync::poller::WriteOp;
+use calzero::view::edit::{self, Target};
+use calzero::view::occurrence::Occurrence;
+use calzero::view::panel::{
     self as fields, Details, EVENT_COLORS, Repeat, Visibility, reminders_text,
 };
-use chronos::view::selection::EventKey;
+use calzero::view::selection::EventKey;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -1080,7 +1080,7 @@ impl CalendarView {
     fn move_to_calendar(
         &mut self,
         o: &Occurrence,
-        destination: chronos::store::CalendarKey,
+        destination: calzero::store::CalendarKey,
         cx: &mut Context<Self>,
     ) {
         let Some(Ok(t)) = self.panel.as_ref().map(|p| p.target.clone()) else {
@@ -1204,7 +1204,7 @@ impl CalendarView {
 
     /// The calendars the event can move to: the account's others it may
     /// write.
-    pub(super) fn move_choices(&self) -> Vec<chronos::store::CalendarKey> {
+    pub(super) fn move_choices(&self) -> Vec<calzero::store::CalendarKey> {
         let Some(Ok(t)) = self.panel.as_ref().map(|p| p.target.as_ref()) else {
             return Vec::new();
         };
@@ -1232,7 +1232,7 @@ pub enum PanelAction {
     RemoveLink(usize),
     Color(Option<String>),
     Repeat(Repeat),
-    MoveTo(chronos::store::CalendarKey),
+    MoveTo(calzero::store::CalendarKey),
     Answer(&'static str),
     MailGuests,
     Join,
@@ -1353,13 +1353,13 @@ pub fn render(
 
     // When: the times and their length, the day, the zone, the repeat.
     let length = o.as_ref().and_then(|o| match &o.time {
-        EventTime::Timed { start, end, .. } => Some(chronos::view::panel::duration_label(
+        EventTime::Timed { start, end, .. } => Some(calzero::view::panel::duration_label(
             (end.as_second() - start.as_second()) / 60,
         )),
         EventTime::AllDay { start, end } => start
             .until(*end)
             .ok()
-            .map(|s| chronos::view::panel::duration_label(i64::from(s.get_days()) * 24 * 60)),
+            .map(|s| calzero::view::panel::duration_label(i64::from(s.get_days()) * 24 * 60)),
     });
     col = col.child(
         section(&p)
@@ -1425,7 +1425,7 @@ pub fn render(
     let (others, me) = d.people_order();
     // A guest's name and photo: the event's own name first, else who the
     // People sources say they are.
-    let face = |g: &chronos::view::panel::Guest| {
+    let face = |g: &calzero::view::panel::Guest| {
         let known = view
             .people
             .faces
@@ -1661,8 +1661,8 @@ pub fn render(
     let mut call = section(&p);
     call = match (&d.join, d.conference_pending) {
         (Some(url), _) => {
-            let service = chronos::view::panel::call_service(url).unwrap_or("Video call");
-            let code = chronos::view::panel::meeting_code(url);
+            let service = calzero::view::panel::call_service(url).unwrap_or("Video call");
+            let code = calzero::view::panel::meeting_code(url);
             call.child(line(
                 &p,
                 "video",
@@ -1936,7 +1936,7 @@ pub(super) fn portrait(
     photo: Option<&std::path::Path>,
     size: f32,
 ) -> Div {
-    use chronos::view::panel::{avatar_hue, initials};
+    use calzero::view::panel::{avatar_hue, initials};
     div()
         .flex_none()
         .size(px(size))

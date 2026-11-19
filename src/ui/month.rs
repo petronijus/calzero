@@ -5,10 +5,10 @@
 //! The month before and the month after are stacked above and below the
 //! shown one, in one strip that the pan shifts up and down.
 
-use chronos::event::{EventTime, Status as EventStatus};
-use chronos::view::grid::{month_fit, month_week};
-use chronos::view::occurrence::Occurrence;
-use chronos::view::period::Period;
+use calzero::event::{EventTime, Status as EventStatus};
+use calzero::view::grid::{month_fit, month_week};
+use calzero::view::occurrence::Occurrence;
+use calzero::view::period::Period;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::civil::Date;

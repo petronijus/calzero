@@ -1,7 +1,7 @@
 //! Entries of an account's calendar list (`calendarList.list`).
 //!
 //! Like events, an entry keeps its whole JSON object (`raw`) next to the
-//! fields chronos reads, so later versions can derive more from rows
+//! fields calzero reads, so later versions can derive more from rows
 //! already stored.
 
 use std::fmt;

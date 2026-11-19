@@ -1,4 +1,4 @@
-//! The running app's side of `chronos::control`: it listens on the socket
+//! The running app's side of `calzero::control`: it listens on the socket
 //! and carries the requests out on the UI thread (the window forward, an
 //! invitation answered); and the command line's: `--next` and `--join`
 //! read the store, they need no running app.
@@ -8,12 +8,12 @@ use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 use async_channel::{Receiver, Sender};
-use chronos::control::{Request, socket_path};
-use chronos::store::CalendarKey;
-use chronos::upcoming::{self, Meeting};
-use chronos::view::occurrence::Occurrence;
-use chronos::view::selection::EventKey;
-use chronos::view::zones::resolve;
+use calzero::control::{Request, socket_path};
+use calzero::store::CalendarKey;
+use calzero::upcoming::{self, Meeting};
+use calzero::view::occurrence::Occurrence;
+use calzero::view::selection::EventKey;
+use calzero::view::zones::resolve;
 use gpui_kit::*;
 use jiff::{Span, Timestamp};
 use serde_json::Value;
@@ -31,9 +31,9 @@ pub type Asked = (Request, Sender<String>);
 
 /// Takes the single-instance lock, held as long as the returned file is:
 /// `Ok(None)` without a runtime directory (no single instance), `Err` when
-/// another chronos holds it.
+/// another calzero holds it.
 pub fn lock() -> Result<Option<std::fs::File>, ()> {
-    let Some(path) = chronos::control::lock_path() else {
+    let Some(path) = calzero::control::lock_path() else {
         return Ok(None);
     };
     let Ok(file) = std::fs::OpenOptions::new()
@@ -54,14 +54,14 @@ pub fn lock() -> Result<Option<std::fs::File>, ()> {
 /// Binds the socket (taking over a stale one: only the lock's holder
 /// calls this) and serves it on a thread of
 /// its own; the requests come out of the returned receiver. `None` when
-/// another chronos answers on it, or there is no runtime directory.
+/// another calzero answers on it, or there is no runtime directory.
 pub fn listen() -> Option<Receiver<Asked>> {
     let path = socket_path()?;
     if let Ok(meta) = std::fs::symlink_metadata(&path) {
         if UnixStream::connect(&path).is_ok() {
             return None;
         }
-        // Left by a chronos that is gone: only a socket is taken over.
+        // Left by a calzero that is gone: only a socket is taken over.
         if !meta.file_type().is_socket() || std::fs::remove_file(&path).is_err() {
             return None;
         }
@@ -70,7 +70,7 @@ pub fn listen() -> Option<Receiver<Asked>> {
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     let (tx, rx) = async_channel::unbounded::<Asked>();
     std::thread::Builder::new()
-        .name("chronos-control".into())
+        .name("calzero-control".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
                 let tx = tx.clone();
@@ -95,7 +95,7 @@ fn serve_one(stream: UnixStream, tx: &Sender<Asked>) {
         Ok(request) => {
             let (reply, replied) = async_channel::bounded(1);
             if tx.send_blocking((request, reply)).is_err() {
-                "error: chronos is closing".to_owned()
+                "error: calzero is closing".to_owned()
             } else {
                 replied
                     .recv_blocking()
@@ -176,7 +176,7 @@ impl CalendarView {
                                 v.outside_answer(o, response, all, cx);
                                 "ok".to_owned()
                             })
-                            .unwrap_or_else(|_| "error: chronos is closing".into()),
+                            .unwrap_or_else(|_| "error: calzero is closing".into()),
                         None => "error: no such event ahead".into(),
                     };
                     let _ = reply.send(line).await;
@@ -287,7 +287,7 @@ fn meetings() -> Result<
     (
         Vec<Meeting>,
         jiff::tz::TimeZone,
-        chronos::view::clock::Clock,
+        calzero::view::clock::Clock,
     ),
     String,
 > {
@@ -321,7 +321,7 @@ fn meetings() -> Result<
             }
             let join = raw
                 .as_ref()
-                .and_then(|r| chronos::view::panel::Details::of(r).join);
+                .and_then(|r| calzero::view::panel::Details::of(r).join);
             let calendar = snapshot
                 .rows
                 .iter()
@@ -329,8 +329,8 @@ fn meetings() -> Result<
                 .map(|r| r.name.clone())
                 .unwrap_or_default();
             let (start, end) = match &o.time {
-                chronos::event::EventTime::Timed { start, end, .. } => (*start, *end),
-                chronos::event::EventTime::AllDay { .. } => (now, now),
+                calzero::event::EventTime::Timed { start, end, .. } => (*start, *end),
+                calzero::event::EventTime::AllDay { .. } => (now, now),
             };
             Some(Meeting {
                 occurrence: o,
@@ -344,7 +344,7 @@ fn meetings() -> Result<
     Ok((list, zone, prefs.clock))
 }
 
-/// `chronos --next`: the bar's JSON on standard output.
+/// `calzero --next`: the bar's JSON on standard output.
 pub fn print_next() -> i32 {
     match meetings() {
         Ok((list, zone, clock)) => {
@@ -355,13 +355,13 @@ pub fn print_next() -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("chronos: {e}");
+            eprintln!("calzero: {e}");
             1
         }
     }
 }
 
-/// `chronos --join`: opens the call of the meeting on now (or starting
+/// `calzero --join`: opens the call of the meeting on now (or starting
 /// within a quarter of an hour) in the browser.
 pub fn join() -> i32 {
     match meetings() {
@@ -378,20 +378,20 @@ pub fn join() -> i32 {
                 Some(url) => match std::process::Command::new("xdg-open").arg(&url).status() {
                     Ok(s) if s.success() => 0,
                     _ => {
-                        eprintln!("chronos: cannot open {url}");
+                        eprintln!("calzero: cannot open {url}");
                         1
                     }
                 },
                 None => {
                     eprintln!(
-                        "chronos: no meeting with a call now or within {JOIN_SOON_MINUTES} minutes"
+                        "calzero: no meeting with a call now or within {JOIN_SOON_MINUTES} minutes"
                     );
                     1
                 }
             }
         }
         Err(e) => {
-            eprintln!("chronos: {e}");
+            eprintln!("calzero: {e}");
             1
         }
     }

@@ -2,14 +2,14 @@
 //! events in a lane above the hours.
 //!
 //! The period before and the period after are laid out beside the shown
-//! one, in one strip that the pan shifts sideways (`chronos::view::pan`).
+//! one, in one strip that the pan shifts sideways (`calzero::view::pan`).
 
-use chronos::event::{EventTime, Status as EventStatus};
-use chronos::view::density::{LANE_ROWS, Lane};
-use chronos::view::grid::{
+use calzero::event::{EventTime, Status as EventStatus};
+use calzero::view::density::{LANE_ROWS, Lane};
+use calzero::view::grid::{
     Bar, TimedBlock, bars, bars_per_column, in_all_day_lane, lane_fit, nested_columns,
 };
-use chronos::view::occurrence::Occurrence;
+use calzero::view::occurrence::Occurrence;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::civil::Date;
@@ -17,8 +17,8 @@ use jiff::civil::Date;
 use super::calendar::{CalendarView, SCROLL_SETTLE};
 use super::create::{Ghost, LaneGhost};
 use super::style::{self, Palette, palette};
-use chronos::view::edit::Grip;
-use chronos::view::selection::EventKey;
+use calzero::view::edit::Grip;
+use calzero::view::selection::EventKey;
 
 /// Everything a column needs to draw its blocks.
 struct Ctx<'a> {

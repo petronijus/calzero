@@ -112,7 +112,7 @@ pub struct StoredCalendar {
 /// The app's own view of a calendar; never sent to Google.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CalendarPrefs {
-    /// Shown or hidden in chronos; `None` follows Google's grid
+    /// Shown or hidden in calzero; `None` follows Google's grid
     /// (`selected`, not `hidden`).
     pub shown: Option<bool>,
     /// A colour override (`#rrggbb`).
@@ -220,7 +220,7 @@ pub struct ApplyReport {
 pub enum Error {
     Sqlite(rusqlite::Error),
     Io(std::io::Error),
-    /// The database was written by a newer chronos; it is never
+    /// The database was written by a newer calzero; it is never
     /// downgraded.
     NewerSchema {
         found: u32,
@@ -229,7 +229,7 @@ pub enum Error {
     /// Neither `XDG_DATA_HOME` nor `HOME` is set.
     NoDataDir,
     /// A store opened only to read has another schema version than this
-    /// chronos (the running one and this one are not the same version).
+    /// calzero (the running one and this one are not the same version).
     OtherVersion(u32),
     UnknownAccount(String),
     UnknownCalendar(CalendarKey),
@@ -248,14 +248,14 @@ impl fmt::Display for Error {
             Error::Io(e) => write!(f, "store: {e}"),
             Error::NewerSchema { found, supported } => write!(
                 f,
-                "the store has schema version {found}, this chronos supports up to {supported}; \
-                 a newer chronos wrote it"
+                "the store has schema version {found}, this calzero supports up to {supported}; \
+                 a newer calzero wrote it"
             ),
             Error::NoDataDir => f.write_str("neither XDG_DATA_HOME nor HOME is set"),
             Error::OtherVersion(found) => write!(
                 f,
-                "the store has schema version {found}, this chronos {SCHEMA_VERSION}: \
-                 restart chronos after an update"
+                "the store has schema version {found}, this calzero {SCHEMA_VERSION}: \
+                 restart calzero after an update"
             ),
             Error::UnknownAccount(a) => write!(f, "no account {a} in the store"),
             Error::UnknownCalendar(c) => write!(f, "no {c} in the store"),
@@ -293,7 +293,7 @@ pub struct Store {
 }
 
 impl Store {
-    /// `$XDG_DATA_HOME/chronos/chronos.sqlite3`, falling back to
+    /// `$XDG_DATA_HOME/calzero/calzero.sqlite3`, falling back to
     /// `~/.local/share`. It is data, not cache: later phases keep local
     /// state in it that Google does not have (pending deletes, settings).
     pub fn default_path() -> Result<PathBuf, Error> {
@@ -319,8 +319,8 @@ impl Store {
     }
 
     /// The store at `path` for reading only, from another process than
-    /// the app's (the bar's `chronos --next`): nothing is created, changed
-    /// or migrated. A store of another schema version (chronos was updated
+    /// the app's (the bar's `calzero --next`): nothing is created, changed
+    /// or migrated. A store of another schema version (calzero was updated
     /// and the running one is older, or the other way round) is an error
     /// rather than read wrongly.
     pub fn open_read_only(path: &Path) -> Result<Self, Error> {
@@ -551,7 +551,7 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Shows or hides a calendar in chronos (`None`: as Google's grid).
+    /// Shows or hides a calendar in calzero (`None`: as Google's grid).
     pub fn set_calendar_shown(
         &mut self,
         cal: CalendarKey,
@@ -1037,11 +1037,20 @@ impl Store {
 // ── internals ───────────────────────────────────────────────────────────
 
 fn data_path(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, Error> {
+    let base = data_home(env).ok_or(Error::NoDataDir)?;
+    Ok(base.join(APP_DIR).join(DB_FILE))
+}
+
+/// The directory under the data home that holds the store.
+pub(crate) const APP_DIR: &str = "calzero";
+/// The store's file name in [`APP_DIR`].
+pub(crate) const DB_FILE: &str = "calzero.sqlite3";
+
+/// `$XDG_DATA_HOME`, falling back to `~/.local/share`; only absolute paths
+/// count. `None` without either.
+pub(crate) fn data_home(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let absolute = |name: &str| env(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let base = absolute("XDG_DATA_HOME")
-        .or_else(|| absolute("HOME").map(|h| h.join(".local").join("share")))
-        .ok_or(Error::NoDataDir)?;
-    Ok(base.join("chronos").join("chronos.sqlite3"))
+    absolute("XDG_DATA_HOME").or_else(|| absolute("HOME").map(|h| h.join(".local").join("share")))
 }
 
 /// Creates `dir` (and missing parents) and makes `dir` itself owner-only,
@@ -1219,7 +1228,7 @@ fn original_start_columns(o: Option<OriginalStart>) -> (Option<i64>, Option<Stri
     }
 }
 
-/// The version of how chronos reads an event into its columns; a row
+/// The version of how calzero reads an event into its columns; a row
 /// stored by another is read again from its JSON by the next pass that
 /// lists it. Raise it when the reading changes.
 const DERIVED: i64 = 1;

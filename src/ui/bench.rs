@@ -1,10 +1,10 @@
 //! A rendering benchmark of the real window on the real store:
-//! `CHRONOS_BENCH=week,month,days3,card,scroll chronos` (any of them, in
-//! order; `CHRONOS_BENCH_SECONDS`, default 6, per scenario).
+//! `CALZERO_BENCH=week,month,days3,card,scroll calzero` (any of them, in
+//! order; `CALZERO_BENCH_SECONDS`, default 6, per scenario).
 //!
 //! Each scenario sets the view up, lets it settle for a second, then has
 //! the window drawn every frame and measures:
-//! - *build*: building the element tree in `render` (chronos's own code),
+//! - *build*: building the element tree in `render` (calzero's own code),
 //!   per frame, median and 95th percentile;
 //! - *CPU/frame*: the process's CPU time per drawn frame (build, GPUI's
 //!   layout and paint, the GPU submission and everything running beside
@@ -16,7 +16,7 @@
 
 use std::time::{Duration, Instant};
 
-use chronos::view::period::ViewKind;
+use calzero::view::period::ViewKind;
 use gpui_kit::*;
 
 use super::calendar::CalendarView;
@@ -64,17 +64,17 @@ struct Run {
 }
 
 impl Bench {
-    /// From `CHRONOS_BENCH`; `None` when it is not set (the normal app).
+    /// From `CALZERO_BENCH`; `None` when it is not set (the normal app).
     pub fn from_env() -> Option<Self> {
-        let list = std::env::var("CHRONOS_BENCH").ok()?;
+        let list = std::env::var("CALZERO_BENCH").ok()?;
         let todo: Vec<Scenario> = list.split(',').filter_map(Scenario::parse).collect();
         if todo.is_empty() {
             eprintln!(
-                "chronos bench: no known scenario in `{list}` (week, month, days3, card, scroll)"
+                "calzero bench: no known scenario in `{list}` (week, month, days3, card, scroll)"
             );
             return None;
         }
-        let seconds = std::env::var("CHRONOS_BENCH_SECONDS")
+        let seconds = std::env::var("CALZERO_BENCH_SECONDS")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(6);
@@ -203,7 +203,7 @@ impl CalendarView {
                 .items
                 .iter()
                 .max_by_key(|o| o.edit.guests)
-                .map(chronos::view::selection::EventKey::of);
+                .map(calzero::view::selection::EventKey::of);
             if let Some(key) = key {
                 self.selection.only(key.clone());
                 self.open_panel(key, window, cx);

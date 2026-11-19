@@ -131,8 +131,8 @@ async fn keep(
 }
 
 /// Forgets `account`'s token on this computer; with `revoke`, first
-/// revokes chronos's access at Google, which signs the account out of
-/// chronos on every computer (Google ends the whole grant of the OAuth
+/// revokes calzero's access at Google, which signs the account out of
+/// calzero on every computer (Google ends the whole grant of the OAuth
 /// client, not one token). When Google cannot be reached the token stays,
 /// so the sign-out can be tried again; nothing is half done. An account
 /// without a token (never signed in here) has nothing to revoke.

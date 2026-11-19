@@ -31,7 +31,7 @@ impl Rgb {
 }
 
 /// Google Calendar's palette of calendar colours, the choices for a
-/// calendar's colour in chronos.
+/// calendar's colour in calzero.
 pub const CALENDAR_PALETTE: [&str; 24] = [
     "#ac725e", "#d06b64", "#f83a22", "#fa573c", "#ff7537", "#ffad46", "#42d692", "#16a765",
     "#7bd148", "#b3dc6c", "#fbe983", "#fad165", "#92e1c0", "#9fe1e7", "#9fc6e7", "#4986e7",

@@ -848,6 +848,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "calzero"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "async-lock",
+ "base64 0.22.1",
+ "blocking",
+ "form_urlencoded",
+ "futures-lite",
+ "getrandom 0.3.4",
+ "gpui-kit",
+ "gpui-pre",
+ "jiff",
+ "oo7 0.7.1",
+ "rusqlite",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "ureq",
+ "zbus 6.2.1",
+]
+
+[[package]]
 name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -936,30 +961,6 @@ dependencies = [
  "serde",
  "wasm-bindgen",
  "windows-link 0.2.1",
-]
-
-[[package]]
-name = "chronos"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "async-io",
- "base64 0.22.1",
- "blocking",
- "form_urlencoded",
- "futures-lite",
- "getrandom 0.3.4",
- "gpui-kit",
- "gpui-pre",
- "jiff",
- "oo7 0.7.1",
- "rusqlite",
- "security-framework",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "ureq",
- "zbus 6.2.1",
 ]
 
 [[package]]

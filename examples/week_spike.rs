@@ -1,6 +1,6 @@
 //! Phase 0 spike: can GPUI draw a dense week fast enough on this desktop?
 //!
-//! A week grid with ~300 generated events laid out by `chronos::layout`,
+//! A week grid with ~300 generated events laid out by `calzero::layout`,
 //! vertical scrolling and hour-height zoom (`+` / `-`). Not app code: it
 //! answers the questions in docs/PLAN.md, phase 0, and is then retired.
 //!
@@ -13,7 +13,7 @@
 
 use std::time::{Duration, Instant};
 
-use chronos::layout::{Placement, Span, layout};
+use calzero::layout::{Placement, Span, layout};
 use gpui_kit::*;
 
 const DAYS: usize = 7;
@@ -264,7 +264,7 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1600.0), px(1000.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            app_id: Some("chronos-week-spike".into()),
+            app_id: Some("calzero-week-spike".into()),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| {

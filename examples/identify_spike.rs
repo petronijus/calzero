@@ -3,10 +3,10 @@
 //!
 //!   cargo run --example identify_spike -- <account> <e-mail>…
 
-use chronos::auth::{ClientKind, OAuthClient};
-use chronos::google::GoogleCalendar;
-use chronos::people::Source;
-use chronos::secrets::TokenStore;
+use calzero::auth::{ClientKind, OAuthClient};
+use calzero::google::GoogleCalendar;
+use calzero::people::Source;
+use calzero::secrets::TokenStore;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 

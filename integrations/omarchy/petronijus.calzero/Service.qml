@@ -2,11 +2,11 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// The widget's data: `chronos --next`, which reads chronos's local store
-// (no running chronos needed), asked again on a timer: every 10 s while
+// The widget's data: `calzero --next`, which reads calzero's local store
+// (no running calzero needed), asked again on a timer: every 10 s while
 // the panel is open, every 30 s behind the bar text. The actions go to
-// chronos itself: `--join` opens the call, `--answer` answers through the
-// running chronos (nobody is e-mailed), a plain `chronos` brings its
+// calzero itself: `--join` opens the call, `--answer` answers through the
+// running calzero (nobody is e-mailed), a plain `calzero` brings its
 // window forward.
 Item {
   id: root
@@ -14,7 +14,7 @@ Item {
   property bool fast: false
   readonly property int interval: fast ? 10000 : 30000
 
-  // null until the first answer, and again when chronos cannot answer.
+  // null until the first answer, and again when calzero cannot answer.
   property var next: null
   property string lastError: ""
 
@@ -36,16 +36,16 @@ Item {
         root.lastError = ""
         return
       } catch (e) {
-        root.lastError = "Unreadable answer from chronos"
+        root.lastError = "Unreadable answer from calzero"
       }
     } else {
-      root.lastError = exitCode === 127 ? "chronos is not installed"
-        : (String(nextErr.text || "").trim().split("\n").pop().slice(0, 200) || ("chronos --next failed (" + exitCode + ")"))
+      root.lastError = exitCode === 127 ? "calzero is not installed"
+        : (String(nextErr.text || "").trim().split("\n").pop().slice(0, 200) || ("calzero --next failed (" + exitCode + ")"))
     }
     root.next = null
   }
 
-  function openApp() { Quickshell.execDetached(["chronos"]) }
+  function openApp() { Quickshell.execDetached(["calzero"]) }
 
   function join(url) {
     // Only web links: the URL comes from an event anyone can send.
@@ -68,7 +68,7 @@ Item {
     if (answerer.running || root.answers.length === 0) return
     var a = root.answers[0]
     root.answers = root.answers.slice(1)
-    answerer.command = ["chronos", "--answer", a[0], a[1], a[2]].concat(a[3] ? ["--all"] : [])
+    answerer.command = ["calzero", "--answer", a[0], a[1], a[2]].concat(a[3] ? ["--all"] : [])
     answerer.running = true
   }
 
@@ -76,7 +76,7 @@ Item {
 
   Process {
     id: poller
-    command: ["chronos", "--next"]
+    command: ["calzero", "--next"]
     stdout: StdioCollector { id: nextOut }
     stderr: StdioCollector { id: nextErr }
     onExited: function(exitCode) { root.accept(exitCode) }

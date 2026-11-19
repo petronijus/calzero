@@ -1,4 +1,4 @@
-//! Phase 2 spike: the write side of `chronos::google` against real
+//! Phase 2 spike: the write side of `calzero::google` against real
 //! calendars, end to end.
 //!
 //!   just write-spike <account e-mail> <calendar id> <second calendar id>
@@ -17,10 +17,10 @@
 //! Prints each step's outcome; never a token. A failing step still deletes
 //! the event wherever it is, so nothing is left behind.
 
-use chronos::auth::{ClientKind, OAuthClient};
-use chronos::google::write::{Deleted, Etag, SendUpdates, new_event_id};
-use chronos::google::{ApiError, GoogleCalendar};
-use chronos::secrets::TokenStore;
+use calzero::auth::{ClientKind, OAuthClient};
+use calzero::google::write::{Deleted, Etag, SendUpdates, new_event_id};
+use calzero::google::{ApiError, GoogleCalendar};
+use calzero::secrets::TokenStore;
 use serde_json::json;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -83,7 +83,7 @@ async fn steps(
 ) -> Result<(), BoxError> {
     let none = SendUpdates::None;
     let event = json!({
-        "summary": "chronos write spike",
+        "summary": "calzero write spike",
         "start": {"dateTime": "2026-12-01T10:00:00", "timeZone": "Europe/Prague"},
         "end": {"dateTime": "2026-12-01T10:30:00", "timeZone": "Europe/Prague"},
     });
@@ -101,7 +101,7 @@ async fn steps(
             first,
             id,
             &v1,
-            &json!({"summary": "chronos write spike (patched)"}),
+            &json!({"summary": "calzero write spike (patched)"}),
             none,
         )
         .await?;

@@ -1,14 +1,14 @@
 //! Quick add (`Q`): a new event typed as a sentence ("Lunch tomorrow 12",
 //! "1:1 w/ alice mon 10 weekly"), read as it is typed
-//! (`chronos::view::quickadd`) and shown under the field as it will be
+//! (`calzero::view::quickadd`) and shown under the field as it will be
 //! created. `Enter` creates it on the default calendar: at once without
 //! guests, with them after the question whether to e-mail the
 //! invitations. People are found among the guests of the user's events
 //! (or typed as addresses); a name nobody matches is said, not guessed.
 
-use chronos::people::{self, Found};
-use chronos::view::create::{self, DraftTime};
-use chronos::view::quickadd::{self, QuickAdd};
+use calzero::people::{self, Found};
+use calzero::view::create::{self, DraftTime};
+use calzero::view::quickadd::{self, QuickAdd};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::*;
 use jiff::civil::Date;
@@ -49,7 +49,7 @@ enum Whom {
 /// `name`; when several do, the one whose word is exactly `name`, else
 /// none: an invitation never goes to a guess.
 fn whom(name: &str, met: &[Found]) -> Whom {
-    let n = chronos::view::search::fold(name);
+    let n = calzero::view::search::fold(name);
     if n.chars().count() < 2 {
         return Whom::Nobody;
     }
@@ -58,7 +58,7 @@ fn whom(name: &str, met: &[Found]) -> Whom {
             .name
             .as_deref()
             .map(|x| {
-                chronos::view::search::fold(x)
+                calzero::view::search::fold(x)
                     .split(|c: char| !c.is_alphanumeric())
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)

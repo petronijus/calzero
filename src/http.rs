@@ -1,4 +1,4 @@
-//! The one HTTP client chronos uses for Google's endpoints.
+//! The one HTTP client calzero uses for Google's endpoints.
 //!
 //! `ureq` is blocking, so every request runs on the `blocking` crate's
 //! thread pool and is awaited from async code: no tokio, no second async
@@ -39,7 +39,7 @@ pub(crate) fn agent() -> &'static ureq::Agent {
             .timeout_global(Some(REQUEST_TIMEOUT))
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_per_read(Some(STALL_TIMEOUT))
-            .user_agent(concat!("chronos/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("calzero/", env!("CARGO_PKG_VERSION")))
             .build()
             .new_agent()
     })

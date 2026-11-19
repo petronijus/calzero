@@ -6,7 +6,7 @@
 //! time, so its UTC instant moves. Rules are expanded as civil date-times
 //! starting at `DTSTART`'s wall-clock time in the series' zone; only then
 //! is each one mapped to an instant, with the system's time zone database
-//! (the same one the rest of chronos uses). A wall-clock time that does
+//! (the same one the rest of calzero uses). A wall-clock time that does
 //! not exist (inside a DST gap) maps to the later instant, one that exists
 //! twice (a fold) to the earlier, as RFC 5545 says.
 //!
@@ -108,7 +108,7 @@ pub struct Recurrence {
     exdates: Vec<DateValue>,
 }
 
-/// A recurrence line chronos cannot read.
+/// A recurrence line calzero cannot read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     pub line: String,

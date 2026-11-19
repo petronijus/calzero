@@ -14,7 +14,7 @@
 # limits. If it fails, the call is denied: a guard that cannot read a command
 # must not wave it through.
 #
-# chronos: OAuth client secrets and token dumps count as key material; the
+# calzero: OAuth client secrets and token dumps count as key material; the
 # tokens themselves live only in the Secret Service keyring.
 set -uo pipefail
 

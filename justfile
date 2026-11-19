@@ -1,4 +1,4 @@
-# chronos task runner — https://just.systems. `just` lists the recipes.
+# calzero task runner — https://just.systems. `just` lists the recipes.
 # The fast lane (`just check`) is what the pre-push hook and the Claude Code
 # Stop hook run; `just ci` is the full gate before a change counts as done.
 # There is no hosted CI: these recipes are the CI, run on the Omarchy desktop.
@@ -52,11 +52,11 @@ ci: check build
 
 # ── everyday ─────────────────────────────────────────────────────────────
 
-# Optimised build (target/release/chronos)
+# Optimised build (target/release/calzero)
 build:
     cargo build --locked --release
 
-# Run the app (debug build, OAuth clients from 1Password); arguments go to chronos
+# Run the app (debug build, OAuth clients from 1Password); arguments go to calzero
 run *args:
     tools/dev/with-oauth.sh cargo run --locked -- {{args}}
 
@@ -85,7 +85,9 @@ package:
 # Link the Omarchy bar widget into the shell's user plugins: the installed package's copy when there is one (it updates with the package), else this checkout's; `omarchy restart shell` loads a new version
 install-bar-widget:
     mkdir -p "$HOME/.config/omarchy/plugins"
-    src="/usr/share/chronos/omarchy/petronijus.chronos"; [[ -d "$src" ]] || src="$(pwd)/integrations/omarchy/petronijus.chronos"; \
-    dst="$HOME/.config/omarchy/plugins/petronijus.chronos"; \
+    src="/usr/share/calzero/omarchy/petronijus.calzero"; [[ -d "$src" ]] || src="$(pwd)/integrations/omarchy/petronijus.calzero"; \
+    dst="$HOME/.config/omarchy/plugins/petronijus.calzero"; \
+    former="$HOME/.config/omarchy/plugins/petronijus.chronos"; \
+    if [[ -L "$former" ]]; then gio trash "$former" && echo "trashed the former widget's link $former"; fi; \
     if [[ -e "$dst" && ! -L "$dst" ]]; then echo "$dst exists and is not a link: left as it is" >&2; exit 1; fi; \
     ln -sfn "$src" "$dst" && echo "linked $dst -> $src"

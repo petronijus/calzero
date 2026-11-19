@@ -2,13 +2,13 @@
 //! desktop uses around it. Everything testable without a window lives in
 //! the library (`src/lib.rs`).
 //!
-//! - `chronos` — the window; when chronos already runs, its window comes
+//! - `calzero` — the window; when calzero already runs, its window comes
 //!   forward instead.
-//! - `chronos --next` — the meetings ahead as JSON, for the bar.
-//! - `chronos --join` — opens the call of the meeting on now, or starting
+//! - `calzero --next` — the meetings ahead as JSON, for the bar.
+//! - `calzero --join` — opens the call of the meeting on now, or starting
 //!   within a quarter of an hour.
-//! - `chronos --answer <calendar> <event id> yes|no|maybe [--all]` —
-//!   answers an invitation through the running chronos (nobody is
+//! - `calzero --answer <calendar> <event id> yes|no|maybe [--all]` —
+//!   answers an invitation through the running calzero (nobody is
 //!   e-mailed): this event, or with `--all` every event of its series.
 
 mod ui;
@@ -21,10 +21,7 @@ fn main() {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        [] => {
-            ui::run();
-            0
-        }
+        [] => ui::run(),
         ["--next"] => ui::print_next(),
         ["--join"] => ui::join(),
         ["--answer", calendar, id, reply] => answer(calendar, id, reply, false),
@@ -34,7 +31,7 @@ fn main() {
             0
         }
         other => {
-            eprintln!("chronos: unknown arguments {other:?}\n{HELP}");
+            eprintln!("calzero: unknown arguments {other:?}\n{HELP}");
             2
         }
     };
@@ -42,26 +39,26 @@ fn main() {
 }
 
 const HELP: &str =
-    "usage: chronos [--next | --join | --answer <calendar> <event id> yes|no|maybe [--all]]";
+    "usage: calzero [--next | --join | --answer <calendar> <event id> yes|no|maybe [--all]]";
 
 fn answer(calendar: &str, id: &str, answer: &str, all: bool) -> i32 {
     let scope = if all { "all" } else { "this" };
     let line = format!("answer {calendar} {id} {answer} {scope}");
-    let request = match chronos::control::Request::parse(&line) {
+    let request = match calzero::control::Request::parse(&line) {
         Ok(r) => r,
         Err(why) => {
-            eprintln!("chronos: {why}");
+            eprintln!("calzero: {why}");
             return 2;
         }
     };
-    match chronos::control::send(&request) {
+    match calzero::control::send(&request) {
         Ok(reply) if reply == "ok" => 0,
         Ok(reply) => {
-            eprintln!("chronos: {reply}");
+            eprintln!("calzero: {reply}");
             1
         }
         Err(_) => {
-            eprintln!("chronos: chronos is not running; start it to answer");
+            eprintln!("calzero: calzero is not running; start it to answer");
             1
         }
     }

@@ -17,7 +17,7 @@ pub fn calendar(events: &[Value], now: Timestamp) -> String {
     let mut out = String::new();
     line(&mut out, "BEGIN:VCALENDAR");
     line(&mut out, "VERSION:2.0");
-    line(&mut out, "PRODID:-//chronos//calendar export//EN");
+    line(&mut out, "PRODID:-//calzero//calendar export//EN");
     line(&mut out, "CALSCALE:GREGORIAN");
     for e in events {
         event(&mut out, e, now);
@@ -30,7 +30,7 @@ fn event(out: &mut String, e: &Value, now: Timestamp) {
     let text = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or_default();
     line(out, "BEGIN:VEVENT");
     let uid = match text("iCalUID") {
-        "" => format!("{}@chronos", text("id")),
+        "" => format!("{}@calzero", text("id")),
         u => u.to_owned(),
     };
     line(out, &format!("UID:{}", escape(&uid)));
@@ -249,7 +249,7 @@ mod tests {
             "start": {"dateTime": "2026-11-18T09:00:00+01:00"},
             "end": {"dateTime": "2026-11-18T10:00:00+01:00"}});
         let ics = calendar(&[all_day, offset], now());
-        assert!(ics.contains("UID:d@chronos\r\n"));
+        assert!(ics.contains("UID:d@calzero\r\n"));
         assert!(ics.contains("DTSTART;VALUE=DATE:20261224\r\nDTEND;VALUE=DATE:20261227\r\n"));
         assert!(ics.contains("DTSTART:20261118T080000Z\r\nDTEND:20261118T090000Z\r\n"));
     }

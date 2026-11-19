@@ -2,8 +2,8 @@
 //! theme (dark or light) and the clock (24 or 12 hours) are the user's
 //! settings, kept here for the window's thread and set by [`set_look`].
 
-use chronos::view::color::Rgb;
-use chronos::view::occurrence::Occurrence;
+use calzero::view::color::Rgb;
+use calzero::view::occurrence::Occurrence;
 use gpui_kit::*;
 use jiff::civil::{Date, Weekday};
 
@@ -42,8 +42,8 @@ thread_local! {
         const { std::cell::Cell::new((Theme::Dark, Clock::H24)) };
 }
 
-use chronos::view::clock::Clock;
-use chronos::view::prefs::Theme;
+use calzero::view::clock::Clock;
+use calzero::view::prefs::Theme;
 
 /// Applies the theme and clock of the settings to everything drawn next,
 /// the text fields included.
@@ -161,7 +161,7 @@ pub fn accent(snapshot: &super::data::Snapshot, p: &Palette, o: &Occurrence) -> 
     if let Some(own) = o
         .color_id
         .as_deref()
-        .and_then(chronos::view::panel::event_color)
+        .and_then(calzero::view::panel::event_color)
     {
         return gpui_kit::rgb(own).into();
     }

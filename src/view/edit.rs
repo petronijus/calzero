@@ -433,7 +433,7 @@ pub struct Cut {
 pub enum CutError {
     /// The instance is the series' first: "this and following" is all.
     AtFirst,
-    /// Its rule is one chronos cannot expand (or too long to).
+    /// Its rule is one calzero cannot expand (or too long to).
     Unsupported(String),
 }
 

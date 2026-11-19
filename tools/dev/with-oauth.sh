@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # with-oauth.sh <command…> — runs a command (a cargo build or run) with the
 # Google OAuth clients in its environment, so `option_env!` compiles them
-# into chronos (src/auth.rs, OAuthClient::built_in).
+# into calzero (src/auth.rs, OAuthClient::built_in).
 #
 # The ids and secrets come from 1Password through `op-cache` and go
 # straight into the environment: never printed, never written to the repo.
@@ -33,7 +33,7 @@ load_client() {
     fi
 }
 
-load_client "chronos Google OAuth (Acme)" CHRONOS_GOOGLE_ACME
-load_client "chronos Google OAuth (personal)" CHRONOS_GOOGLE_PERSONAL
+load_client "calzero Google OAuth (Acme)" CALZERO_GOOGLE_ACME
+load_client "calzero Google OAuth (personal)" CALZERO_GOOGLE_PERSONAL
 
 exec "$@"

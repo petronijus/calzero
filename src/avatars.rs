@@ -2,10 +2,10 @@
 //!
 //! A photo is fetched once from the address a People source gave
 //! ([`crate::people::Person::photo`]) and kept in the user's cache
-//! directory (`$XDG_CACHE_HOME/chronos/avatars`, else
-//! `~/.cache/chronos/avatars`), named by a hash of the address it belongs
+//! directory (`$XDG_CACHE_HOME/calzero/avatars`, else
+//! `~/.cache/calzero/avatars`), named by a hash of the address it belongs
 //! to; it is fetched again after [`MAX_AGE_DAYS`]. Only Google's photo
-//! hosts are fetched from (the address comes from Google, but chronos
+//! hosts are fetched from (the address comes from Google, but calzero
 //! never fetches whatever a link says), with no credentials, and only an
 //! image of a sane size is kept. Blocking: call off the UI thread.
 
@@ -37,11 +37,18 @@ pub fn allowed(url: &str) -> bool {
 
 /// The cache directory, `None` without a home.
 pub fn cache_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
+    Some(cache_home()?.join(APP_DIR).join("avatars"))
+}
+
+/// The app's directory under the cache home.
+pub(crate) const APP_DIR: &str = "calzero";
+
+/// `$XDG_CACHE_HOME`, falling back to `~/.cache`.
+pub(crate) fn cache_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    Some(base.join("chronos").join("avatars"))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
 }
 
 /// Where `email`'s photo is kept in `dir`.

@@ -1,6 +1,6 @@
 //! Creating events from the grid: `C` (or a click, a drag, a click in the
 //! all-day lane) opens a draft with a title field; `Enter` sends it, `Esc`
-//! drops it. Where it goes and what Google gets is `chronos::view::create`.
+//! drops it. Where it goes and what Google gets is `calzero::view::create`.
 //!
 //! The write goes through the poller (`Command::Write`), which owns the
 //! account's credentials and the store. From `Enter` on, the event is
@@ -9,16 +9,16 @@
 //! the toolbar says why (the visible rollback). Nobody is e-mailed: a new event
 //! has no guests yet, and the insert says `sendUpdates=none`.
 
-use chronos::event::{EventTime, Status};
-use chronos::google::write::{SendUpdates, new_event_id};
-use chronos::store::CalendarKey;
-use chronos::sync::poller::{Write, WriteOp};
-use chronos::sync::{self};
-use chronos::view::create::{
+use calzero::event::{EventTime, Status};
+use calzero::google::write::{SendUpdates, new_event_id};
+use calzero::store::CalendarKey;
+use calzero::sync::poller::{Write, WriteOp};
+use calzero::sync::{self};
+use calzero::view::create::{
     self, Candidate, DraftTime, Snap, at_key, default_calendar, minutes_on,
 };
-use chronos::view::occurrence::Occurrence;
-use chronos::view::selection::EventKey;
+use calzero::view::occurrence::Occurrence;
+use calzero::view::selection::EventKey;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -53,7 +53,7 @@ pub struct Draft {
     pub input: Entity<InputState>,
     /// Guests it is made with (Meet with); with them comes a Google Meet
     /// call, and creating it asks whether to e-mail invitations.
-    pub guests: Vec<chronos::people::Found>,
+    pub guests: Vec<calzero::people::Found>,
     /// Where the keyboard returns when it closes.
     back: FocusHandle,
     _subscription: Subscription,
@@ -134,7 +134,7 @@ impl Pending {
 
 impl CalendarView {
     /// The calendar a new event goes to (see
-    /// [`chronos::view::create::default_calendar`]).
+    /// [`calzero::view::create::default_calendar`]).
     pub(super) fn default_calendar(&self) -> Option<CalendarKey> {
         let candidates: Vec<Candidate> = self
             .snapshot
@@ -178,7 +178,7 @@ impl CalendarView {
     pub(super) fn open_draft_with(
         &mut self,
         time: DraftTime,
-        guests: Vec<chronos::people::Found>,
+        guests: Vec<calzero::people::Found>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -298,7 +298,7 @@ impl CalendarView {
         mut body: serde_json::Value,
         time: EventTime,
         title: String,
-        guests: &[chronos::people::Found],
+        guests: &[calzero::people::Found],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -315,8 +315,8 @@ impl CalendarView {
             // one: on every calendar, on work (Workspace) accounts only, or
             // never.
             let meet = self.row(calendar).is_some_and(|r| {
-                let work = chronos::auth::ClientKind::for_account(&r.account)
-                    == chronos::auth::ClientKind::Acme;
+                let work = calzero::auth::ClientKind::for_account(&r.account)
+                    == calzero::auth::ClientKind::Acme;
                 r.allows_meet && self.prefs.auto_meet.adds(work)
             });
             let request = new_event_id().ok().filter(|_| meet);
@@ -456,7 +456,7 @@ impl CalendarView {
         if self.outside_writes.remove(&request)
             && let Err(e) = &result
         {
-            super::notify::tell(&format!("chronos: the answer was not sent ({e})"));
+            super::notify::tell(&format!("calzero: the answer was not sent ({e})"));
         }
         if self.change_written(request, &result, cx) || self.list_written(request, &result, cx) {
             return;

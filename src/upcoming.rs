@@ -1,6 +1,6 @@
-//! What is coming up, for the desktop around chronos: the next meetings
-//! (the bar's line and its list, `chronos --next`), the one to join
-//! (`chronos --join`), and when reminders are due.
+//! What is coming up, for the desktop around calzero: the next meetings
+//! (the bar's line and its list, `calzero --next`), the one to join
+//! (`calzero --join`), and when reminders are due.
 //!
 //! A meeting here is a timed event the user has not declined; all-day
 //! events are not meetings. One that is on now comes first.
@@ -19,7 +19,7 @@ pub struct Meeting {
     pub occurrence: Occurrence,
     pub start: Timestamp,
     pub end: Timestamp,
-    /// The call to join (`chronos::view::panel::Details::join`).
+    /// The call to join (`calzero::view::panel::Details::join`).
     pub join: Option<String>,
     pub calendar: String,
 }
@@ -44,7 +44,7 @@ pub fn next(items: &[Occurrence], now: Timestamp, ahead: Span) -> Vec<usize> {
     list.into_iter().map(|(_, i)| i).collect()
 }
 
-/// The meeting `chronos --join` opens: the one on now with a call (the
+/// The meeting `calzero --join` opens: the one on now with a call (the
 /// latest started), else the next one with a call starting within
 /// `soon`.
 pub fn to_join(meetings: &[Meeting], now: Timestamp, soon: Span) -> Option<&Meeting> {

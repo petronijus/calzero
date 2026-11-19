@@ -1,5 +1,5 @@
 //! Export (`E X`): the selected events as an iCalendar file in the
-//! downloads folder (`chronos::ics`). A series' occurrence that Google
+//! downloads folder (`calzero::ics`). A series' occurrence that Google
 //! has no version of its own for is written as that one occurrence, not
 //! the whole series. The file is new: an existing one is never
 //! overwritten, the name gets a number instead. The JSON is read and the
@@ -7,8 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
-use chronos::event::EventTime;
-use chronos::store::CalendarKey;
+use calzero::event::EventTime;
+use calzero::store::CalendarKey;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
@@ -55,12 +55,12 @@ impl CalendarView {
                             Some(occurrence_of(master, &id, &time))
                         })
                         .collect();
-                    let text = chronos::ics::calendar(&events, now);
+                    let text = calzero::ics::calendar(&events, now);
                     let dir = dir.or_else(downloads).ok_or_else(|| {
                         std::io::Error::other("no downloads folder (HOME is not set)")
                     })?;
                     std::fs::create_dir_all(&dir)
-                        .and_then(|()| write_new(&dir, &chronos::ics::file_name(&title), &text))
+                        .and_then(|()| write_new(&dir, &calzero::ics::file_name(&title), &text))
                         .map(|path| (path, events.len()))
                 })
                 .await;

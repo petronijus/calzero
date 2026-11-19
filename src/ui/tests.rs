@@ -9,17 +9,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_channel::Receiver;
-use chronos::account::SignedIn;
-use chronos::auth::{ClientKind, OAuthClient};
-use chronos::calendar::CalendarEntry;
-use chronos::secrets::RefreshToken;
-use chronos::store::{CalendarKey, Store};
-use chronos::sync::poller::Update;
-use chronos::sync::schedule::AccountState;
-use chronos::view::accounts::{Message, Phase};
-use chronos::view::color::CALENDAR_PALETTE;
-use chronos::view::period::ViewKind;
-use chronos::view::prefs::Prefs;
+use calzero::account::SignedIn;
+use calzero::auth::{ClientKind, OAuthClient};
+use calzero::calendar::CalendarEntry;
+use calzero::secrets::RefreshToken;
+use calzero::store::{CalendarKey, Store};
+use calzero::sync::poller::Update;
+use calzero::sync::schedule::AccountState;
+use calzero::view::accounts::{Message, Phase};
+use calzero::view::color::CALENDAR_PALETTE;
+use calzero::view::period::ViewKind;
+use calzero::view::prefs::Prefs;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
 use jiff::civil::date;
@@ -615,7 +615,7 @@ fn data_the_poller_could_not_delete_is_said_and_offered_again(cx: &mut TestAppCo
             v.on_update(
                 Update::Forgotten {
                     account: ME.into(),
-                    result: Err(chronos::sync::Error::ForeignList { account: ME.into() }),
+                    result: Err(calzero::sync::Error::ForeignList { account: ME.into() }),
                 },
                 cx,
             )
@@ -753,7 +753,7 @@ fn someone_elses_calendar_leaves_the_list_on_the_second_click_only(cx: &mut Test
     assert_eq!(change.account, ME);
     assert!(matches!(
         change.op,
-        chronos::sync::poller::ListOp::Unpin { etag: Some(ref e) } if e == "\"e1\""
+        calzero::sync::poller::ListOp::Unpin { etag: Some(ref e) } if e == "\"e1\""
     ));
     assert_eq!(h.read(|v| v.confirm_unpin), None);
 }
@@ -840,7 +840,7 @@ fn a_pinned_persons_name_and_portrait_are_asked_for(cx: &mut TestAppContext) {
     with_friend(&mut h);
     let asked: Vec<Vec<String>> = std::iter::from_fn(|| asks.try_recv().ok())
         .filter_map(|a| match a {
-            chronos::lookup::Ask::Identify { emails, .. } => Some(emails),
+            calzero::lookup::Ask::Identify { emails, .. } => Some(emails),
             _ => None,
         })
         .collect();
@@ -955,11 +955,11 @@ fn every_account_is_asked_about_a_pinned_person(cx: &mut TestAppContext) {
             rx
         })
     });
-    let identified = |rx: &Receiver<chronos::lookup::Ask>| {
+    let identified = |rx: &Receiver<calzero::lookup::Ask>| {
         // Drained: every search worker gets its copy.
         let asks: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         asks.into_iter().any(|a| {
-            matches!(a, chronos::lookup::Ask::Identify { ref emails, .. }
+            matches!(a, calzero::lookup::Ask::Identify { ref emails, .. }
                 if emails.contains(&"friend@example.com".to_owned()))
         })
     };
@@ -1036,18 +1036,18 @@ fn single_keys_never_fire_while_a_text_field_has_the_keyboard(cx: &mut TestAppCo
 }
 
 /// The body of an insert.
-fn body(w: &chronos::sync::poller::Write) -> &Value {
+fn body(w: &calzero::sync::poller::Write) -> &Value {
     match &w.op {
-        chronos::sync::poller::WriteOp::Insert { body } => body,
+        calzero::sync::poller::WriteOp::Insert { body } => body,
         other => panic!("not an insert: {other:?}"),
     }
 }
 
-fn next_insert(h: &mut Harness) -> chronos::sync::poller::Write {
+fn next_insert(h: &mut Harness) -> calzero::sync::poller::Write {
     loop {
         match h.commands.try_recv() {
             Ok(Command::Write(w))
-                if matches!(w.op, chronos::sync::poller::WriteOp::Insert { .. }) =>
+                if matches!(w.op, calzero::sync::poller::WriteOp::Insert { .. }) =>
             {
                 return *w;
             }
@@ -1070,13 +1070,13 @@ fn c_names_a_new_event_and_sends_it_without_telling_anyone(cx: &mut TestAppConte
     let insert = next_insert(&mut h);
     assert_eq!(insert.account, ME);
     assert_eq!(insert.calendar, h.keys[0], "the primary calendar");
-    assert_eq!(insert.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(insert.send, calzero::google::write::SendUpdates::None);
     assert_eq!(body(&insert)["summary"], "Lunch m");
     assert_eq!(
         body(&insert)["start"],
         serde_json::json!({"dateTime": "2026-11-18T11:15:00", "timeZone": "Europe/Prague"})
     );
-    assert!(chronos::google::write::is_valid_event_id(&insert.event_id));
+    assert!(calzero::google::write::is_valid_event_id(&insert.event_id));
     assert!(h.read(|v| v.draft.is_none()));
     assert_eq!(h.read(|v| v.pending.len()), 1);
     // Drawn at once as Google will have it, laid out with the rest.
@@ -1122,7 +1122,7 @@ fn esc_drops_a_draft_and_a_refused_one_says_why(cx: &mut TestAppContext) {
             v.on_update(
                 Update::Written {
                     request,
-                    result: Err(chronos::sync::Error::NotPolled { account: ME.into() }),
+                    result: Err(calzero::sync::Error::NotPolled { account: ME.into() }),
                 },
                 cx,
             )
@@ -1160,11 +1160,11 @@ fn grid_point(h: &mut Harness, day: &str, down: f32) -> (gpui::Point<gpui::Pixel
 fn draft_times(h: &mut Harness) -> Option<(String, String)> {
     h.read(|v| {
         v.draft.as_ref().map(|d| match &d.time {
-            chronos::view::create::DraftTime::Timed { start, end } => (
+            calzero::view::create::DraftTime::Timed { start, end } => (
                 start.strftime("%F %H:%M").to_string(),
                 end.strftime("%F %H:%M").to_string(),
             ),
-            chronos::view::create::DraftTime::AllDay { start, end } => {
+            calzero::view::create::DraftTime::AllDay { start, end } => {
                 (start.to_string(), end.to_string())
             }
         })
@@ -1176,7 +1176,7 @@ fn a_click_on_the_grid_starts_half_an_hour_there(cx: &mut TestAppContext) {
     let mut h = open(cx);
     let (point, y) = grid_point(&mut h, "2026-11-19", 60.0);
     let hour_px = h.read(|v| v.last_hour_px);
-    let minute = chronos::view::create::minute_at(y, hour_px);
+    let minute = calzero::view::create::minute_at(y, hour_px);
     h.cx.simulate_click(point, gpui::Modifiers::none());
     h.cx.run_until_parked();
     let at = |m: i64| format!("2026-11-19 {:02}:{:02}", m / 60, m % 60);
@@ -1214,7 +1214,7 @@ fn a_drag_across_days_spans_them(cx: &mut TestAppContext) {
     );
     h.cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
     h.cx.run_until_parked();
-    use chronos::view::create::{Snap, drag_range, exact_minute_at};
+    use calzero::view::create::{Snap, drag_range, exact_minute_at};
     let expected = drag_range(
         (date(2026, 11, 19), exact_minute_at(y1, hour_px)),
         (date(2026, 11, 20), exact_minute_at(y2, hour_px)),
@@ -1222,7 +1222,7 @@ fn a_drag_across_days_spans_them(cx: &mut TestAppContext) {
         &jiff::tz::TimeZone::get("Europe/Prague").unwrap(),
     )
     .unwrap();
-    let chronos::view::create::DraftTime::Timed { start, end } = expected else {
+    let calzero::view::create::DraftTime::Timed { start, end } = expected else {
         panic!("timed")
     };
     assert_eq!(
@@ -1368,7 +1368,7 @@ fn a_drag_snaps_by_its_modifiers_and_a_twitch_is_still_a_click(cx: &mut TestAppC
     h.cx.simulate_mouse_move(twitch, gpui::MouseButton::Left, gpui::Modifiers::none());
     h.cx.simulate_mouse_up(twitch, gpui::MouseButton::Left, gpui::Modifiers::none());
     h.cx.run_until_parked();
-    let slot = chronos::view::create::minute_at(y, hour_px);
+    let slot = calzero::view::create::minute_at(y, hour_px);
     let at = |m: i64| format!("2026-11-19 {:02}:{:02}", m / 60, m % 60);
     assert_eq!(draft_times(&mut h), Some((at(slot), at(slot + 30))));
     h.keys("escape");
@@ -1393,8 +1393,8 @@ fn a_drag_snaps_by_its_modifiers_and_a_twitch_is_still_a_click(cx: &mut TestAppC
     h.cx.run_until_parked();
     let (start, end) = draft_times(&mut h).expect("a draft");
     let (exact1, exact2) = (
-        chronos::view::create::exact_minute_at(y, hour_px),
-        chronos::view::create::exact_minute_at(y2, hour_px),
+        calzero::view::create::exact_minute_at(y, hour_px),
+        calzero::view::create::exact_minute_at(y2, hour_px),
     );
     let first = (exact1 as i64) / 60 * 60;
     let last = ((exact2 / 60.0).round() as i64 * 60).max(first + 60);
@@ -1526,7 +1526,7 @@ fn x_toggles_the_event_under_the_mouse_and_shift_drag_draws_a_box(cx: &mut TestA
 }
 
 /// The next write the view sent.
-fn next_write(h: &mut Harness) -> chronos::sync::poller::Write {
+fn next_write(h: &mut Harness) -> calzero::sync::poller::Write {
     match h.commands.try_recv() {
         Ok(Command::Write(w)) => *w,
         Ok(_) => panic!("another command than a write was sent"),
@@ -1535,7 +1535,7 @@ fn next_write(h: &mut Harness) -> chronos::sync::poller::Write {
 }
 
 /// Answers write `request` as Google would have.
-fn answer(h: &mut Harness, request: u64, result: Result<(), chronos::sync::Error>) {
+fn answer(h: &mut Harness, request: u64, result: Result<(), calzero::sync::Error>) {
     h.cx.update(|_, cx| {
         h.view.update(cx, |v, cx| {
             v.on_update(Update::Written { request, result }, cx)
@@ -1550,7 +1550,7 @@ fn time_of(h: &mut Harness, id: &str) -> Option<(String, String)> {
             .iter()
             .find(|o| o.id == id)
             .map(|o| match &o.time {
-                chronos::event::EventTime::Timed { start, end, .. } => (
+                calzero::event::EventTime::Timed { start, end, .. } => (
                     start
                         .to_zoned(TimeZone::get("Europe/Prague").unwrap())
                         .strftime("%F %H:%M")
@@ -1559,7 +1559,7 @@ fn time_of(h: &mut Harness, id: &str) -> Option<(String, String)> {
                         .strftime("%H:%M")
                         .to_string(),
                 ),
-                chronos::event::EventTime::AllDay { start, end } => {
+                calzero::event::EventTime::AllDay { start, end } => {
                     (start.to_string(), end.to_string())
                 }
             })
@@ -1580,7 +1580,7 @@ fn alt_arrows_move_the_selection_and_ctrl_z_moves_it_back(cx: &mut TestAppContex
     );
     let first = next_write(&mut h);
     let second = next_write(&mut h);
-    let chronos::sync::poller::WriteOp::Patch { etag, changes } = &second.op else {
+    let calzero::sync::poller::WriteOp::Patch { etag, changes } = &second.op else {
         panic!("a patch: {:?}", second.op)
     };
     assert_eq!(etag.as_deref(), Some("\"v1\""));
@@ -1588,13 +1588,13 @@ fn alt_arrows_move_the_selection_and_ctrl_z_moves_it_back(cx: &mut TestAppContex
         changes["start"],
         json!({"dateTime": "2026-11-16T09:30:00+01:00", "timeZone": "Europe/Prague", "date": null})
     );
-    assert_eq!(second.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(second.send, calzero::google::write::SendUpdates::None);
     answer(&mut h, first.request, Ok(()));
     answer(&mut h, second.request, Ok(()));
 
     h.keys("ctrl-z");
     let back = next_write(&mut h);
-    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &back.op else {
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &back.op else {
         panic!("a patch")
     };
     assert_eq!(
@@ -1613,8 +1613,8 @@ fn alt_arrows_move_the_selection_and_ctrl_z_moves_it_back(cx: &mut TestAppContex
     answer(
         &mut h,
         longer.request,
-        Err(chronos::sync::Error::Api(
-            chronos::google::ApiError::Conflict,
+        Err(calzero::sync::Error::Api(
+            calzero::google::ApiError::Conflict,
         )),
     );
     let error = h
@@ -1646,7 +1646,7 @@ fn delete_waits_for_ctrl_z_then_goes(cx: &mut TestAppContext) {
         .advance_clock(super::edit::UNDO_WINDOW + std::time::Duration::from_millis(10));
     h.cx.run_until_parked();
     let w = next_write(&mut h);
-    let chronos::sync::poller::WriteOp::Delete { etag, gone } = &w.op else {
+    let calzero::sync::poller::WriteOp::Delete { etag, gone } = &w.op else {
         panic!("a delete: {:?}", w.op)
     };
     assert_eq!(
@@ -1684,7 +1684,7 @@ fn an_event_with_guests_asks_before_it_changes(cx: &mut TestAppContext) {
     let w = next_write(&mut h);
     assert_eq!(
         w.send,
-        chronos::google::write::SendUpdates::All,
+        calzero::google::write::SendUpdates::All,
         "the guests are told"
     );
     assert_eq!(time_of(&mut h, "meeting").unwrap().0, "2026-11-19 13:15");
@@ -1696,9 +1696,9 @@ fn an_event_with_guests_asks_before_it_changes(cx: &mut TestAppContext) {
     let w = next_write(&mut h);
     assert!(matches!(
         w.op,
-        chronos::sync::poller::WriteOp::Delete { .. }
+        calzero::sync::poller::WriteOp::Delete { .. }
     ));
-    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
 }
 
 #[gpui::test]
@@ -1769,7 +1769,7 @@ fn a_series_changes_this_all_or_the_following_events(cx: &mut TestAppContext) {
     assert!(h.read(|v| v.ask.as_ref().is_some_and(|a| a.recurring)));
     h.keys("a enter");
     let w = next_write(&mut h);
-    let chronos::sync::poller::WriteOp::Series {
+    let calzero::sync::poller::WriteOp::Series {
         master_id,
         master_etag,
         master_changes,
@@ -1807,7 +1807,7 @@ fn a_series_changes_this_all_or_the_following_events(cx: &mut TestAppContext) {
     h.cx.simulate_click(at, gpui::Modifiers::none());
     h.keys("alt-down f enter");
     let split = next_write(&mut h);
-    let chronos::sync::poller::WriteOp::Series {
+    let calzero::sync::poller::WriteOp::Series {
         master_id,
         master_changes,
         restore,
@@ -1841,14 +1841,14 @@ fn a_series_changes_this_all_or_the_following_events(cx: &mut TestAppContext) {
         json!(["RRULE:FREQ=WEEKLY;UNTIL=20261207T151500Z"])
     );
     assert_eq!(body["start"]["dateTime"], "2026-11-16T16:15:00+01:00");
-    assert_eq!(split.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(split.send, calzero::google::write::SendUpdates::None);
     assert!(h.commands.try_recv().is_err(), "nothing else");
     // Ctrl+Z joins it again.
     answer(&mut h, split.request, Ok(()));
     h.keys("ctrl-z");
     assert!(matches!(
         next_write(&mut h).op,
-        chronos::sync::poller::WriteOp::Join { .. }
+        calzero::sync::poller::WriteOp::Join { .. }
     ));
 }
 
@@ -1865,8 +1865,8 @@ fn drag(
     h.cx.run_until_parked();
 }
 
-fn patch_start(w: &chronos::sync::poller::Write) -> (String, String) {
-    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+fn patch_start(w: &calzero::sync::poller::Write) -> (String, String) {
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
         panic!("a patch: {:?}", w.op)
     };
     (
@@ -1979,7 +1979,7 @@ fn alt_drag_ctrl_d_and_paste_make_copies_that_invite_nobody(cx: &mut TestAppCont
     let undo = next_write(&mut h);
     assert!(matches!(
         undo.op,
-        chronos::sync::poller::WriteOp::Delete { .. }
+        calzero::sync::poller::WriteOp::Delete { .. }
     ));
     assert_eq!(undo.event_id, again.event_id);
 
@@ -1994,7 +1994,7 @@ fn alt_drag_ctrl_d_and_paste_make_copies_that_invite_nobody(cx: &mut TestAppCont
         body(&pasted)["start"]["dateTime"],
         "2026-11-19T15:00:00+01:00"
     );
-    assert_eq!(pasted.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(pasted.send, calzero::google::write::SendUpdates::None);
 }
 
 #[gpui::test]
@@ -2014,7 +2014,7 @@ fn undo_asks_again_after_an_email_and_forgets_a_failed_change(cx: &mut TestAppCo
     h.cx.simulate_click(at, gpui::Modifiers::none());
     h.keys("alt-down s enter");
     let w = next_write(&mut h);
-    assert_eq!(w.send, chronos::google::write::SendUpdates::All);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::All);
     // The guests were told: taking it back asks whether to tell them.
     h.keys("ctrl-z");
     assert!(h.read(|v| v.ask.is_some()));
@@ -2023,7 +2023,7 @@ fn undo_asks_again_after_an_email_and_forgets_a_failed_change(cx: &mut TestAppCo
     let back = next_write(&mut h);
     assert_eq!(
         back.send,
-        chronos::google::write::SendUpdates::None,
+        calzero::google::write::SendUpdates::None,
         "not unless chosen"
     );
 
@@ -2035,8 +2035,8 @@ fn undo_asks_again_after_an_email_and_forgets_a_failed_change(cx: &mut TestAppCo
     answer(
         &mut h,
         refused.request,
-        Err(chronos::sync::Error::Api(
-            chronos::google::ApiError::Conflict,
+        Err(calzero::sync::Error::Api(
+            calzero::google::ApiError::Conflict,
         )),
     );
     assert!(h.read(|v| v.undo.is_empty()), "its undo step went with it");
@@ -2072,7 +2072,7 @@ fn the_panel_edits_one_field_at_a_time(cx: &mut TestAppContext) {
     h.cx.simulate_input(" (moved)");
     h.keys("enter");
     let w = next_write(&mut h);
-    let chronos::sync::poller::WriteOp::Patch { changes, etag } = &w.op else {
+    let calzero::sync::poller::WriteOp::Patch { changes, etag } = &w.op else {
         panic!("a patch")
     };
     assert_eq!(changes, &json!({"summary": "mine (moved)"}));
@@ -2090,7 +2090,7 @@ fn the_panel_edits_one_field_at_a_time(cx: &mut TestAppContext) {
     // E B: busy becomes free.
     h.keys("e b");
     let w = next_write(&mut h);
-    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
         panic!("a patch")
     };
     assert_eq!(changes, &json!({"transparency": "transparent"}));
@@ -2120,11 +2120,11 @@ fn the_panel_edits_one_field_at_a_time(cx: &mut TestAppContext) {
     );
     h.keys("enter");
     let w = next_write(&mut h);
-    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
         panic!("a patch")
     };
     assert_eq!(changes["attendees"].as_array().unwrap().len(), 1);
-    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
 
     // Esc leaves a field, then closes the panel.
     h.keys("e l escape");
@@ -2155,11 +2155,11 @@ fn an_invitation_is_answered_on_the_accounts_own_copy(cx: &mut TestAppContext) {
     h.keys("e y");
     let w = next_write(&mut h);
     assert_eq!((w.calendar, w.event_id.as_str()), (cal, "invite"));
-    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
         panic!("a patch")
     };
     assert_eq!(changes["attendees"][1]["responseStatus"], "accepted");
-    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
 }
 
 #[gpui::test]
@@ -2218,8 +2218,8 @@ fn met_anna(h: &mut Harness) -> gpui::Point<gpui::Pixels> {
 }
 
 /// The guest list of a patch.
-fn attendees_of(w: &chronos::sync::poller::Write) -> Vec<Value> {
-    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+fn attendees_of(w: &calzero::sync::poller::Write) -> Vec<Value> {
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
         panic!("a patch: {:?}", w.op)
     };
     changes["attendees"].as_array().cloned().unwrap_or_default()
@@ -2253,7 +2253,7 @@ fn a_guest_typed_in_part_is_completed_from_the_people_the_user_has_met(cx: &mut 
     assert!(h.commands.try_recv().is_err(), "nothing before the answer");
     h.keys("enter");
     let w = next_write(&mut h);
-    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
     assert_eq!(w.event_id, "solo");
     let list = attendees_of(&w);
     assert_eq!(list.len(), 2, "{list:?}");
@@ -2266,7 +2266,7 @@ fn a_guest_typed_in_part_is_completed_from_the_people_the_user_has_met(cx: &mut 
         guest_of(&list, ME).is_some_and(|a| a["organizer"] == true),
         "the organiser is on the list too: {list:?}"
     );
-    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
         panic!("a patch")
     };
     let request = &changes["conferenceData"]["createRequest"];
@@ -2297,7 +2297,7 @@ fn a_full_address_nobody_suggests_is_invited_as_typed(cx: &mut TestAppContext) {
         Some(&json!({"email": "zed@elsewhere.example"})),
         "no name made up for it: {list:?}"
     );
-    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
 }
 
 #[gpui::test]
@@ -2362,7 +2362,7 @@ fn an_answer_with_a_note_goes_on_the_accounts_own_entry(cx: &mut TestAppContext)
         Some(json!("accepted")),
         "the organiser's entry is untouched"
     );
-    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
     assert!(h.commands.try_recv().is_err(), "one write");
 }
 
@@ -2393,31 +2393,31 @@ fn declining_with_a_note_asks_no_one_to_be_told(cx: &mut TestAppContext) {
     let me = guest_of(&list, ME).expect("the account's entry");
     assert_eq!(me["responseStatus"], "declined");
     assert_eq!(me["comment"], "Clash with the offsite");
-    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
 }
 
 /// Stands in for the account's lookup workers; what the view asks of
 /// them comes out of the returned receiver.
-fn lookups(h: &mut Harness) -> Receiver<chronos::lookup::Ask> {
+fn lookups(h: &mut Harness) -> Receiver<calzero::lookup::Ask> {
     h.cx.update(|_, cx| h.view.update(cx, |v, _| v.fake_lookups(ME)))
 }
 
 /// The newest free/busy question among what was asked.
-fn last_free_busy(asks: &Receiver<chronos::lookup::Ask>) -> (u64, Vec<String>) {
+fn last_free_busy(asks: &Receiver<calzero::lookup::Ask>) -> (u64, Vec<String>) {
     let mut last = None;
     while let Ok(ask) = asks.try_recv() {
-        if let chronos::lookup::Ask::FreeBusy { id, emails, .. } = ask {
+        if let calzero::lookup::Ask::FreeBusy { id, emails, .. } = ask {
             last = Some((id, emails));
         }
     }
     last.expect("a free/busy question was asked")
 }
 
-fn answer_busy(h: &mut Harness, id: u64, busy: Vec<chronos::people::Busy>) {
+fn answer_busy(h: &mut Harness, id: u64, busy: Vec<calzero::people::Busy>) {
     h.cx.update(|_, cx| {
         h.view.update(cx, |v, cx| {
             v.on_answer(
-                chronos::lookup::Answer::Busy {
+                calzero::lookup::Answer::Busy {
                     id,
                     account: ME.into(),
                     result: Ok(busy),
@@ -2472,7 +2472,7 @@ fn meet_with_suggests_times_everyone_is_free_and_creates_the_event_with_invitati
     answer_busy(
         &mut h,
         id,
-        vec![chronos::people::Busy {
+        vec![calzero::people::Busy {
             email: "pat@example.com".into(),
             busy: busy.clone(),
             known: true,
@@ -2509,10 +2509,10 @@ fn meet_with_suggests_times_everyone_is_free_and_creates_the_event_with_invitati
     assert_eq!(guests, ["pat@example.com"]);
     let times = h.read(|v| {
         v.draft.as_ref().and_then(|d| match &d.time {
-            chronos::view::create::DraftTime::Timed { start, end } => {
+            calzero::view::create::DraftTime::Timed { start, end } => {
                 Some((start.timestamp(), end.timestamp()))
             }
-            chronos::view::create::DraftTime::AllDay { .. } => None,
+            calzero::view::create::DraftTime::AllDay { .. } => None,
         })
     });
     assert_eq!(times, Some((first.start, first.end)));
@@ -2530,7 +2530,7 @@ fn meet_with_suggests_times_everyone_is_free_and_creates_the_event_with_invitati
     }));
     h.keys("s enter");
     let insert = next_insert(&mut h);
-    assert_eq!(insert.send, chronos::google::write::SendUpdates::All);
+    assert_eq!(insert.send, calzero::google::write::SendUpdates::All);
     assert_eq!(insert.account, ME);
     assert_eq!(insert.calendar, h.keys[0]);
     let event = body(&insert);
@@ -2565,12 +2565,12 @@ fn the_invitations_of_a_new_meeting_are_not_sent_when_the_question_is_dropped(
         &mut h,
         id,
         vec![
-            chronos::people::Busy {
+            calzero::people::Busy {
                 email: "pat@example.com".into(),
                 busy: Vec::new(),
                 known: true,
             },
-            chronos::people::Busy {
+            calzero::people::Busy {
                 email: ME.into(),
                 busy: Vec::new(),
                 known: true,
@@ -2634,7 +2634,7 @@ fn e_f_lays_the_guests_busy_times_over_the_grid_and_escape_takes_them_off(cx: &m
         &mut h,
         id,
         vec![
-            chronos::people::Busy {
+            calzero::people::Busy {
                 email: "guest@example.com".into(),
                 busy: vec![(
                     instant("2026-11-19T12:30:00+01:00"),
@@ -2642,7 +2642,7 @@ fn e_f_lays_the_guests_busy_times_over_the_grid_and_escape_takes_them_off(cx: &m
                 )],
                 known: true,
             },
-            chronos::people::Busy {
+            calzero::people::Busy {
                 email: "other@example.com".into(),
                 busy: Vec::new(),
                 known: false,
@@ -2712,9 +2712,9 @@ fn invitation(id: &str, start: &str, end: &str, status: &str) -> Value {
     e
 }
 
-fn patch_changes(w: &chronos::sync::poller::Write) -> &Value {
+fn patch_changes(w: &calzero::sync::poller::Write) -> &Value {
     match &w.op {
-        chronos::sync::poller::WriteOp::Patch { changes, .. } => changes,
+        calzero::sync::poller::WriteOp::Patch { changes, .. } => changes,
         other => panic!("not a patch: {other:?}"),
     }
 }
@@ -2763,7 +2763,7 @@ fn undo_of_the_first_guest_restores_the_guests_and_takes_the_meet_call_off(
     assert!(h.read(|v| v.ask.is_some()), "the guests are asked about");
     h.keys("enter");
     let sent = next_write(&mut h);
-    assert_eq!(sent.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(sent.send, calzero::google::write::SendUpdates::None);
     assert!(
         patch_changes(&sent)["conferenceData"]["createRequest"].is_object(),
         "the first guest brought a Meet call"
@@ -2776,7 +2776,7 @@ fn undo_of_the_first_guest_restores_the_guests_and_takes_the_meet_call_off(
     assert!(h.read(|v| v.ask.is_none()), "no question for a quiet step");
     let back = next_write(&mut h);
     assert_eq!(back.event_id, "lonely");
-    assert_eq!(back.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(back.send, calzero::google::write::SendUpdates::None);
     assert_eq!(
         patch_changes(&back),
         &json!({"attendees": own, "conferenceData": null}),
@@ -2799,7 +2799,7 @@ fn undo_of_a_meeting_made_with_invitations_asks_again_and_deletes_it_telling_no_
     answer_busy(
         &mut h,
         id,
-        vec![chronos::people::Busy {
+        vec![calzero::people::Busy {
             email: "pat@example.com".into(),
             busy: Vec::new(),
             known: true,
@@ -2809,7 +2809,7 @@ fn undo_of_a_meeting_made_with_invitations_asks_again_and_deletes_it_telling_no_
     h.cx.simulate_input("Planning");
     h.keys("enter s enter");
     let insert = next_insert(&mut h);
-    assert_eq!(insert.send, chronos::google::write::SendUpdates::All);
+    assert_eq!(insert.send, calzero::google::write::SendUpdates::All);
     answer(&mut h, insert.request, Ok(()));
 
     // Pat was e-mailed an invitation: taking the meeting back asks whether
@@ -2827,9 +2827,9 @@ fn undo_of_a_meeting_made_with_invitations_asks_again_and_deletes_it_telling_no_
     assert_eq!(gone.event_id, insert.event_id, "the event just made");
     assert!(matches!(
         gone.op,
-        chronos::sync::poller::WriteOp::Delete { .. }
+        calzero::sync::poller::WriteOp::Delete { .. }
     ));
-    assert_eq!(gone.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(gone.send, calzero::google::write::SendUpdates::None);
     assert!(h.commands.try_recv().is_err(), "one write");
 }
 
@@ -2897,7 +2897,7 @@ fn the_question_of_a_new_meeting_lists_its_guests(cx: &mut TestAppContext) {
         id,
         emails
             .iter()
-            .map(|email| chronos::people::Busy {
+            .map(|email| calzero::people::Busy {
                 email: email.clone(),
                 busy: Vec::new(),
                 known: true,
@@ -3041,7 +3041,7 @@ fn a_note_goes_with_the_answer_given_before(cx: &mut TestAppContext) {
     let me = guest_of(&list, ME).expect("the account's entry");
     assert_eq!(me["responseStatus"], "tentative");
     assert_eq!(me["comment"], "Probably there");
-    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
 }
 
 #[gpui::test]
@@ -3076,7 +3076,7 @@ fn the_right_click_menu_answers_the_event_it_was_opened_on_not_the_last_selected
     h.cx.run_until_parked();
     assert_eq!(selected(&mut h), ["invite-a", "invite-b"], "B is the last");
 
-    let key = chronos::view::selection::EventKey {
+    let key = calzero::view::selection::EventKey {
         cal,
         id: "invite-a".into(),
     };
@@ -3164,13 +3164,13 @@ fn the_command_menu_finds_a_command_by_its_initials_and_runs_it_on_the_grid(
     assert!(h.read(|v| v.commands_menu.is_none()));
     assert_eq!(
         h.read(|v| v.period.kind()),
-        chronos::view::period::ViewKind::Month
+        calzero::view::period::ViewKind::Month
     );
     // Back on the grid: its single keys work.
     h.keys("w");
     assert_eq!(
         h.read(|v| v.period.kind()),
-        chronos::view::period::ViewKind::Week
+        calzero::view::period::ViewKind::Week
     );
 
     // From a text field too, and Esc gives the keyboard back to it.
@@ -3235,7 +3235,7 @@ fn quick_add_reads_a_sentence_and_creates_it_at_once(cx: &mut TestAppContext) {
     h.keys("enter");
     assert!(h.read(|v| v.quick_add.is_none()));
     let w = next_write(&mut h);
-    let chronos::sync::poller::WriteOp::Insert { body } = &w.op else {
+    let calzero::sync::poller::WriteOp::Insert { body } = &w.op else {
         panic!("an insert: {:?}", w.op)
     };
     assert_eq!(body["summary"], "Lunch");
@@ -3243,7 +3243,7 @@ fn quick_add_reads_a_sentence_and_creates_it_at_once(cx: &mut TestAppContext) {
     // As long as the setting says (30 minutes by default).
     assert_eq!(body["end"]["dateTime"], "2026-11-19T12:30:00");
     assert!(body.get("attendees").is_none());
-    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
 }
 
 #[gpui::test]
@@ -3262,7 +3262,7 @@ fn quick_add_with_someone_met_asks_about_the_invitation(cx: &mut TestAppContext)
     );
     h.keys("enter");
     let w = next_write(&mut h);
-    let chronos::sync::poller::WriteOp::Insert { body } = &w.op else {
+    let calzero::sync::poller::WriteOp::Insert { body } = &w.op else {
         panic!("an insert: {:?}", w.op)
     };
     assert_eq!(body["summary"], "Sync");
@@ -3273,7 +3273,7 @@ fn quick_add_with_someone_met_asks_about_the_invitation(cx: &mut TestAppContext)
             .as_array()
             .is_some_and(|l| l.iter().any(|g| g["email"] == "anna.novak@example.com"))
     );
-    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
 
     // A name nobody matches is said, not guessed.
     h.keys("q");
@@ -3286,7 +3286,7 @@ fn quick_add_with_someone_met_asks_about_the_invitation(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn export_writes_the_selected_event_as_a_new_ics_file(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("chronos-export-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("calzero-export-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut h = open(cx);
     let to = dir.clone();
@@ -3344,7 +3344,7 @@ fn settings_change_the_week_the_clock_and_new_events_and_are_stored(cx: &mut Tes
     );
     // 12-hour clock.
     h.keys("down right");
-    assert_eq!(h.read(|v| v.prefs.clock), chronos::view::clock::Clock::H12);
+    assert_eq!(h.read(|v| v.prefs.clock), calzero::view::clock::Clock::H12);
     let shown = h.read(|_| {
         let z = "2026-11-18T14:30:00+01:00[Europe/Prague]"
             .parse::<jiff::Zoned>()
@@ -3372,7 +3372,7 @@ fn settings_change_the_week_the_clock_and_new_events_and_are_stored(cx: &mut Tes
     // `C` makes an event of the new length.
     h.keys("c");
     let length = h.read(|v| match v.draft.as_ref().map(|d| d.time.clone()) {
-        Some(chronos::view::create::DraftTime::Timed { start, end }) => {
+        Some(calzero::view::create::DraftTime::Timed { start, end }) => {
             Some((&end - &start).get_minutes())
         }
         _ => None,
@@ -3518,7 +3518,7 @@ fn the_inbox_lists_invitations_and_asks_this_event_or_all_for_a_series(cx: &mut 
     h.cx.run_until_parked();
     let w = next_write(&mut h);
     assert_eq!(w.event_id, "weekly", "the series' master");
-    let chronos::sync::poller::WriteOp::Patch { etag, changes } = &w.op else {
+    let calzero::sync::poller::WriteOp::Patch { etag, changes } = &w.op else {
         panic!("{:?}", w.op)
     };
     assert_eq!(etag.as_deref(), Some("\"w7\""));
@@ -3530,7 +3530,7 @@ fn the_inbox_lists_invitations_and_asks_this_event_or_all_for_a_series(cx: &mut 
         .unwrap()
         .clone();
     assert_eq!(me["responseStatus"], "accepted");
-    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
     assert_eq!(
         h.read(|v| v.invites.list.len()),
         1,
@@ -3639,7 +3639,7 @@ fn the_inbox_answers_an_occurrence_changed_on_its_own_alone(cx: &mut TestAppCont
         w.event_id, "weekly_20261126T090000Z",
         "this event (the default): that one alone, not the series"
     );
-    let chronos::sync::poller::WriteOp::Patch { etag, .. } = &w.op else {
+    let calzero::sync::poller::WriteOp::Patch { etag, .. } = &w.op else {
         panic!("{:?}", w.op)
     };
     assert_eq!(etag.as_deref(), Some("\"m3\""));
@@ -3667,7 +3667,7 @@ fn this_event_of_a_series_is_answered_on_its_own_instance(cx: &mut TestAppContex
     h.cx.run_until_parked();
     let w = next_write(&mut h);
     assert_eq!(w.event_id, "weekly_20261119T090000Z", "the instance");
-    let chronos::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
         panic!("{:?}", w.op)
     };
     let me = changes["attendees"]
@@ -3678,7 +3678,7 @@ fn this_event_of_a_series_is_answered_on_its_own_instance(cx: &mut TestAppContex
         .unwrap()
         .clone();
     assert_eq!(me["responseStatus"], "declined");
-    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
     assert!(
         h.read(|v| v.invites.list.is_empty()),
         "answered: out of the list until its next event is read"
@@ -3701,7 +3701,7 @@ fn the_bar_answers_an_event_of_a_week_not_shown(cx: &mut TestAppContext) {
     h.store_put(cal, weekly);
     h.reload();
     let (tx, rx) = async_channel::bounded(1);
-    let request = chronos::control::Request::Answer {
+    let request = calzero::control::Request::Answer {
         calendar: cal.number(),
         event_id: "later_20261217T090000Z".into(),
         response: "accepted",
@@ -3716,10 +3716,10 @@ fn the_bar_answers_an_event_of_a_week_not_shown(cx: &mut TestAppContext) {
     h.cx.run_until_parked();
     let w = next_write(&mut h);
     assert_eq!(w.event_id, "later_20261217T090000Z", "that event alone");
-    assert_eq!(w.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
     // One that does not exist says so.
     let (tx, rx) = async_channel::bounded(1);
-    let request = chronos::control::Request::Answer {
+    let request = calzero::control::Request::Answer {
         calendar: cal.number(),
         event_id: "nothing".into(),
         response: "accepted",
@@ -3745,14 +3745,14 @@ fn p_pins_the_person_and_says_when_only_free_busy_is_shared(cx: &mut TestAppCont
         panic!("expected a calendar-list change");
     };
     assert_eq!(change.calendar_id, "pat@example.com");
-    assert!(matches!(change.op, chronos::sync::poller::ListOp::Pin));
+    assert!(matches!(change.op, calzero::sync::poller::ListOp::Pin));
     assert!(h.commands.try_recv().is_err(), "one change");
     let message =
         |h: &mut Harness| h.read(|v| v.people.side.as_ref().and_then(|s| s.message.clone()));
     assert!(message(&mut h).unwrap().starts_with("Adding"));
 
     // Google's answer: no calendar shared. Nothing was added; the dialog says so.
-    let answer = Err(chronos::sync::Error::NotShared {
+    let answer = Err(calzero::sync::Error::NotShared {
         calendar_id: "pat@example.com".into(),
     });
     h.cx.update(|_, cx| {
@@ -3795,7 +3795,7 @@ fn an_event_made_on_the_grid_beside_a_teammate_invites_them(cx: &mut TestAppCont
     assert!(h.read(|v| v.ask.is_some()), "asked about the invitation");
     h.keys("enter");
     let insert = next_insert(&mut h);
-    assert_eq!(insert.send, chronos::google::write::SendUpdates::None);
+    assert_eq!(insert.send, calzero::google::write::SendUpdates::None);
     let event = body(&insert);
     assert_eq!(event["attendees"][1]["email"], "pat@example.com");
     assert_eq!(
@@ -3821,11 +3821,11 @@ fn a_new_meeting_starts_late_and_ends_early_as_set(cx: &mut TestAppContext) {
     let span = |h: &mut Harness| {
         h.read(|v| {
             v.draft.as_ref().and_then(|d| match &d.time {
-                chronos::view::create::DraftTime::Timed { start, end } => Some((
+                calzero::view::create::DraftTime::Timed { start, end } => Some((
                     start.minute(),
                     (end.timestamp().as_second() - start.timestamp().as_second()) / 60,
                 )),
-                chronos::view::create::DraftTime::AllDay { .. } => None,
+                calzero::view::create::DraftTime::AllDay { .. } => None,
             })
         })
     };
@@ -3852,7 +3852,7 @@ fn a_meeting_on_a_personal_calendar_gets_no_call_when_set_to_work_only(cx: &mut 
     h.keys("ctrl-, down down down down down right escape");
     assert_eq!(
         h.read(|v| v.prefs.auto_meet),
-        chronos::view::prefs::AutoMeet::WorkOnly
+        calzero::view::prefs::AutoMeet::WorkOnly
     );
     h.keys("f");
     h.cx.simulate_input("pat@example.com");
@@ -3951,7 +3951,7 @@ fn the_card_asks_who_the_guests_are_and_shows_their_names(cx: &mut TestAppContex
     // Every search worker (contacts, other contacts, directory) is asked.
     let ids: Vec<u64> = std::iter::from_fn(|| asks.try_recv().ok())
         .filter_map(|a| match a {
-            chronos::lookup::Ask::Identify { id, emails } => {
+            calzero::lookup::Ask::Identify { id, emails } => {
                 assert!(emails.contains(&"pat@example.com".to_owned()), "{emails:?}");
                 Some(id)
             }
@@ -3963,9 +3963,9 @@ fn the_card_asks_who_the_guests_are_and_shows_their_names(cx: &mut TestAppContex
     h.cx.update(|_, cx| {
         h.view.update(cx, |v, cx| {
             v.on_answer(
-                chronos::lookup::Answer::Identified {
+                calzero::lookup::Answer::Identified {
                     id,
-                    people: vec![chronos::people::Person {
+                    people: vec![calzero::people::Person {
                         email: "pat@example.com".into(),
                         name: Some("Pat Smith".into()),
                         photo: None,
@@ -3990,7 +3990,7 @@ fn the_card_asks_who_the_guests_are_and_shows_their_names(cx: &mut TestAppContex
     h.cx.run_until_parked();
     assert!(
         std::iter::from_fn(|| asks.try_recv().ok())
-            .all(|a| !matches!(a, chronos::lookup::Ask::Identify { .. })),
+            .all(|a| !matches!(a, calzero::lookup::Ask::Identify { .. })),
         "asked once a session"
     );
 }

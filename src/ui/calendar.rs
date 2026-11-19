@@ -6,20 +6,20 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use async_channel::Sender;
-use chronos::store::CalendarKey;
-use chronos::sync::PassOutcome;
-use chronos::sync::poller::Update;
-use chronos::sync::schedule::{AccountState, Activity, PollConfig, Target};
-use chronos::view::accounts::AccountsDialog;
-use chronos::view::color::next_in_palette;
-use chronos::view::density::Lane;
-use chronos::view::goto;
-use chronos::view::list::{move_within_account, step_selection};
-use chronos::view::pan::Pan;
-use chronos::view::period::{Period, ViewKind};
-use chronos::view::prefs::Prefs;
-use chronos::view::selection::{EventKey, Selection};
-use chronos::view::zones::Zones;
+use calzero::store::CalendarKey;
+use calzero::sync::PassOutcome;
+use calzero::sync::poller::Update;
+use calzero::sync::schedule::{AccountState, Activity, PollConfig, Target};
+use calzero::view::accounts::AccountsDialog;
+use calzero::view::color::next_in_palette;
+use calzero::view::density::Lane;
+use calzero::view::goto;
+use calzero::view::list::{move_within_account, step_selection};
+use calzero::view::pan::Pan;
+use calzero::view::period::{Period, ViewKind};
+use calzero::view::prefs::Prefs;
+use calzero::view::selection::{EventKey, Selection};
+use calzero::view::zones::Zones;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -53,7 +53,7 @@ pub struct CalendarView {
     pub(super) list_focus: FocusHandle,
     /// The zone the views are drawn in: the primary one of `zones`.
     pub(super) zone: TimeZone,
-    /// The system's zone, which [`chronos::view::zones::LOCAL`] stands for.
+    /// The system's zone, which [`calzero::view::zones::LOCAL`] stands for.
     pub(super) system_zone: TimeZone,
     /// The system's zone changed to this one: the toolbar asks (`zones.rs`).
     pub(super) zone_offer: Option<TimeZone>,
@@ -176,13 +176,13 @@ pub struct CalendarView {
     pub(super) inbox: Option<super::inbox::InboxDialog>,
     /// Reminders shown and snoozed (`notify.rs`).
     pub(super) reminders: super::notify::Reminders,
-    /// The rendering benchmark, when `CHRONOS_BENCH` asks for one.
+    /// The rendering benchmark, when `CALZERO_BENCH` asks for one.
     pub(super) bench: Option<super::bench::Bench>,
     /// Writes the bar asked for (`control.rs`), whose failure is said on
     /// the desktop.
     pub(super) outside_writes: std::collections::HashSet<u64>,
     /// The events `Ctrl+C`/`Ctrl+X` kept (`clip.rs`).
-    pub(super) clipboard: Vec<chronos::view::occurrence::Occurrence>,
+    pub(super) clipboard: Vec<calzero::view::occurrence::Occurrence>,
     /// The day and exact minute under the mouse on the grid, for `Ctrl+V`.
     pub(super) cursor: Option<(Date, f64)>,
     pub(super) _series_tasks: Vec<Task<()>>,
@@ -481,7 +481,7 @@ impl CalendarView {
             // The network back, or the machine awake: everything polled.
             let waking = cx
                 .background_executor()
-                .spawn(chronos::sync::wake::watch(commands.clone()));
+                .spawn(calzero::sync::wake::watch(commands.clone()));
             let adding = cx.background_executor().spawn(data::add_accounts(
                 opened.accounts.clone(),
                 commands.clone(),

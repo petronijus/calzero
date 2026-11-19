@@ -9,16 +9,16 @@
 //! "All events" moves the series' master by the same amount as the
 //! instance (and gives it the instance's new length); "this and
 //! following" ends the series before the instance and starts a new one
-//! there with the rest (`chronos::view::edit::cut_series`). Both read the
+//! there with the rest (`calzero::view::edit::cut_series`). Both read the
 //! master's stored version first, off the UI thread, and send `If-Match`
 //! with it.
 
-use chronos::event::{EventTime, OriginalStart};
-use chronos::google::write::{SendUpdates, new_event_id};
-use chronos::sync::poller::WriteOp;
-use chronos::view::edit::{self, CutError, Target};
-use chronos::view::occurrence::Occurrence;
-use chronos::view::selection::EventKey;
+use calzero::event::{EventTime, OriginalStart};
+use calzero::google::write::{SendUpdates, new_event_id};
+use calzero::sync::poller::WriteOp;
+use calzero::view::edit::{self, CutError, Target};
+use calzero::view::occurrence::Occurrence;
+use calzero::view::selection::EventKey;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -202,7 +202,7 @@ impl CalendarView {
             ""
         };
         let when = match &meeting.time {
-            chronos::event::EventTime::Timed { start, end, .. } => {
+            calzero::event::EventTime::Timed { start, end, .. } => {
                 let (a, b) = (
                     start.to_zoned(self.zone.clone()),
                     end.to_zoned(self.zone.clone()),
@@ -224,7 +224,7 @@ impl CalendarView {
                     )
                 }
             }
-            chronos::event::EventTime::AllDay { start, .. } => {
+            calzero::event::EventTime::AllDay { start, .. } => {
                 format!("{} · all day", start.strftime("%a %-d %b"))
             }
         };
@@ -457,7 +457,7 @@ impl CalendarView {
         if series.is_empty() {
             return;
         }
-        let wanted: Vec<(chronos::store::CalendarKey, String)> =
+        let wanted: Vec<(calzero::store::CalendarKey, String)> =
             series.iter().map(|i| (i.t.cal, master_id(&i.t))).collect();
         let task = cx.spawn(async move |this, cx| {
             let masters = cx
@@ -694,7 +694,7 @@ impl CalendarView {
         if series.is_empty() {
             return;
         }
-        let wanted: Vec<(chronos::store::CalendarKey, String)> = series
+        let wanted: Vec<(calzero::store::CalendarKey, String)> = series
             .iter()
             .map(|(_, _, t)| (t.cal, master_id(t)))
             .collect();
@@ -943,7 +943,7 @@ impl CalendarView {
             panel = panel.child(
                 div()
                     .text_color(p.muted)
-                    .child("It repeats by a rule chronos cannot show instance by instance: this changes every event of it."),
+                    .child("It repeats by a rule calzero cannot show instance by instance: this changes every event of it."),
             );
         }
         let answering = matches!(ask.asked, Asked::Answer(_));
@@ -1031,7 +1031,7 @@ impl CalendarView {
 #[allow(clippy::too_many_arguments)]
 fn split(
     key: &EventKey,
-    cal: chronos::store::CalendarKey,
+    cal: calzero::store::CalendarKey,
     master_id: &str,
     master_etag: Option<String>,
     cut: Vec<String>,

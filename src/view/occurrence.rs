@@ -260,7 +260,7 @@ pub fn occurrences(
     Ok(out)
 }
 
-/// Whether chronos shows a calendar: as the user set it here, else as
+/// Whether calzero shows a calendar: as the user set it here, else as
 /// Google's grid does (selected, not hidden).
 pub fn is_shown(c: &StoredCalendar) -> bool {
     c.prefs.shown.unwrap_or(c.entry.selected && !c.entry.hidden)

@@ -1,4 +1,4 @@
-# chronos
+# calzero
 
 A native, keyboard-first Google Calendar client for the Linux desktop. It
 is built to stay open all day: dense week and day views that show as much
@@ -65,7 +65,7 @@ just run       # run the app
 - **Sign-in:** OAuth 2.0 for installed apps (loopback redirect + PKCE);
   tokens live in the Secret Service keyring. Guest suggestions use the
   contacts, other-contacts and directory read scopes; the consent screen
-  lets each be declined, and chronos then skips that source.
+  lets each be declined, and calzero then skips that source.
 
 ## Layout
 

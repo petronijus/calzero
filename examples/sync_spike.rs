@@ -1,21 +1,21 @@
 //! Phase 1 spike: sync real accounts into the local store with
-//! `chronos::sync`, twice — the first run is a full sync (or incremental if
+//! `calzero::sync`, twice — the first run is a full sync (or incremental if
 //! the store already has tokens), the second shows what a poll costs.
 //!
 //!   just sync-spike                      # every account already in the store
 //!   just sync-spike someone@example.com  # accounts signed in with sign-in-spike
 //!
-//! Uses the app's store (`$XDG_DATA_HOME/chronos/chronos.sqlite3`) and the
+//! Uses the app's store (`$XDG_DATA_HOME/calzero/calzero.sqlite3`) and the
 //! refresh tokens `just sign-in-spike` put into the keyring. Prints counts
 //! and timings per calendar; never a token or an event's content.
 
 use std::time::Instant;
 
-use chronos::auth::{ClientKind, OAuthClient};
-use chronos::google::GoogleCalendar;
-use chronos::secrets::TokenStore;
-use chronos::store::Store;
-use chronos::sync::{self, AccountSync, PassOutcome};
+use calzero::auth::{ClientKind, OAuthClient};
+use calzero::google::GoogleCalendar;
+use calzero::secrets::TokenStore;
+use calzero::store::Store;
+use calzero::sync::{self, AccountSync, PassOutcome};
 use jiff::{ToSpan, Zoned};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -29,6 +29,9 @@ fn main() {
 }
 
 async fn run(emails: Vec<String>) -> Result<(), BoxError> {
+    // A store from before the rename moves first, as the app's first start
+    // would move it; a fresh one made here would leave it behind.
+    calzero::legacy::prepare().map_err(|r| r.to_string())?;
     let path = Store::default_path()?;
     let mut store = Store::open(&path)?;
     println!("store: {}", path.display());

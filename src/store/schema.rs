@@ -12,7 +12,7 @@
 //! - A migration may only derive data from what is stored (the `raw` JSON
 //!   columns keep everything Google sent, so new typed columns can be
 //!   filled from them); it never needs the network.
-//! - A database written by a newer chronos (higher version) is refused,
+//! - A database written by a newer calzero (higher version) is refused,
 //!   never downgraded.
 
 /// Version 1: accounts, their calendar lists with the per-calendar sync
@@ -165,7 +165,7 @@ ALTER TABLE events ADD COLUMN guests_can_modify INTEGER NOT NULL DEFAULT 0
     CHECK (guests_can_modify IN (0, 1));
 ALTER TABLE events ADD COLUMN guests INTEGER NOT NULL DEFAULT 0 CHECK (guests >= 0);
 ALTER TABLE events ADD COLUMN color_id TEXT;
--- Which version of chronos's reading made the derived columns (0: one
+-- Which version of calzero's reading made the derived columns (0: one
 -- before this column); a row from an older one is read again.
 ALTER TABLE events ADD COLUMN derived INTEGER NOT NULL DEFAULT 0;
 

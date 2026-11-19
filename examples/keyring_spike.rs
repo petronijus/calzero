@@ -1,5 +1,5 @@
 //! Phase 0 spike: store, read and delete a refresh token in the real
-//! Secret Service keyring through `chronos::secrets`, on GPUI's own
+//! Secret Service keyring through `calzero::secrets`, on GPUI's own
 //! background executor (no second async runtime).
 //!
 //!   cargo run --example keyring_spike
@@ -7,7 +7,7 @@
 //! Uses the account `keyring-spike@example.invalid` and a dummy token, and
 //! deletes the item again at the end; the real accounts are never touched.
 
-use chronos::secrets::{RefreshToken, TokenStore};
+use calzero::secrets::{RefreshToken, TokenStore};
 use gpui_kit::*;
 
 const ACCOUNT: &str = "keyring-spike@example.invalid";
@@ -23,7 +23,7 @@ fn main() {
                     let read = store.load(ACCOUNT).await?;
                     store.delete(ACCOUNT).await?;
                     let after = store.load(ACCOUNT).await?;
-                    Ok::<_, chronos::secrets::Error>((read == Some(dummy), after.is_none()))
+                    Ok::<_, calzero::secrets::Error>((read == Some(dummy), after.is_none()))
                 })
                 .await;
             match result {

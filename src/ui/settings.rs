@@ -5,8 +5,8 @@
 //! choose a row, `←`/`→` (or `Enter`, `Space`) change it, `Esc` closes.
 //! A change applies at once and is stored with the other preferences.
 
-use chronos::view::clock::Clock;
-use chronos::view::prefs::{AutoMeet, DEFAULT_LENGTHS, TRIMS, Theme};
+use calzero::view::clock::Clock;
+use calzero::view::prefs::{AutoMeet, DEFAULT_LENGTHS, TRIMS, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::civil::Weekday;
@@ -143,7 +143,7 @@ impl CalendarView {
                 .copied()
                 .unwrap_or(self.period.start())
         };
-        let p = chronos::view::period::Period::containing(
+        let p = calzero::view::period::Period::containing(
             self.period.kind(),
             anchor,
             self.prefs.week_start,

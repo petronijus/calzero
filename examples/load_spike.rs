@@ -8,8 +8,8 @@
 
 use std::time::Instant;
 
-use chronos::store::Store;
-use chronos::view::occurrence::{occurrences, shown_calendars};
+use calzero::store::Store;
+use calzero::view::occurrence::{occurrences, shown_calendars};
 use jiff::{ToSpan, Zoned};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

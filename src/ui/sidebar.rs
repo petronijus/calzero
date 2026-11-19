@@ -1,7 +1,7 @@
 //! The sidebar (`` ` ``): a mini month to jump to a day, and the calendar
 //! list of each account, where calendars are shown or hidden, coloured,
 //! reordered and one is made the default for new events. All of it is
-//! chronos's own view; nothing here is sent to Google.
+//! calzero's own view; nothing here is sent to Google.
 //!
 //! Keyboard (when the list has focus, `Tab` from the grid): arrows or
 //! `J`/`K` select, `Space` shows or hides, `C` cycles the colour,
@@ -11,9 +11,9 @@
 //! calendar shows their portrait; the bin on a row's hover removes it. An account's
 //! name, and "Accounts…" under the list, open the accounts dialog (`A`).
 
-use chronos::sync::schedule::AccountState;
-use chronos::view::color::{CALENDAR_PALETTE, Rgb};
-use chronos::view::period::{Period, ViewKind};
+use calzero::sync::schedule::AccountState;
+use calzero::view::color::{CALENDAR_PALETTE, Rgb};
+use calzero::view::period::{Period, ViewKind};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::ToSpan;
@@ -374,7 +374,7 @@ fn calendar_list(
 /// colour back when it has an override.
 fn palette_row(
     i: usize,
-    key: chronos::store::CalendarKey,
+    key: calzero::store::CalendarKey,
     overridden: bool,
     remove: Option<bool>,
     p: &Palette,

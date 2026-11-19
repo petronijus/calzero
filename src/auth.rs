@@ -33,7 +33,7 @@ const AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 const REVOKE_ENDPOINT: &str = "https://oauth2.googleapis.com/revoke";
 
-/// Read and write events, the only scope chronos cannot work without.
+/// Read and write events, the only scope calzero cannot work without.
 pub const SCOPE_CALENDAR: &str = "https://www.googleapis.com/auth/calendar";
 
 /// Everything the plan needs, asked for in one consent: identity (to know
@@ -124,18 +124,18 @@ impl OAuthClient {
 
     /// The client compiled into this build, from the environment at build
     /// time (`tools/dev/with-oauth.sh` reads them from 1Password):
-    /// `CHRONOS_GOOGLE_PERSONAL_CLIENT_ID` / `_SECRET` and
-    /// `CHRONOS_GOOGLE_ACME_CLIENT_ID` / `_SECRET`. A build without them
+    /// `CALZERO_GOOGLE_PERSONAL_CLIENT_ID` / `_SECRET` and
+    /// `CALZERO_GOOGLE_ACME_CLIENT_ID` / `_SECRET`. A build without them
     /// still runs; it just cannot sign that kind of account in.
     pub fn built_in(kind: ClientKind) -> Result<Self, Error> {
         let (id, secret) = match kind {
             ClientKind::Personal => (
-                option_env!("CHRONOS_GOOGLE_PERSONAL_CLIENT_ID"),
-                option_env!("CHRONOS_GOOGLE_PERSONAL_CLIENT_SECRET"),
+                option_env!("CALZERO_GOOGLE_PERSONAL_CLIENT_ID"),
+                option_env!("CALZERO_GOOGLE_PERSONAL_CLIENT_SECRET"),
             ),
             ClientKind::Acme => (
-                option_env!("CHRONOS_GOOGLE_ACME_CLIENT_ID"),
-                option_env!("CHRONOS_GOOGLE_ACME_CLIENT_SECRET"),
+                option_env!("CALZERO_GOOGLE_ACME_CLIENT_ID"),
+                option_env!("CALZERO_GOOGLE_ACME_CLIENT_SECRET"),
             ),
         };
         match (id, secret) {
@@ -213,7 +213,7 @@ impl fmt::Debug for AccessToken {
 /// Who signed in, from the ID token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
-    /// The verified e-mail address: the account's key everywhere in chronos.
+    /// The verified e-mail address: the account's key everywhere in calzero.
     pub email: String,
     /// The Workspace domain (`hd` claim); `None` for a consumer account.
     pub hosted_domain: Option<String>,
@@ -722,18 +722,18 @@ fn serve_redirect(mut stream: TcpStream, state: &str) -> Redirect {
         Redirect::Code(_) => (
             "200 OK",
             "Signed in",
-            "chronos is signed in. You can close this tab.",
+            "calzero is signed in. You can close this tab.",
         ),
         Redirect::Denied(_) => (
             "200 OK",
             "Sign-in cancelled",
-            "Google did not grant access. Go back to chronos to try again.",
+            "Google did not grant access. Go back to calzero to try again.",
         ),
         Redirect::Ignored => ("404 Not Found", "Not found", "Nothing here."),
     };
     let body = format!(
         "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
-         <title>chronos: {title}</title>\
+         <title>calzero: {title}</title>\
          <body style=\"font:16px system-ui;margin:3em;color-scheme:light dark\">\
          <h1 style=\"font-size:1.4em\">{title}</h1><p>{text}</p></body></html>"
     );

@@ -2,10 +2,10 @@
 //! events (the event's own, else its calendar's default) is a desktop
 //! notification when it comes due, and a meeting with a call gets one a
 //! minute before it starts. The notification offers Join (when there is
-//! a call), Snooze (five minutes) and Open (the event in chronos).
+//! a call), Snooze (five minutes) and Open (the event in calzero).
 //!
 //! What is due is worked out off the UI thread every half minute
-//! (`Library::reminders`, `chronos::upcoming::fires`); a reminder that
+//! (`Library::reminders`, `calzero::upcoming::fires`); a reminder that
 //! came due while the machine slept is dropped after ten minutes. The
 //! notification is `notify-send`, run on a thread of its own that waits
 //! for the button pressed; titles go to it as arguments, never through a
@@ -15,8 +15,8 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use async_channel::Sender;
-use chronos::upcoming::fires;
-use chronos::view::selection::EventKey;
+use calzero::upcoming::fires;
+use calzero::view::selection::EventKey;
 use gpui_kit::*;
 use jiff::{Span, Timestamp};
 
@@ -161,7 +161,7 @@ fn notify(r: &Reminder, now: Timestamp, zone: &jiff::tz::TimeZone, pressed: Send
         )
     };
     let mut args: Vec<String> = vec![
-        "--app-name=chronos".into(),
+        "--app-name=calzero".into(),
         "--icon=x-office-calendar".into(),
         "--category=calendar".into(),
     ];
@@ -175,7 +175,7 @@ fn notify(r: &Reminder, now: Timestamp, zone: &jiff::tz::TimeZone, pressed: Send
     args.push(escape(&when));
     let r = r.clone();
     let spawned = std::thread::Builder::new()
-        .name("chronos-notify".into())
+        .name("calzero-notify".into())
         .spawn(move || {
             let Ok(out) = std::process::Command::new("notify-send")
                 .args(&args)
@@ -195,27 +195,29 @@ fn notify(r: &Reminder, now: Timestamp, zone: &jiff::tz::TimeZone, pressed: Send
             }
         });
     if let Err(e) = spawned {
-        eprintln!("chronos: cannot show a reminder: {e}");
+        eprintln!("calzero: cannot show a reminder: {e}");
     }
 }
 
 /// A plain notification, no buttons (an error the user is not looking at
-/// chronos to see); off the UI thread.
-pub fn tell(text: &str) {
+/// calzero to see); off the UI thread. The thread it runs on comes back
+/// for a caller that is about to exit and must wait for it.
+pub fn tell(text: &str) -> Option<std::thread::JoinHandle<()>> {
     let text = escape(text);
-    let _ = std::thread::Builder::new()
-        .name("chronos-notify".into())
+    std::thread::Builder::new()
+        .name("calzero-notify".into())
         .spawn(move || {
             let _ = std::process::Command::new("notify-send")
                 .args([
-                    "--app-name=chronos",
+                    "--app-name=calzero",
                     "--urgency=critical",
                     "--",
-                    "chronos",
+                    "calzero",
                     &text,
                 ])
                 .status();
-        });
+        })
+        .ok()
 }
 
 /// Text for a notification body, which a daemon may read as markup.

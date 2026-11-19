@@ -732,7 +732,7 @@ impl Repeat {
 
 /// `recurrence` from a custom text: RFC 5545 lines, one per line or
 /// separated by `;` before each `RRULE:`/`EXDATE`/`RDATE` name. `None`
-/// when chronos cannot read them (so it never sends a rule it would not
+/// when calzero cannot read them (so it never sends a rule it would not
 /// show).
 pub fn recurrence_from(text: &str) -> Option<Vec<String>> {
     let lines: Vec<String> = text

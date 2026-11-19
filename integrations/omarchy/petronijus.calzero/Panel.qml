@@ -5,20 +5,20 @@ import Quickshell
 import qs.Commons
 import qs.Ui
 
-// chronos in the Omarchy bar: the meeting on now, or the next one, as a
+// calzero in the Omarchy bar: the meeting on now, or the next one, as a
 // line of text ("10:00 Sync · in 12 min"); urgent when it starts within a
 // quarter of an hour. The panel lists the coming meetings with their call
 // and, for an invitation not answered yet, Yes/No/Maybe.
 //
-// Bar text: left = panel, right = chronos's window, middle = join the call
+// Bar text: left = panel, right = calzero's window, middle = join the call
 // of the meeting on now or next.
-// Panel keys: j/k move, Enter = join the row's call (else open chronos),
+// Panel keys: j/k move, Enter = join the row's call (else open calzero),
 // y/n/m answer the row's invitation (this event), Shift+Y/N/M answer every
-// event of its series, o = open chronos, Esc closes.
+// event of its series, o = open calzero, Esc closes.
 Panel {
   id: root
-  moduleName: "petronijus.chronos"
-  ipcTarget: "petronijus.chronos"
+  moduleName: "petronijus.calzero"
+  ipcTarget: "petronijus.calzero"
   manageIpc: false
 
   readonly property color foreground: bar ? bar.foreground : Color.foreground
@@ -93,7 +93,7 @@ Panel {
     foreground: root.next && root.next.class === "soon" ? root.urgent
       : root.next && root.next.class === "now" ? root.accent
       : root.barForeground
-    tooltipText: calendar.lastError !== "" ? "chronos — " + calendar.lastError
+    tooltipText: calendar.lastError !== "" ? "calzero — " + calendar.lastError
       : (root.next && root.next.tooltip ? String(root.next.tooltip) : "No meeting ahead")
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) calendar.openApp()
@@ -147,7 +147,7 @@ Panel {
 
           PanelHero {
             width: parent.width
-            title: "chronos"
+            title: "calzero"
             meta: root.meetings.length === 0 ? "No meeting ahead" : root.line
             foreground: root.foreground
             fontFamily: root.fontFamily
@@ -187,7 +187,7 @@ Panel {
           Text {
             textFormat: Text.PlainText
             width: parent.width
-            text: "Enter joins · y/n/m answers · Shift: all events · o opens chronos"
+            text: "Enter joins · y/n/m answers · Shift: all events · o opens calzero"
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption

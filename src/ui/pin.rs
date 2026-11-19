@@ -8,10 +8,10 @@
 //! A calendar leaves the store when the list read after the removal no
 //! longer has it, never on this module's word.
 
-use chronos::people::Found;
-use chronos::store::CalendarKey;
-use chronos::sync;
-use chronos::sync::poller::{Command, ListChange, ListOp};
+use calzero::people::Found;
+use calzero::store::CalendarKey;
+use calzero::sync;
+use calzero::sync::poller::{Command, ListChange, ListOp};
 use gpui_kit::*;
 
 use super::calendar::CalendarView;

@@ -1,4 +1,4 @@
-//! chronos — a native, keyboard-first Google Calendar client for the Linux
+//! calzero — a native, keyboard-first Google Calendar client for the Linux
 //! desktop. The library holds everything that can be tested without a
 //! window; `main.rs` only starts the app.
 
@@ -12,6 +12,7 @@ pub mod google;
 mod http;
 pub mod ics;
 pub mod layout;
+pub mod legacy;
 pub mod lookup;
 pub mod people;
 pub mod recurrence;

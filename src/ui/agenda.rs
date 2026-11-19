@@ -1,11 +1,11 @@
 //! The agenda (`L`): the shown period's days as a list, each with its
-//! events (`chronos::view::agenda`). It follows the period (`J`/`K`, `T`,
+//! events (`calzero::view::agenda`). It follows the period (`J`/`K`, `T`,
 //! go to date), and an event is selected, opened and changed as on the
 //! grid; a view key (`W`, `M`, `1`–`9`) goes back to the grid.
 
-use chronos::event::EventTime;
-use chronos::view::agenda::by_day;
-use chronos::view::occurrence::Occurrence;
+use calzero::event::EventTime;
+use calzero::view::agenda::by_day;
+use calzero::view::occurrence::Occurrence;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 

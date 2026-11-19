@@ -1,6 +1,6 @@
-//! The running chronos, from outside: a Unix socket in the user's runtime
-//! directory (`$XDG_RUNTIME_DIR/chronos.sock`, owner-only like the
-//! directory) through which a second `chronos` shows the running window
+//! The running calzero, from outside: a Unix socket in the user's runtime
+//! directory (`$XDG_RUNTIME_DIR/calzero.sock`, owner-only like the
+//! directory) through which a second `calzero` shows the running window
 //! instead of opening another, and the bar answers an invitation.
 //!
 //! One request per connection, one line each way. A request names what to
@@ -92,18 +92,18 @@ pub fn response(word: &str) -> Option<&'static str> {
 /// its owner can enter); `None` without one, and then there is no single
 /// instance.
 pub fn socket_path() -> Option<PathBuf> {
-    runtime_dir().map(|d| d.join("chronos.sock"))
+    runtime_dir().map(|d| d.join("calzero.sock"))
 }
 
-/// The lock a running chronos holds for its lifetime (see
+/// The lock a running calzero holds for its lifetime (see
 /// [`socket_path`]).
 pub fn lock_path() -> Option<PathBuf> {
-    runtime_dir().map(|d| d.join("chronos.lock"))
+    runtime_dir().map(|d| d.join("calzero.lock"))
 }
 
 /// `XDG_RUNTIME_DIR` when it is what it should be: absolute, the user's
 /// own, and closed to everyone else (mode 0700).
-fn runtime_dir() -> Option<PathBuf> {
+pub(crate) fn runtime_dir() -> Option<PathBuf> {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
     if !dir.is_absolute() {

@@ -1,6 +1,6 @@
 //! The GPUI app: one window with the calendar views. Views map state to
 //! elements and input to actions; the logic they use lives in the library
-//! (`chronos::view`), the data comes from [`data`].
+//! (`calzero::view`), the data comes from [`data`].
 
 mod accounts;
 mod agenda;
@@ -64,7 +64,7 @@ pub const ACCOUNTS_CONTEXT: &str = "Accounts";
 pub const PEOPLE_FIELD_CONTEXT: &str = "PeopleField";
 
 actions!(
-    chronos,
+    calzero,
     [
         ShowDay,
         ShowDays2,
@@ -469,7 +469,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", CloseQuickAdd, Some("QuickAdd > Input")),
         KeyBinding::new("ctrl-f", SearchEvents, None),
         // A text field has its own Ctrl+F (find in the text): the event
-        // search wins, the way Ctrl+F works everywhere else in chronos.
+        // search wins, the way Ctrl+F works everywhere else in calzero.
         KeyBinding::new("ctrl-f", SearchEvents, Some("Input")),
         KeyBinding::new("up", SearchUp, search_field),
         KeyBinding::new("down", SearchDown, search_field),
@@ -513,26 +513,54 @@ fn key_bindings() -> Vec<KeyBinding> {
 
 pub use control::{join, print_next};
 
-/// Starts the app and blocks until it quits. When a chronos already runs,
-/// its window comes forward instead and this one ends at once.
-pub fn run() {
-    // One chronos: the lock says whether another runs; then this one only
+/// Starts the app and blocks until it quits; the process's exit code.
+/// When a calzero already runs, its window comes forward instead and this
+/// one ends at once.
+pub fn run() -> i32 {
+    // One calzero: the lock says whether another runs; then this one only
     // brings that one's window forward (it may still be starting).
     let _lock = match control::lock() {
         Ok(lock) => lock,
         Err(()) => {
             for _ in 0..50 {
-                if chronos::control::send(&chronos::control::Request::Show).is_ok_and(|a| a == "ok")
+                if calzero::control::send(&calzero::control::Request::Show).is_ok_and(|a| a == "ok")
                 {
-                    return;
+                    return 0;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            eprintln!("chronos: another chronos runs but does not answer");
-            return;
+            eprintln!("calzero: another calzero runs but does not answer");
+            return 1;
         }
     };
-    // The socket other chronos processes and the bar reach this one by.
+    // An install from before the rename: its store and cache move to
+    // calzero's places, never under a chronos that still has them open.
+    // Starting on an empty store instead would hide the local state the
+    // former one holds; nothing is deleted, so a later start finishes it.
+    match calzero::legacy::prepare() {
+        Ok(moved) => {
+            if moved.store {
+                eprintln!("calzero: moved the store from chronos");
+            }
+            if let Some(stranded) = moved.stranded {
+                // Not a reason to stop: calzero has its own store.
+                let why = format!(
+                    "chronos' store stays at {}: calzero already has a store of its own",
+                    stranded.display()
+                );
+                eprintln!("calzero: {why}");
+                notify::tell(&why);
+            }
+        }
+        Err(refusal) => {
+            eprintln!("calzero: {refusal}");
+            if let Some(shown) = notify::tell(&refusal.to_string()) {
+                let _ = shown.join();
+            }
+            return 1;
+        }
+    }
+    // The socket other calzero processes and the bar reach this one by.
     let requests = control::listen();
     // Reads /etc/localtime and the zone file: before the UI loop starts.
     let zone = jiff::tz::TimeZone::system();
@@ -549,9 +577,9 @@ pub fn run() {
             let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                app_id: Some("chronos".into()),
+                app_id: Some("calzero".into()),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("chronos".into()),
+                    title: Some("calzero".into()),
                     // macOS: no system bar; the toolbar is the titlebar.
                     appears_transparent: style::TOOLBAR_IS_TITLEBAR,
                     traffic_light_position: style::TOOLBAR_IS_TITLEBAR.then(|| {
@@ -592,9 +620,10 @@ pub fn run() {
                     }
                 }
                 Err(e) => {
-                    eprintln!("chronos: cannot open a window: {e}");
+                    eprintln!("calzero: cannot open a window: {e}");
                     cx.quit();
                 }
             }
         });
+    0
 }

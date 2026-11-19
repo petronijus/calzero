@@ -1,10 +1,10 @@
 //! The invite inbox (`I`): the invitations not answered yet, the next four
-//! months of the shown calendars (`chronos::view::inbox`). `↑`/`↓`
+//! months of the shown calendars (`calzero::view::inbox`). `↑`/`↓`
 //! choose, `Y`/`N`/`M` answer (for a series, after asking whether this
 //! event or all of them, as Google Calendar does), `Delete` puts one
 //! aside (nothing goes to Google), `Enter` shows the event, `Esc` closes.
 //! The toolbar counts them. Only what is new is listed
-//! (`chronos::view::inbox::Seen`): what already waited the first time,
+//! (`calzero::view::inbox::Seen`): what already waited the first time,
 //! and what was put aside, is not.
 //!
 //! The events are read off the UI thread: when the inbox opens, and after
@@ -15,9 +15,9 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use chronos::event::EventTime;
-use chronos::view::occurrence::Occurrence;
-use chronos::view::selection::EventKey;
+use calzero::event::EventTime;
+use calzero::view::occurrence::Occurrence;
+use calzero::view::selection::EventKey;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -38,7 +38,7 @@ const REFRESH: Duration = Duration::from_secs(60);
 pub struct Invites {
     pub list: Rc<Vec<Occurrence>>,
     /// What is not listed (see the module notes); `None` until read.
-    seen: Option<chronos::view::inbox::Seen>,
+    seen: Option<calzero::view::inbox::Seen>,
     read_at: Option<Instant>,
     task: Option<Task<()>>,
 }
@@ -71,7 +71,7 @@ impl CalendarView {
             let list = cx
                 .background_executor()
                 .spawn(async move {
-                    use chronos::view::inbox;
+                    use calzero::view::inbox;
                     let Ok(snapshot) = library.load(today, end, &zone, false) else {
                         return None;
                     };
@@ -184,7 +184,7 @@ impl CalendarView {
         let Some(seen) = &mut self.invites.seen else {
             return;
         };
-        seen.0.insert(chronos::view::inbox::invite_key(&o));
+        seen.0.insert(calzero::view::inbox::invite_key(&o));
         let seen = seen.clone();
         self.drop_invite(&o, true, cx);
         if let Some(library) = self.library.clone() {

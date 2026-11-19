@@ -1,11 +1,13 @@
 [package]
-name = "chronos"
+name = "calzero"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
 async-channel = "2.5.0"
 async-io = "2.6.0"
+# One keyring operation at a time (src/secrets.rs); oo7 and zbus pull it in already.
+async-lock = "3.5.0"
 base64 = "0.22"
 blocking = "1.7.0"
 form_urlencoded = "1.2.2"

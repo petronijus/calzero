@@ -5,13 +5,13 @@
 //!
 //! The rules are in the types, so a call site cannot forget them:
 //! - [`SendUpdates`] is a required argument without a default. Google's
-//!   own default for some calls e-mails the guests; chronos never relies on
+//!   own default for some calls e-mails the guests; calzero never relies on
 //!   it.
 //! - A change to an existing event carries the [`Etag`] it was made
 //!   against (`If-Match`). Google answers 412 when the event changed in
 //!   the meantime: that is [`ApiError::Conflict`], for the user to resolve,
 //!   never retried.
-//! - An insert carries an id chronos chose ([`new_event_id`]), so sending
+//! - An insert carries an id calzero chose ([`new_event_id`]), so sending
 //!   it twice cannot make two events: after a lost answer the repeat gets
 //!   409 and the event the first attempt created is fetched instead.
 //! - A patch, delete or move is repeated only after answers that mean

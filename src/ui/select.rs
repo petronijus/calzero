@@ -1,10 +1,10 @@
-//! Selecting events on the grid (see `chronos::view::selection`): a click
+//! Selecting events on the grid (see `calzero::view::selection`): a click
 //! selects an event alone, `Shift`/`Ctrl`-click adds or removes it, `X`
 //! toggles the one under the mouse, `N` and `B` step to the next and
 //! previous, `Ctrl+A` takes every event the period shows, `Shift`-drag on
 //! empty grid draws a box, `Esc` lets go. A selected event is drawn filled.
 
-use chronos::view::selection::{self, EventKey};
+use calzero::view::selection::{self, EventKey};
 use gpui_kit::*;
 use jiff::civil::Date;
 
@@ -139,7 +139,7 @@ impl CalendarView {
 /// `X`. The month's events; the time grid adds dragging to the same.
 pub(super) fn event_handlers(
     e: Div,
-    o: &chronos::view::occurrence::Occurrence,
+    o: &calzero::view::occurrence::Occurrence,
     cx: &mut Context<CalendarView>,
 ) -> Div {
     let (press, hover, menu) = (EventKey::of(o), EventKey::of(o), EventKey::of(o));

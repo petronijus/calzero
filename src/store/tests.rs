@@ -69,8 +69,8 @@ fn new_database_is_at_the_latest_version() {
 
 #[test]
 fn file_database_reopens_with_its_data_and_refuses_a_newer_schema() {
-    let dir = std::env::temp_dir().join(format!("chronos-store-{}", std::process::id()));
-    let path = dir.join("nested").join("chronos.sqlite3");
+    let dir = std::env::temp_dir().join(format!("calzero-store-{}", std::process::id()));
+    let path = dir.join("nested").join("calzero.sqlite3");
     {
         let mut s = Store::open(&path).unwrap();
         s.add_account(ACCOUNT).unwrap();
@@ -109,8 +109,8 @@ fn file_database_reopens_with_its_data_and_refuses_a_newer_schema() {
 
 #[test]
 fn settings_round_trip_and_survive_a_reopen() {
-    let dir = std::env::temp_dir().join(format!("chronos-settings-{}", std::process::id()));
-    let path = dir.join("chronos.sqlite3");
+    let dir = std::env::temp_dir().join(format!("calzero-settings-{}", std::process::id()));
+    let path = dir.join("calzero.sqlite3");
     {
         let mut s = Store::open(&path).unwrap();
         assert_eq!(s.setting("hours_per_screen").unwrap(), None);
@@ -125,9 +125,9 @@ fn settings_round_trip_and_survive_a_reopen() {
 
 #[test]
 fn a_version_1_database_gains_settings_and_keeps_its_data() {
-    let dir = std::env::temp_dir().join(format!("chronos-v1-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("calzero-v1-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("chronos.sqlite3");
+    let path = dir.join("calzero.sqlite3");
     {
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(schema::MIGRATIONS[0]).unwrap();
@@ -252,9 +252,9 @@ fn the_accounts_answer_is_stored_and_read_back() {
 
 #[test]
 fn version_3_derives_answers_from_stored_events() {
-    let dir = std::env::temp_dir().join(format!("chronos-v2-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("calzero-v2-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("chronos.sqlite3");
+    let path = dir.join("calzero.sqlite3");
     {
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(schema::MIGRATIONS[0]).unwrap();
@@ -315,8 +315,8 @@ fn version_3_derives_answers_from_stored_events() {
 
 #[test]
 fn a_read_snapshot_does_not_see_commits_made_during_it() {
-    let dir = std::env::temp_dir().join(format!("chronos-snapshot-{}", std::process::id()));
-    let path = dir.join("chronos.sqlite3");
+    let dir = std::env::temp_dir().join(format!("calzero-snapshot-{}", std::process::id()));
+    let path = dir.join("calzero.sqlite3");
     let mut reader = Store::open(&path).unwrap();
     let mut writer = Store::open(&path).unwrap();
     writer.add_account(ACCOUNT).unwrap();
@@ -365,11 +365,11 @@ fn data_path_follows_xdg_and_ignores_relative_paths() {
     };
     assert_eq!(
         data_path(env(&[("XDG_DATA_HOME", "/data"), ("HOME", "/home/p")])).unwrap(),
-        PathBuf::from("/data/chronos/chronos.sqlite3")
+        PathBuf::from("/data/calzero/calzero.sqlite3")
     );
     assert_eq!(
         data_path(env(&[("XDG_DATA_HOME", "rel"), ("HOME", "/home/p")])).unwrap(),
-        PathBuf::from("/home/p/.local/share/chronos/chronos.sqlite3")
+        PathBuf::from("/home/p/.local/share/calzero/calzero.sqlite3")
     );
     assert!(matches!(data_path(env(&[])), Err(Error::NoDataDir)));
 }
@@ -964,10 +964,10 @@ fn an_unreadable_exception_still_hides_its_instance() {
 #[test]
 fn an_existing_loose_data_directory_is_made_private() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("chronos-perm-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("calzero-perm-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = dir.join("chronos.sqlite3");
+    let path = dir.join("calzero.sqlite3");
     drop(Store::open(&path).unwrap());
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&dir), 0o700);
@@ -1082,9 +1082,9 @@ fn an_unchanged_or_older_version_leaves_the_stored_event_alone() {
 
 #[test]
 fn version_4_derives_edit_facts_from_stored_events() {
-    let dir = std::env::temp_dir().join(format!("chronos-v3-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("calzero-v3-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("chronos.sqlite3");
+    let path = dir.join("calzero.sqlite3");
     {
         let conn = Connection::open(&path).unwrap();
         for m in &schema::MIGRATIONS[..3] {

@@ -6,11 +6,11 @@
 //! once to this instance and nobody told. A drag that started with `Alt`
 //! leaves the events where they are and makes copies where it ends.
 
-use chronos::event::EventTime;
-use chronos::view::create::Snap;
-use chronos::view::edit::{self, Grip};
-use chronos::view::occurrence::Occurrence;
-use chronos::view::selection::EventKey;
+use calzero::event::EventTime;
+use calzero::view::create::Snap;
+use calzero::view::edit::{self, Grip};
+use calzero::view::occurrence::Occurrence;
+use calzero::view::selection::EventKey;
 use gpui_kit::*;
 use jiff::civil::Date;
 

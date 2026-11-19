@@ -3,14 +3,14 @@
 //! included occurrence by occurrence. `↑`/`↓` choose, `Enter` selects
 //! the event and goes to its day, `Esc` closes. The events are read off
 //! the UI thread once when the search opens; typing filters them
-//! (`chronos::view::search`).
+//! (`calzero::view::search`).
 
 use std::rc::Rc;
 
-use chronos::event::EventTime;
-use chronos::view::occurrence::Occurrence;
-use chronos::view::search::{Group, Hit, Searched, search_folded};
-use chronos::view::selection::EventKey;
+use calzero::event::EventTime;
+use calzero::view::occurrence::Occurrence;
+use calzero::view::search::{Group, Hit, Searched, search_folded};
+use calzero::view::selection::EventKey;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -33,7 +33,7 @@ pub struct EventSearch {
     pub input: Entity<InputState>,
     /// The events searched, once read; with their calendars' names.
     pub events: Option<Rc<Vec<(Occurrence, String)>>>,
-    /// Each event's text, folded once (`chronos::view::search::fold`),
+    /// Each event's text, folded once (`calzero::view::search::fold`),
     /// with its start, end and day.
     texts: Rc<Vec<(String, jiff::Timestamp, jiff::Timestamp, jiff::civil::Date)>>,
     pub hits: Vec<Hit>,
@@ -102,7 +102,7 @@ impl CalendarView {
                     .map(|(o, cal)| {
                         let (start, end) = span_of(o, &zone);
                         (
-                            chronos::view::search::fold(&format!(
+                            calzero::view::search::fold(&format!(
                                 "{} {cal}",
                                 o.summary.as_deref().unwrap_or_default()
                             )),

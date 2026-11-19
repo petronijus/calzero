@@ -1,13 +1,13 @@
 //! The command menu (`Ctrl+K`): every command by name, searchable, with
 //! its key; `?` opens it as the list of keyboard shortcuts. `↑`/`↓`
 //! choose, `Enter` runs the command where the keyboard was, `Esc`
-//! closes. Typed text matches as `chronos::view::commands::rank` says.
+//! closes. Typed text matches as `calzero::view::commands::rank` says.
 //!
 //! The keys shown are read from the keymap, so the menu never names a key
 //! that does something else.
 
-use chronos::store::CalendarKey;
-use chronos::view::commands::{Stroke, key_label, rank};
+use calzero::store::CalendarKey;
+use calzero::view::commands::{Stroke, key_label, rank};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;

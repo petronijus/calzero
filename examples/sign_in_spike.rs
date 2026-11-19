@@ -1,4 +1,4 @@
-//! Phase 0 spike: sign a real Google account in through `chronos::auth`, on
+//! Phase 0 spike: sign a real Google account in through `calzero::auth`, on
 //! GPUI's executors, and prove the tokens work.
 //!
 //!   tools/dev/with-oauth.sh cargo run --example sign_in_spike -- acme
@@ -14,8 +14,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use chronos::auth::{self, ClientKind, OAuthClient, SignIn};
-use chronos::secrets::TokenStore;
+use calzero::auth::{self, ClientKind, OAuthClient, SignIn};
+use calzero::secrets::TokenStore;
 use gpui_kit::*;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;

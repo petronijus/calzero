@@ -5,17 +5,17 @@
 //! as `Delete` does, with its undo window.
 //!
 //! A copy is a new event with the original's content and no guests or
-//! conferencing (`chronos::view::edit::duplicate_body`): it never invites
+//! conferencing (`calzero::view::edit::duplicate_body`): it never invites
 //! anyone. It goes to the original's calendar when the account may write
 //! there, else to the default calendar. The original's stored JSON is read
 //! off the UI thread first. `Ctrl+Z` deletes the copies again.
 
-use chronos::event::EventTime;
-use chronos::store::CalendarKey;
-use chronos::sync::poller::WriteOp;
-use chronos::view::edit;
-use chronos::view::occurrence::Occurrence;
-use chronos::view::selection::EventKey;
+use calzero::event::EventTime;
+use calzero::store::CalendarKey;
+use calzero::sync::poller::WriteOp;
+use calzero::view::edit;
+use calzero::view::occurrence::Occurrence;
+use calzero::view::selection::EventKey;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
@@ -67,7 +67,7 @@ impl CalendarView {
             body,
             time,
             title,
-            chronos::google::write::SendUpdates::None,
+            calzero::google::write::SendUpdates::None,
             cx,
         )?;
         undo.push(Planned {
@@ -124,8 +124,8 @@ impl CalendarView {
         let Some(first) = self.clipboard.iter().min_by_key(|o| o.start(&self.zone)) else {
             return;
         };
-        let slot = (minute as i64).div_euclid(chronos::view::create::SNAP_MINUTES)
-            * chronos::view::create::SNAP_MINUTES;
+        let slot = (minute as i64).div_euclid(calzero::view::create::SNAP_MINUTES)
+            * calzero::view::create::SNAP_MINUTES;
         let Some(at) = day
             .at((slot / 60) as i8, (slot % 60) as i8, 0, 0)
             .to_zoned(self.zone.clone())
@@ -198,7 +198,7 @@ impl CalendarView {
                         made.push(key);
                     }
                 }
-                v.push_undo(undo, since, chronos::google::write::SendUpdates::None);
+                v.push_undo(undo, since, calzero::google::write::SendUpdates::None);
                 if !made.is_empty() {
                     v.selection.set(made);
                 }

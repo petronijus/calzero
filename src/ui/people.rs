@@ -4,7 +4,7 @@
 //! - **Suggestions.** Typing in a people field (the event panel's guests,
 //!   Meet with, teammates) lists whom the text may mean: the stored
 //!   events' guests at once, the accounts' contacts, other contacts and
-//!   Workspace directory as they answer (`chronos::lookup`). `↑`/`↓`
+//!   Workspace directory as they answer (`calzero::lookup`). `↑`/`↓`
 //!   choose, `Enter` takes the chosen one (or the typed address), `Esc`
 //!   closes the list.
 //! - **Overlay.** `E F` lays the selected event's guests' busy times over
@@ -28,13 +28,13 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use async_channel::Sender;
-use chronos::auth::OAuthClient;
-use chronos::google::GoogleCalendar;
-use chronos::lookup::{self, Answer, Ask, Role};
-use chronos::people::{self, Busy, Found, Slot, Source, Suggestions, Want};
-use chronos::secrets::RefreshToken;
-use chronos::view::create::DraftTime;
-use chronos::view::selection::EventKey;
+use calzero::auth::OAuthClient;
+use calzero::google::GoogleCalendar;
+use calzero::lookup::{self, Answer, Ask, Role};
+use calzero::people::{self, Busy, Found, Slot, Source, Suggestions, Want};
+use calzero::secrets::RefreshToken;
+use calzero::view::create::DraftTime;
+use calzero::view::selection::EventKey;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -303,7 +303,7 @@ impl CalendarView {
         let mut emails: Vec<String> = emails
             .into_iter()
             .map(|e| e.trim().to_ascii_lowercase())
-            .filter(|e| chronos::people::is_email(e))
+            .filter(|e| calzero::people::is_email(e))
             .collect();
         emails.sort();
         emails.dedup();
@@ -338,7 +338,7 @@ impl CalendarView {
         if new.is_empty() {
             return;
         }
-        let Some(dir) = chronos::avatars::cache_dir() else {
+        let Some(dir) = calzero::avatars::cache_dir() else {
             return;
         };
         let task = cx.spawn(async move |this, cx| {
@@ -346,7 +346,7 @@ impl CalendarView {
                 .background_executor()
                 .spawn(async move {
                     new.into_iter()
-                        .filter_map(|e| chronos::avatars::cached(&dir, &e).map(|p| (e, p)))
+                        .filter_map(|e| calzero::avatars::cached(&dir, &e).map(|p| (e, p)))
                         .collect()
                 })
                 .await;
@@ -363,7 +363,7 @@ impl CalendarView {
     /// Someone's photo to fetch: fetched off the UI thread into the cache,
     /// shown when it is there.
     fn fetch_face(&mut self, email: String, url: String, cx: &mut Context<Self>) {
-        let Some(dir) = chronos::avatars::cache_dir() else {
+        let Some(dir) = calzero::avatars::cache_dir() else {
             return;
         };
         let task = cx.spawn(async move |this, cx| {
@@ -371,7 +371,7 @@ impl CalendarView {
                 .background_executor()
                 .spawn({
                     let email = email.clone();
-                    async move { chronos::avatars::fetch(&dir, &email, &url) }
+                    async move { calzero::avatars::fetch(&dir, &email, &url) }
                 })
                 .await;
             if let Ok(path) = fetched {
@@ -696,7 +696,7 @@ impl CalendarView {
                         .await;
                 let _ = this.update(cx, |v, cx| {
                     let guests = raw
-                        .map(|r| chronos::view::panel::Details::of(&r).guests)
+                        .map(|r| calzero::view::panel::Details::of(&r).guests)
                         .unwrap_or_default();
                     let lanes: Vec<Lane> = guests
                         .iter()
@@ -764,7 +764,7 @@ impl CalendarView {
         }
         let account = o.account.clone();
         if !busy.is_empty() {
-            for chunk in busy.chunks(chronos::google::people::FREE_BUSY_MAX) {
+            for chunk in busy.chunks(calzero::google::people::FREE_BUSY_MAX) {
                 self.people.send(
                     Some(&account),
                     |r| r == Role::Calendar,
@@ -958,10 +958,10 @@ impl CalendarView {
                             .iter()
                             .filter(|o| !o.declined)
                             .filter_map(|o| match &o.time {
-                                chronos::event::EventTime::Timed { start, end, .. } => {
+                                calzero::event::EventTime::Timed { start, end, .. } => {
                                     Some((*start, *end))
                                 }
-                                chronos::event::EventTime::AllDay { .. } => None,
+                                calzero::event::EventTime::AllDay { .. } => None,
                             })
                             .collect()
                     })

@@ -4,8 +4,8 @@
 //! and does exactly what the key does, so the menu names the key; `↑`/`↓`
 //! choose, `Enter` takes, `Esc` closes.
 
-use chronos::view::occurrence::Occurrence;
-use chronos::view::selection::EventKey;
+use calzero::view::occurrence::Occurrence;
+use calzero::view::selection::EventKey;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 

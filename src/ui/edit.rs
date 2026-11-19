@@ -1,6 +1,6 @@
 //! Changing events that exist, from the grid: moving and resizing them
 //! (drag, `Alt+arrows`), deleting them (`Delete`), and taking a change
-//! back (`Ctrl+Z`). What goes to Google is `chronos::view::edit`; this
+//! back (`Ctrl+Z`). What goes to Google is `calzero::view::edit`; this
 //! maps it to writes through the poller and shows each change at once.
 //!
 //! A change is drawn as it will be from the moment it is made (an
@@ -18,14 +18,14 @@
 
 use std::time::Duration;
 
-use chronos::event::EventTime;
-use chronos::google::write::SendUpdates;
-use chronos::store::CalendarKey;
-use chronos::sync::poller::{Write, WriteOp};
-use chronos::sync::{self};
-use chronos::view::edit::{self, Target};
-use chronos::view::occurrence::Occurrence;
-use chronos::view::selection::EventKey;
+use calzero::event::EventTime;
+use calzero::google::write::SendUpdates;
+use calzero::store::CalendarKey;
+use calzero::sync::poller::{Write, WriteOp};
+use calzero::sync::{self};
+use calzero::view::edit::{self, Target};
+use calzero::view::occurrence::Occurrence;
+use calzero::view::selection::EventKey;
 use gpui_kit::*;
 use jiff::SignedDuration;
 use serde_json::Value;
@@ -591,7 +591,7 @@ impl CalendarView {
         } else {
             edit::WallShift::minutes(minutes)
         };
-        let min = SignedDuration::from_mins(chronos::view::create::SNAP_MINUTES);
+        let min = SignedDuration::from_mins(calzero::view::create::SNAP_MINUTES);
         let moves: Vec<(EventKey, EventTime)> = self
             .selection
             .keys()
@@ -635,7 +635,7 @@ fn change_failed(change: &Change, e: &sync::Error) -> String {
         Shown::Time(_) | Shown::Fields { .. } => "changed",
     };
     match e {
-        sync::Error::Api(chronos::google::ApiError::Conflict) => format!(
+        sync::Error::Api(calzero::google::ApiError::Conflict) => format!(
             "{} was changed elsewhere, so it was not {what}; it shows as it is now",
             change.title
         ),

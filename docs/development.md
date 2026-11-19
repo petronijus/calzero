@@ -95,9 +95,9 @@ Personal overrides go into `lefthook-local.yml` (gitignored).
 
 ## Rendering benchmark
 
-`CHRONOS_BENCH=week,month,days3,card,scroll cargo run --release` opens the
+`CALZERO_BENCH=week,month,days3,card,scroll cargo run --release` opens the
 window on the real store, sets each scenario up, draws every frame for six
-seconds (`CHRONOS_BENCH_SECONDS`) and prints, per scenario, the time the
+seconds (`CALZERO_BENCH_SECONDS`) and prints, per scenario, the time the
 element tree takes to build (median, 95th percentile), the process's CPU
 time per frame and the frame rate, then quits. Reminders stay quiet and
 nothing is written to Google. Run it where its window does not take your

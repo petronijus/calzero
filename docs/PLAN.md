@@ -1,6 +1,6 @@
 # Plan
 
-chronos replaces the Notion Calendar desktop app (an Electron wrapper,
+calzero replaces the Notion Calendar desktop app (an Electron wrapper,
 about 1 GB resident) for daily use on the Omarchy desktop. Each phase ends
 in something usable, so the old app can be switched off as early as
 possible. Requirements: the analysis in
@@ -40,18 +40,18 @@ possible. Requirements: the analysis in
 - 2026-11-13 — One OAuth client per account, because the Acme Workspace
   blocks third-party apps it has not configured (`access_not_configured`
   for the personal project's client) but trusts its own internal apps:
-  - Acme: Google Cloud project `chronos-514618` in the `example.com`
+  - Acme: Google Cloud project `calzero-514618` in the `example.com`
     organisation, consent screen **Internal** (org users only, no
     verification, no 7-day token expiry), Desktop client
-    "chronos (desktop)". 1Password: "chronos Google OAuth (Acme)",
+    "calzero (desktop)". 1Password: "calzero Google OAuth (Acme)",
     fields `client_id`, `client_secret`. Verified 2026-11-13: the Acme
     account gets the consent screen and Google redirects to the loopback
     with a code for `calendar`, `contacts.readonly`, `directory.readonly`;
     a non-org account gets `org_internal`.
   - Personal: project `my-apps` (organisation `example.org`, External,
     **In production** since 2026-11-13 so refresh tokens no longer expire
-    after 7 days), Desktop client "chronos desktop (bastla)". 1Password:
-    "chronos Google OAuth (personal)". Unverified, so the first consent
+    after 7 days), Desktop client "calzero desktop (bastla)". 1Password:
+    "calzero Google OAuth (personal)". Unverified, so the first consent
     shows Google's "unverified app" screen once. It stays External because
     the project's other apps (Pinkni, Kulturní přehled, Mindbaboon,
     Narrative) sign in non-example.org accounts; each of them enforces its
@@ -96,6 +96,27 @@ possible. Requirements: the analysis in
   every exception is not verified, so it does not have to be: an
   incremental pass that cancels a master asks Google (`events.get`, read
   only) about each of its stored exceptions the pass did not mention.
+- 2026-11-19 — Renamed from chronos to calzero, lowercase everywhere
+  (crate, binary, Wayland `app_id`, window title, keyring, paths, the bar
+  widget `petronijus.calzero`, `CALZERO_*` variables, the 1Password items
+  `calzero Google OAuth (…)`, the GitHub repo). An install from before
+  moves on calzero's first start (`src/legacy.rs`, also before the sync
+  and poll spikes open the store): the directory `<data>/chronos` to
+  `<data>/calzero`, then inside it `chronos.sqlite3`'s `-wal`/`-shm` and
+  last the database to `calzero.sqlite3`; the avatar cache likewise. Only
+  renames, never a delete, and a crash at any step is finished by the next
+  start. Not while a chronos runs (its lock, held during the move, or a
+  process named chronos: macOS has no runtime directory, older builds no
+  lock); a failed move stops the start rather than open an empty store, and
+  a chronos store left beside an existing calzero one is reported. Refresh
+  tokens move one by one when first read: stored as calzero's item, then
+  the chronos item removed (if that is refused, the next load retries);
+  keyring operations run one at a time, so a sign-out cannot be undone by
+  a move in flight. A refused start exits with 1.
+  `calzero --next` reads only the new store, so the bar shows nothing
+  until calzero has started once. The Arch package `replaces` chronos;
+  `just install-bar-widget` trashes the former widget's link. Exported
+  `.ics` files now carry `UID:<id>@calzero` for events without an iCalUID.
 
 ## Phase 0 — feasibility (next)
 
@@ -139,7 +160,7 @@ The two things that can sink the project are checked before anything else.
   its window at three hour heights: chip content, calendar stripes,
   response styles and the cascading overlap are recorded in
   `docs/research/notion-calendar.md` ("Observed in the live app"); 4 and
-  8 are left to chronos's own design.
+  8 are left to calzero's own design.
 
 ## Phase 1 — read-only calendar
 
@@ -168,9 +189,9 @@ The two things that can sink the project are checked before anything else.
   shows the master's own occurrence).
 - [x] Check recurrence against Google on a test calendar: a series whose
   start does not match its rule (`WEEKLY;BYDAY=MO;COUNT=2` started on a
-  Tuesday). 2026-11-16, calendar "chronos test" (personal account, no
+  Tuesday). 2026-11-16, calendar "calzero test" (personal account, no
   guests): Google shows the Tuesday plus two Mondays, so a start the
-  rule does not produce is an extra instance outside `COUNT`; chronos
+  rule does not produce is an extra instance outside `COUNT`; calzero
   counted it as the first of `COUNT`'s (one reading of RFC 5545) and
   now follows Google. The same series with `UNTIL` matched as it was.
   The calendar stays for the write tests of phase 2.
@@ -254,7 +275,7 @@ The two things that can sink the project are checked before anything else.
   (`Shift+Mod+E`). `src/ui/sidebar.rs`, `src/view/{list,prefs}.rs`
   (2026-11-16): the sidebar lists each account's calendars; shown or
   hidden, a colour from Google's palette, the place in the list and the
-  default calendar for new events are chronos's own (schema 3,
+  default calendar for new events are calzero's own (schema 3,
   `calendar_prefs`), never written to Google. Keyboard: `Tab` to the
   list, arrows or `J`/`K`, `Space` show/hide, `C` next colour, `Shift+C`
   Google's colour, `Enter` default, `Alt+↑`/`↓` move within the account,
@@ -292,7 +313,7 @@ The two things that can sink the project are checked before anything else.
   wait and closes the listener (a token Google already issued is still
   kept and polled); signing in again as another account is refused.
   `Delete` asks: `Enter` removes the account from this computer (token
-  out of the keyring), `R` first revokes chronos's access at Google,
+  out of the keyring), `R` first revokes calzero's access at Google,
   which ends the OAuth client's whole grant and so signs the account
   out on every computer (`src/account.rs`; Google out of reach changes
   nothing). Then the poller stops the account and deletes its data
@@ -302,7 +323,7 @@ The two things that can sink the project are checked before anything else.
   drive the dialog with a fake in place of Google and the keyring.
   The selected row shows its actions as buttons with their keys, and
   "Add…" rows act on a click. Live, 2026-11-16: the personal account
-  removed from this computer (its calendars left chronos) and added
+  removed from this computer (its calendars left calzero) and added
   again through Google's consent (calendars back). Live, 2026-11-17:
   Google had revoked the personal account's access ("access was revoked;
   sign in again"); signed in again from the dialog (`A`, `S`) and it
@@ -340,8 +361,8 @@ The two things that can sink the project are checked before anything else.
   wrong id or a lost calendar). `events.move` enforces `If-Match`, and
   the etag in its answer is not the one the destination accepts next, so
   the moved event is read back from there. Sync's fake Google panics on
-  any write. `just write-spike`, 2026-11-16, calendars "chronos test"
-  and "chronos test 2" (personal account, no guests): insert and its
+  any write. `just write-spike`, 2026-11-16, calendars "calzero test"
+  and "calzero test 2" (personal account, no guests): insert and its
   repeat, patch, move and delete with current and stale etags, every
   step as expected, nothing left behind (a failing step cleans up).
 - [x] Focus and mode rule for single-key commands (see Decisions,
@@ -370,7 +391,7 @@ The two things that can sink the project are checked before anything else.
   double-click never presses a panel's button, and the "+N" chip and
   events never start a new one. The panel names the zone when it is not
   the system's (travel). Choosing another calendar comes with the event
-  panel. Live run through the app, 2026-11-16, calendar "chronos test"
+  panel. Live run through the app, 2026-11-16, calendar "calzero test"
   as the default: `C` with a longer draft, an all-day draft moved and
   stretched by keys, then a click, a drag across two days and an all-day
   drag by mouse; Google got the right `dateTime` + `timeZone`, exclusive
@@ -429,36 +450,36 @@ The two things that can sink the project are checked before anything else.
   RSVP goes to the answering account's own copy; a generated instance has
   no stored etag, so it is fetched (`events.instances` / `events.get`)
   before the write; a block flagged `unexpanded_series` asks for the
-  scope instead of patching the master. `chronos::view::edit::target`;
+  scope instead of patching the master. `calzero::view::edit::target`;
   a generated instance is read first and its write is a conflict when
   its time is no longer the one the user saw. A guest's copy is never
   the way (see the live run below).
 - [x] Live run of editing, 2026-11-16, through the app by keys on
-  "chronos test" (the others hidden locally): create, move and lengthen
+  "calzero test" (the others hidden locally): create, move and lengthen
   (`Alt+↓`, `Shift+Alt+↓`), `Ctrl+Z`, the panel's busy/free, location,
   colour, Meet (Google set it up) and repeat (daily, with its zone),
   "this and following" (one split: the master ends before the instance,
   the rest is a new series), deleting one generated instance, "all"
-  (the master moved), moving one generated instance, a move to "chronos
+  (the master moved), moving one generated instance, a move to "calzero
   test 2" (`events.move`) and a held delete. Found and fixed there:
   Google accepts a non-Drive link as an attachment and drops it (the
   panel now takes only Google Drive files and says why); moving a whole
   series brought a deleted instance back (the moved rule now keeps
   deleted and changed instances out with `EXDATE`s at their new slots,
   checked live, and its `Ctrl+Z` restores it exactly).
-- [x] The rest of the live run, 2026-11-16/17, on "chronos test" with
+- [x] The rest of the live run, 2026-11-16/17, on "calzero test" with
   the work account as the guest:
   - A guest's change does not reach the event, even with
     `guestsCanModify`: patching the work account's copy moved only that
     copy, the organiser's event and everyone else kept the old time.
-    chronos therefore changes only through the organiser's copy and
+    calzero therefore changes only through the organiser's copy and
     refuses a guest's ("only the organiser can change it"); an answer
     still goes to the guest's own copy.
   - A guest added with "Tell the guests" on got Google's invitation
     e-mail (checked in the inbox); with it off nobody is e-mailed.
   - A Google Drive document attaches (`attachments`, Drive links only).
   - Google drops the instances changed on their own when a series is
-    cut ("this and following") or moved as a whole: chronos now makes
+    cut ("this and following") or moved as a whole: calzero now makes
     their changes again on the matching instances in the same poller
     write (`WriteOp::Series`, `carry`), and `Ctrl+Z` makes them again in
     the whole series. Deleted instances stay out with `EXDATE`s. Checked
@@ -516,12 +537,12 @@ The two things that can sink the project are checked before anything else.
     address; a toolbar button collapses and opens the sidebar.
 - Live run 2026-11-17, against the real accounts (read-only apart from a
   test calendar): suggestions from the stored guests while typing; a
-  guest added to an event in "chronos test" got Google Meet with it and
-  no e-mail (`chronos.guest@example.com`); Meet with read a colleague's
+  guest added to an event in "calzero test" got Google Meet with it and
+  no e-mail (`calzero.guest@example.com`); Meet with read a colleague's
   free/busy through the work account and suggested free times; teammates
   showed a colleague's events with titles. Cleaned up afterwards.
 - Second live run 2026-11-17, after the integrity review: a meeting made
-  with Meet with in "chronos test" (guest at example.com, no e-mail) got
+  with Meet with in "calzero test" (guest at example.com, no e-mail) got
   its guest, organiser and Meet call; `Ctrl+Z` of it and of a guest added
   with Meet both went through.
   - Found: Google answers a write that asks for a call with the call set
@@ -581,7 +602,7 @@ The two things that can sink the project are checked before anything else.
     when the event's JSON has no name (`Ask::Identify`, once a session per
     address; the directory is asked for the part before the `@`, which it
     matches, not a whole address); photos are fetched only from Google's
-    photo hosts into `~/.cache/chronos/avatars` and kept 30 days. Checked
+    photo hosts into `~/.cache/calzero/avatars` and kept 30 days. Checked
     live 2026-11-18: names for every Acme guest, photos where one is set
     (`examples/identify_spike.rs`). Initials on a colour stand in for the
     others.
@@ -589,7 +610,7 @@ The two things that can sink the project are checked before anything else.
     click.
   - Overlapping events cascade as the old app's: one starting inside a
     longer one once that one's title can be read is drawn over it,
-    indented, with a solid fill (`chronos::layout::cascade`); events that
+    indented, with a solid fill (`calzero::layout::cascade`); events that
     start together still share the width.
   - The event panel heads the guests with how they answered: "4 guests ·
     2 yes · 1 no · 1 awaiting" (rooms not counted); each guest's answer
@@ -647,9 +668,9 @@ The two things that can sink the project are checked before anything else.
   open; a changed occurrence exported to ICS carries its
   `RECURRENCE-ID`; exports find the downloads folder in
   `user-dirs.dirs` and never leave a half-written file.
-- Quick add live 2026-11-17 in "chronos test": "Standup every weekday
+- Quick add live 2026-11-17 in "calzero test": "Standup every weekday
   9:15" made a series on weekdays only; "Party sat 22-1" ended at 01:00
-  the next day; "Sync w/ chronos.guest@example.com fri 10 weekly" asked
+  the next day; "Sync w/ calzero.guest@example.com fri 10 weekly" asked
   first, then made a weekly series with the guest and a Meet call and no
   e-mail. Cleaned up afterwards. Not run live: invitations sent by e-mail
   (`S` in the question).
@@ -667,12 +688,12 @@ The two things that can sink the project are checked before anything else.
     `notify-send` (arguments, never a shell; markup escaped).
 - [x] "Next meeting" in the Omarchy bar (widget) with join and RSVP; global
   shortcuts for show/hide and join.
-  - Built: `chronos --next` (the meetings ahead as JSON, read from the
-    store, no running chronos needed), `chronos --join` (opens the call of
-    the meeting on now or within 15 minutes), `chronos --answer <calendar>
-    <event id> yes|no|maybe [--all]` (through the running chronos; this
+  - Built: `calzero --next` (the meetings ahead as JSON, read from the
+    store, no running calzero needed), `calzero --join` (opens the call of
+    the meeting on now or within 15 minutes), `calzero --answer <calendar>
+    <event id> yes|no|maybe [--all]` (through the running calzero; this
     event, or every event of its series). In the bar's panel `y/n/m`
-    answer the row's event, `Shift+Y/N/M` every event of its series. The bar widget `petronijus.chronos` is in
+    answer the row's event, `Shift+Y/N/M` every event of its series. The bar widget `petronijus.calzero` is in
     `integrations/omarchy/` (`just install-bar-widget` links it into the
     shell's user plugins). Installing it is the item below.
 - [x] Invite inbox (pending invites).
@@ -692,16 +713,16 @@ The two things that can sink the project are checked before anything else.
   - The bar and `--answer` reach events outside the week on screen: one
     not shown is read from the store (from yesterday, four months ahead).
 - [x] Single instance and an Arch package built from this repo.
-  - Single instance: a second `chronos` brings the running window forward
-    through the control socket (`$XDG_RUNTIME_DIR/chronos.sock`,
+  - Single instance: a second `calzero` brings the running window forward
+    through the control socket (`$XDG_RUNTIME_DIR/calzero.sock`,
     owner-only) and ends at once (checked live: 14 ms).
   - Arch package: `just package` builds `packaging/arch` from the
     checkout with the OAuth clients (the package is never committed or
     published). Built 2026-11-17.
 - [x] Install on the desktop (2026-11-17, Petr's choice): the package
   (`pacman -U`), autostart as Notion Calendar's (an XDG entry,
-  `~/.config/autostart/chronos.desktop`) with its window in the same tile,
-  tabbed with it (`["chronos"] = "4"` in `hypr/zones_apps.lua`; both kept
+  `~/.config/autostart/calzero.desktop`) with its window in the same tile,
+  tabbed with it (`["calzero"] = "4"` in `hypr/zones_apps.lua`; both kept
   in the `omarchy-setup` kit), and the bar widget linked from the
   package (`just install-bar-widget`) next to the clock. Its first
   version showed nothing: it passed the glyph and the meeting together as
@@ -710,16 +731,16 @@ The two things that can sink the project are checked before anything else.
   keeps a widget's component until it restarts (`omarchy restart shell`).
   Global shortcuts were not wanted for now.
 - After the integrity review (2026-11-17): `--next`/`--join` read the store read-only, without
-  migrating it (a store of another version is an error). One chronos is
+  migrating it (a store of another version is an error). One calzero is
   held by a lock in the runtime directory, which must be the user's own
   and closed to others; the socket reads one short line. Call links are
   web links only, everywhere. A meeting with a call is announced a minute
   before even without a reminder of its own; all-day events' reminders
   count from the start of their day; reminders due up to ten minutes
-  before chronos started still come. The bar's answers wait their turn,
+  before calzero started still come. The bar's answers wait their turn,
   and a failed one is said on the desktop.
 - [x] Ask to change the primary time zone when the system's zone changes
-  while chronos runs (a `local` primary follows it only at start).
+  while calzero runs (a `local` primary follows it only at start).
   - The system's zone is read once a minute; a new one is offered under
     the toolbar, `Alt+Y` takes it (a `local` primary follows, a named one
     gives way and stays as a secondary zone), `Alt+N` keeps the zone and
@@ -738,7 +759,7 @@ series, 16 calendars), release build:
   they replace: 9–11 ms for a week, three weeks, a month or the inbox's
   120 days (`examples/load_spike.rs`; a test holds the exceptions of a
   long series that began before the range).
-- `chronos --next` (the bar, every 30 s): 1–2 s in the morning, 60 ms
+- `calzero --next` (the bar, every 30 s): 1–2 s in the morning, 60 ms
   after the first index fix, 14 ms now.
 - The running app: 0.4 % of one core over a minute in the background,
   210–260 MB resident (of which the GPU driver is about 120 MB), 46
@@ -746,8 +767,8 @@ series, 16 calendars), release build:
 - Rendering keeps the loaded events borrowed (no copy unless a drag or a
   write is shown); the views reload after a sync pass that changed
   something and on navigation, off the UI thread.
-- Rendering, measured with the app's own benchmark (`CHRONOS_BENCH=week,
-  month,days3,card,scroll chronos`, see `src/ui/bench.rs`; 1900×1040,
+- Rendering, measured with the app's own benchmark (`CALZERO_BENCH=week,
+  month,days3,card,scroll calzero`, see `src/ui/bench.rs`; 1900×1040,
   release, the real store): building the element tree was 1.2 ms a frame
   for the week and 5 ms for the month, but a whole frame (GPUI's layout,
   paint and GPU submission included) cost 8.5 ms of CPU for the week,
@@ -768,7 +789,7 @@ series, 16 calendars), release build:
 
 ## Later / maybe
 
-- [x] `chronos --next` took about a second (2 s at worst). Measured
+- [x] `calzero --next` took about a second (2 s at worst). Measured
   2026-11-17: nearly all of it was reading each series' exceptions, which
   scanned the calendar's whole table because SQLite (no statistics) took
   the primary key over the partial index `events_series`. The two
