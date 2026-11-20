@@ -18,5 +18,6 @@ client_secret*.json
 
 # Arch package builds (they carry the OAuth clients: never committed)
 /packaging/arch/*.pkg.tar.*
+/packaging/arch/build/
 /packaging/arch/src/
 /packaging/arch/pkg/

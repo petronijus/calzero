@@ -83,9 +83,17 @@ write-spike email calendar second:
 
 # ── desktop ──────────────────────────────────────────────────────────────
 
-# Build the Arch package from this checkout, OAuth clients from 1Password (packaging/arch)
+# Build the Arch package from this checkout, OAuth clients from 1Password (packaging/arch); version from the last release tag
 package:
-    cd packaging/arch && ../../tools/dev/with-oauth.sh makepkg --force --cleanbuild --nodeps
+    tools/dev/package.sh
+
+# Install the newest package built (asks for sudo)
+install:
+    pkg=$(ls -t packaging/arch/calzero-*.pkg.tar.zst | head -n 1) && sudo pacman -U "$pkg"
+
+# Cut a release: version bump, changelog, `just ci`, commit, tag vX.Y.Z, package (nothing is pushed)
+release version:
+    tools/dev/release.py {{version}}
 
 # Link the Omarchy bar widget into the shell's user plugins: the installed package's copy when there is one (it updates with the package), else this checkout's; `omarchy restart shell` loads a new version
 install-bar-widget:

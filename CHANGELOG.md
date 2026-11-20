@@ -1,0 +1,57 @@
+# Changelog
+
+What changed in each calzero release. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versions
+follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html): each
+release is a git tag `vX.Y.Z`, cut with `just release X.Y.Z`, which turns
+the Unreleased notes below into the release's section. Before 0.9.0 the
+packages were numbered by commit count (`r71.c4c63e9`); pacman takes
+0.9.0 as newer.
+
+## [Unreleased]
+
+The first numbered release: calzero does the daily work of the app it
+replaces, for a personal Google account and a Google Workspace account.
+
+### Added
+
+- Week, day (1–9 days), month and agenda views drawn from a local SQLite
+  store; time zone columns, travel (`Z`), hidden weekends, declined events
+  shown or left out, zoom of the hours.
+- Sync that only reads: each account's calendars, incremental with sync
+  tokens and a full resync on 410, polled on a schedule that follows focus
+  and backs off, and at once when the network or the machine wakes.
+- Recurring series expanded locally (RRULE, RDATE, EXDATE on the wall
+  clock), with their exceptions.
+- Creating events by key, click, drag, quick add in plain language, and
+  the all-day lane; selecting, dragging, stretching, copying, pasting,
+  duplicating, deleting and undoing, from the keyboard and the mouse.
+- The event card (floating or docked): every field, guests with their
+  photos and answers, RSVP with a note, Google Meet, reminders, colour,
+  busy and visibility; changes to a series ask which events they touch.
+- Writes to Google with `If-Match` etags and an explicit `sendUpdates`:
+  a conflict is shown, never retried blindly; guests are e-mailed only
+  when the user says so.
+- People: guest suggestions from contacts and the Workspace directory,
+  free/busy overlay, suggested times, Meet with, teammates, pinning
+  another person's calendar to the list.
+- Command menu (`Ctrl+K`), shortcuts overlay (`?`), event search, the
+  invitation inbox, iCalendar export (`E X`), settings (`Ctrl+,`).
+- Accounts dialog (`A`): sign in with PKCE and a loopback redirect, sign
+  in again, sign out with or without revoking; refresh tokens only in the
+  Secret Service keyring (the login Keychain on macOS).
+- Desktop: single instance, `calzero --next` for the bar and the Omarchy
+  bar widget, `--join`, `--answer`, notifications, an Arch package.
+- Dialogs, menus, panels and the sidebar fade and slide in and out
+  (Settings › Animations turns it off); the keyboard never waits for them.
+- About (`Ctrl+Shift+I`, or the command menu) and `calzero --version`:
+  the version and the commit and date it was built from.
+- Releases: semantic versions, this changelog, `just release`, package
+  versions from the release tag.
+
+### Fixed
+
+- `Esc` closes the event card a click opened (the keyboard stays in the
+  grid after a click); the next `Esc` lets go of the selection.
+- A package built without the OAuth clients (1Password locked) is refused
+  instead of installing over a working one.

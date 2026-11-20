@@ -10,6 +10,7 @@
 //! - `calzero --answer <calendar> <event id> yes|no|maybe [--all]` —
 //!   answers an invitation through the running calzero (nobody is
 //!   e-mailed): this event, or with `--all` every event of its series.
+//! - `calzero --version` — which calzero this is (`version`).
 
 mod ui;
 
@@ -26,6 +27,10 @@ fn main() {
         ["--join"] => ui::join(),
         ["--answer", calendar, id, reply] => answer(calendar, id, reply, false),
         ["--answer", calendar, id, reply, "--all"] => answer(calendar, id, reply, true),
+        ["--version" | "-V"] => {
+            println!("{}", calzero::version::THIS.line());
+            0
+        }
         ["--help" | "-h"] => {
             println!("{}", HELP);
             0
@@ -38,8 +43,7 @@ fn main() {
     std::process::exit(code);
 }
 
-const HELP: &str =
-    "usage: calzero [--next | --join | --answer <calendar> <event id> yes|no|maybe [--all]]";
+const HELP: &str = "usage: calzero [--next | --join | --answer <calendar> <event id> yes|no|maybe [--all] | --version]";
 
 fn answer(calendar: &str, id: &str, answer: &str, all: bool) -> i32 {
     let scope = if all { "all" } else { "this" };
