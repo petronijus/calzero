@@ -98,10 +98,17 @@ impl CalendarView {
         cx.notify();
     }
 
-    /// `Esc` on the grid: lets go of the selection; with nothing selected,
+    /// `Esc` on the grid: hides the people's overlay, else closes an open
+    /// event panel, else lets go of the selection; with nothing selected,
     /// comes back from travel.
-    pub(super) fn escape_grid(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn escape_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.hide_overlay(cx) {
+            return;
+        }
+        // The event panel a click opened, the keyboard left in the grid:
+        // it closes before the selection goes (its event stays selected).
+        if self.panel.is_some() {
+            self.close_panel(window, cx);
             return;
         }
         if self.selection.is_empty() {

@@ -444,6 +444,12 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
         ),
         (
             "App",
+            "About calzero",
+            "version build release info",
+            Box::new(OpenAbout),
+        ),
+        (
+            "App",
             "Show keyboard shortcuts",
             "help keys",
             Box::new(ShowShortcuts),

@@ -288,7 +288,11 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                             .text_color(p.muted)
                             .text_size(px(11.0))
                             .child("↑↓ choose · ←→ or Enter change · Esc closes"),
-                    ),
+                    )
+                    .child(div().text_color(p.muted).text_size(px(11.0)).child(format!(
+                        "calzero {} · About: Ctrl+Shift+I",
+                        calzero::version::THIS.version
+                    ))),
             )
             .into_any_element(),
     )

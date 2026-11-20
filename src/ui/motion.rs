@@ -51,6 +51,7 @@ pub struct Departures {
     pub quick_add: Option<Gone<super::quickadd::QuickAddBox>>,
     pub settings: Option<Gone<super::settings::SettingsDialog>>,
     pub inbox: Option<Gone<super::inbox::InboxDialog>>,
+    pub about: Option<Gone<super::about::AboutDialog>>,
     /// Where each overlay was last drawn, by its animation id: the area a
     /// leaving copy keeps clicks from.
     drawn: HashMap<&'static str, Rc<Cell<Option<Bounds<Pixels>>>>>,

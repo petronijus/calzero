@@ -71,6 +71,23 @@ impl Kind {
     }
 }
 
+/// How long the sidebar takes to open or close.
+pub const SIDEBAR: Duration = Duration::from_millis(180);
+
+/// How much of the sidebar's width is out `elapsed` after it started
+/// moving from `from` (0 closed, 1 open) towards open or closed: quick
+/// to start, settling at the end; `None` once it is there. A toggle in
+/// the middle of a move starts from where the sidebar is.
+pub fn sidebar_shown(from: f32, opening: bool, elapsed: Duration) -> Option<f32> {
+    let progress = elapsed.as_secs_f32() / SIDEBAR.as_secs_f32();
+    if progress >= 1.0 {
+        return None;
+    }
+    let to = if opening { 1.0 } else { 0.0 };
+    let eased = 1.0 - (1.0 - progress).powi(3);
+    Some(from + (to - from) * eased)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,5 +120,16 @@ mod tests {
             assert!(half > 0.5, "slow to start: {half}");
             assert!(kind.exit() < kind.enter(), "{kind:?} leaves faster");
         }
+    }
+
+    #[test]
+    fn the_sidebar_moves_from_where_it_is_to_where_it_goes() {
+        assert_eq!(sidebar_shown(0.0, true, Duration::ZERO), Some(0.0));
+        assert_eq!(sidebar_shown(1.0, false, Duration::ZERO), Some(1.0));
+        assert_eq!(sidebar_shown(0.0, true, SIDEBAR), None, "there");
+        let half = sidebar_shown(0.0, true, SIDEBAR / 2).expect("moving");
+        assert!(half > 0.5, "quick to start: {half}");
+        let back = sidebar_shown(0.6, false, SIDEBAR / 2).expect("moving");
+        assert!(back < 0.6 && back > 0.0, "from where it was: {back}");
     }
 }

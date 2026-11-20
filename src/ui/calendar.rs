@@ -175,8 +175,16 @@ pub struct CalendarView {
     /// The invitations not answered yet, and the open inbox (`inbox.rs`).
     pub(super) invites: super::inbox::Invites,
     pub(super) inbox: Option<super::inbox::InboxDialog>,
+    /// About (`Ctrl+Shift+I`).
+    pub(super) about: Option<super::about::AboutDialog>,
     /// Overlays closed and still moving out (`motion`).
     pub(super) departures: super::motion::Departures,
+    /// The sidebar opening or closing: since when, how much of it was out
+    /// then, and whether it opens.
+    sidebar_move: Option<(Instant, f32, bool)>,
+    /// How much of the sidebar's width is out in the frame drawn (0 to 1):
+    /// what the views beside it lay out against.
+    sidebar_shown: f32,
     /// Reminders shown and snoozed (`notify.rs`).
     pub(super) reminders: super::notify::Reminders,
     /// The rendering benchmark, when `CALZERO_BENCH` asks for one.
@@ -343,7 +351,10 @@ impl CalendarView {
             export_dir: None,
             invites: Default::default(),
             inbox: None,
+            about: None,
             departures: Default::default(),
+            sidebar_move: None,
+            sidebar_shown: 1.0,
             reminders: Default::default(),
             bench: super::bench::Bench::from_env(),
             outside_writes: Default::default(),
@@ -780,6 +791,10 @@ impl CalendarView {
 
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prefs.sidebar = !self.prefs.sidebar;
+        if self.animates(cx) {
+            let now = cx.background_executor().now();
+            self.sidebar_move = Some((now, self.sidebar_shown, self.prefs.sidebar));
+        }
         // A removal asked about is not left armed out of sight.
         self.confirm_unpin = None;
         if !self.prefs.sidebar && self.list_focus.is_focused(window) {
@@ -977,13 +992,43 @@ impl CalendarView {
 
     // ── layout ──────────────────────────────────────────────────────────
 
-    /// The width the views have: the window less the open sidebar.
-    pub(super) fn content_width(&self, window: &Window) -> f32 {
-        let sidebar = if self.prefs.sidebar {
-            style::SIDEBAR_PX
-        } else {
-            0.0
+    /// The sidebar's width in the frame drawn: part of it while it opens
+    /// or closes.
+    pub(super) fn sidebar_px(&self) -> f32 {
+        style::SIDEBAR_PX * self.sidebar_shown
+    }
+
+    /// How much of the sidebar is out this frame, from its move or else
+    /// from the preference; a frame more is asked for while it moves.
+    fn step_sidebar(&mut self, window: &mut Window, cx: &App) {
+        let settled = if self.prefs.sidebar { 1.0 } else { 0.0 };
+        self.sidebar_shown = match self.sidebar_move {
+            Some((since, from, opening)) if self.animates(cx) => {
+                let elapsed = cx
+                    .background_executor()
+                    .now()
+                    .saturating_duration_since(since);
+                match calzero::view::motion::sidebar_shown(from, opening, elapsed) {
+                    Some(shown) => {
+                        window.request_animation_frame();
+                        shown
+                    }
+                    None => {
+                        self.sidebar_move = None;
+                        settled
+                    }
+                }
+            }
+            _ => {
+                self.sidebar_move = None;
+                settled
+            }
         };
+    }
+
+    /// The width the views have: the window less the sidebar.
+    pub(super) fn content_width(&self, window: &Window) -> f32 {
+        let sidebar = self.sidebar_px();
         // A docked event panel and Meet with's column take the right of the
         // window: the days fit beside them. A floating panel is over them,
         // and so is the dialog that pins a calendar (`P`).
@@ -1390,6 +1435,7 @@ impl CalendarView {
     }
 
     fn render_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.step_sidebar(window, cx);
         let period_px = self.period_px(window);
         let steps = self.pan.tick(period_px, Instant::now());
         if steps != 0 {
@@ -1406,11 +1452,19 @@ impl CalendarView {
         } else {
             super::month::render(self, window, cx).into_any_element()
         };
-        let sidebar = if self.prefs.sidebar {
-            Some(super::sidebar::render(self, window, cx).into_any_element())
-        } else {
-            None
-        };
+        // Opening or closing, the sidebar keeps its width and slides under
+        // the edge of a narrower box: its right edge leads.
+        let sidebar = (self.sidebar_shown > 0.0).then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .justify_end()
+                .w(px(self.sidebar_px()))
+                .h_full()
+                .overflow_hidden()
+                .child(super::sidebar::render(self, window, cx))
+                .into_any_element()
+        });
         let go_to = self.present(
             "go-to-motion",
             |v| &mut v.go_to,
@@ -1537,6 +1591,15 @@ impl CalendarView {
             window,
             cx,
         );
+        let about = self.present(
+            "about-motion",
+            |v| &mut v.about,
+            |d| &mut d.about,
+            |_| Kind::Dialog,
+            |v, _, cx| super::about::render(v, cx),
+            window,
+            cx,
+        );
         let inbox = self.present(
             "inbox-motion",
             |v| &mut v.inbox,
@@ -1592,7 +1655,7 @@ impl CalendarView {
             .on_action(
                 cx.listener(|v, _: &TravelToZone, w, cx| v.open_picker(PickerMode::Travel, w, cx)),
             )
-            .on_action(cx.listener(|v, _: &TravelBack, _, cx| v.escape_grid(cx)))
+            .on_action(cx.listener(|v, _: &TravelBack, w, cx| v.escape_grid(w, cx)))
             .on_action(cx.listener(|v, _: &ToggleHoveredEvent, _, cx| v.toggle_hovered(cx)))
             .on_action(cx.listener(|v, _: &SelectNextEvent, _, cx| v.step_selection(true, cx)))
             .on_action(cx.listener(|v, _: &SelectPreviousEvent, _, cx| v.step_selection(false, cx)))
@@ -1738,6 +1801,8 @@ impl CalendarView {
             .on_action(cx.listener(|v, _: &SettingsBack, _, cx| v.settings_change(false, cx)))
             .on_action(cx.listener(|v, _: &SettingsForward, _, cx| v.settings_change(true, cx)))
             .on_action(cx.listener(|v, _: &CloseSettings, w, cx| v.close_settings(w, cx)))
+            .on_action(cx.listener(|v, _: &OpenAbout, w, cx| v.open_about(w, cx)))
+            .on_action(cx.listener(|v, _: &CloseAbout, w, cx| v.close_about(w, cx)))
             .on_action(cx.listener(|v, _: &ToggleAgenda, _, cx| {
                 v.agenda = !v.agenda;
                 cx.notify();
@@ -1884,6 +1949,7 @@ impl CalendarView {
             .children(search)
             .children(quick_add)
             .children(settings)
+            .children(about)
             .children(inbox)
             .children(ask)
             .children(commands_menu)

@@ -188,11 +188,7 @@ impl CalendarView {
                 }
             }
         };
-        let sidebar = if self.prefs.sidebar {
-            style::SIDEBAR_PX
-        } else {
-            0.0
-        };
+        let sidebar = self.sidebar_px();
         let time_grid = self.period.kind().is_time_grid();
         let grid_left = sidebar + if time_grid { self.gutter_px() } else { 0.0 };
         let columns = if time_grid {

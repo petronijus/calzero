@@ -4141,3 +4141,51 @@ fn the_question_moving_out_sends_its_change_once(cx: &mut TestAppContext) {
     );
     assert_eq!(time_of(&mut h, "meeting").unwrap().0, "2026-11-19 13:15");
 }
+
+#[gpui::test]
+fn the_sidebar_slides_and_the_days_widen_with_it(cx: &mut TestAppContext) {
+    let mut h = open_moving(cx);
+    let view = h.view.clone();
+    let width = |h: &mut Harness<'_>| {
+        h.cx.update(|window, cx| view.read(cx).content_width(window))
+    };
+    let open = width(&mut h);
+    h.keys(";");
+    assert!(!h.read(|v| v.prefs.sidebar), "closed at once");
+    h.wait(std::time::Duration::from_millis(60));
+    let moving = width(&mut h);
+    assert!(
+        moving > open,
+        "the days widen as it goes: {moving} > {open}"
+    );
+    h.wait(std::time::Duration::from_millis(500));
+    let closed = width(&mut h);
+    assert!(closed > moving);
+    assert_eq!(closed - open, super::style::SIDEBAR_PX);
+}
+
+#[gpui::test]
+fn esc_closes_the_panel_a_click_opened(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    h.store_put(
+        cal,
+        timed(
+            "a",
+            "2026-11-19T09:00:00+01:00",
+            "2026-11-19T10:00:00+01:00",
+        ),
+    );
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-19", 9.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    assert!(h.read(|v| v.panel.is_some()), "a click opens the panel");
+    h.keys("escape");
+    assert!(h.read(|v| v.panel.is_none()), "Esc closes it");
+    assert!(
+        !h.read(|v| v.selection.is_empty()),
+        "the event stays selected"
+    );
+    h.keys("escape");
+    assert!(h.read(|v| v.selection.is_empty()));
+}

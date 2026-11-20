@@ -2,6 +2,7 @@
 //! elements and input to actions; the logic they use lives in the library
 //! (`calzero::view`), the data comes from [`data`].
 
+mod about;
 mod accounts;
 mod agenda;
 mod ask;
@@ -218,6 +219,8 @@ actions!(
         SettingsBack,
         SettingsForward,
         CloseSettings,
+        OpenAbout,
+        CloseAbout,
         ToggleAgenda,
         ExportEvents,
         QuickAdd,
@@ -254,6 +257,7 @@ fn key_bindings() -> Vec<KeyBinding> {
     let people_field = Some("PeopleField > Input");
     let menu = Some(menu::MENU_CONTEXT);
     let settings = Some(settings::SETTINGS_CONTEXT);
+    let about = Some(about::ABOUT_CONTEXT);
     let inbox = Some(inbox::INBOX_CONTEXT);
     let commands_field = Some("CommandMenu > Input");
     let search_field = Some("EventSearch > Input");
@@ -465,6 +469,8 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", SettingsForward, settings),
         KeyBinding::new("space", SettingsForward, settings),
         KeyBinding::new("escape", CloseSettings, settings),
+        KeyBinding::new("ctrl-shift-i", OpenAbout, None),
+        KeyBinding::new("escape", CloseAbout, about),
         KeyBinding::new("e x", ExportEvents, grid),
         KeyBinding::new("e x", ExportEvents, panel_keys),
         KeyBinding::new("escape", CloseQuickAdd, Some("QuickAdd > Input")),
