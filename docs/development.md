@@ -62,6 +62,39 @@ just setup
 
 What the tests cover: `src/layout.rs` — overlap clusters and their exact boundaries, lane assignment and reuse, expansion into free lanes, the minimum span (zero-length events, zoom-dependent block height), overflow at extreme times, exact right edges, and a seeded property test over 5,000 random days that no two overlapping events collide on screen.
 
+## Releasing
+
+Versions are semantic; `Cargo.toml` is the single source. Each release is a
+git tag `vX.Y.Z` and a `CHANGELOG.md` section. Write the notes under
+`## [Unreleased]` as work lands.
+
+1. `just release X.Y.Z` (`tools/dev/release.py`) checks that `X.Y.Z` is newer
+   than `Cargo.toml`'s version, you are on `main`, the tree is clean and the
+   Unreleased notes are not empty.
+2. It bumps `Cargo.toml` and `Cargo.lock`, turns Unreleased into
+   `## [X.Y.Z] - <date>`, and runs `just ci`.
+3. It commits `chore(dev): release vX.Y.Z`, makes an annotated tag `vX.Y.Z`
+   and runs `just package`. A failure before the commit restores the three
+   files.
+4. Nothing is pushed. Install with `just install` (`sudo pacman -U` of the
+   newest package) and publish with `git push --follow-tags`, each on your
+   word.
+
+`just package` (`tools/dev/package.sh`) runs `makepkg` on a copy of the
+PKGBUILD in `packaging/arch/build/` (gitignored), so the committed PKGBUILD <!-- docs-check: ignore -->
+is never rewritten. The package version is `0.9.0` on the tag,
+`0.9.0.r3.gabc1234` three commits after it, with a `.dirty` suffix when
+files are uncommitted, and `0.0.0.rN.gHASH` before the first tag. The
+PKGBUILD compiles `CALZERO_COMMIT`, `CALZERO_COMMIT_DATE` and
+`CALZERO_DIRTY` into the binary (`src/version.rs`, `version::THIS`) and
+refuses a build whose release tag and `Cargo.toml` version disagree. A
+build without them is a "development build".
+
+The running version: `calzero --version` (`-V`), the About dialog
+(`Ctrl+Shift+I`, or "About calzero" in the command menu; shows the version,
+what it was built from and the data path; `Esc` closes) and the footer of
+Settings (`Ctrl+,`).
+
 ## Git hooks (lefthook)
 
 | Hook | Does |

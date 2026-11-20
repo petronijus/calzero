@@ -54,6 +54,10 @@ just run       # run the app
 
 `just` alone lists every recipe.
 
+The version: `calzero --version`, or About (`Ctrl+Shift+I`) in the app.
+What changed in each release: [`CHANGELOG.md`](CHANGELOG.md); how a release
+is cut: [`docs/development.md`](docs/development.md#releasing).
+
 ## How it works
 
 - **UI:** GPUI (the GPU-accelerated framework behind the Zed editor), native

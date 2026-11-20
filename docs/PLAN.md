@@ -802,8 +802,18 @@ series, 16 calendars), release build:
   late event read never fills a panel opened for another event. Durations,
   placement and exit progress are in `src/view/motion.rs`, the window side
   in `src/ui/motion.rs`.
-- [ ] Animate the sidebar toggle and the period change (week/day/month,
-  next/previous) — measure frame cost first.
+- [x] Animate the sidebar toggle: it slides open and closed with the other
+  animations (2026-11-20).
+- [ ] Animate the period change (week/day/month, next/previous) — measure
+  frame cost first.
+- [x] Versioning and About (2026-11-20): semantic versions with
+  `Cargo.toml` as the one source, a tag and a `CHANGELOG.md` section per
+  release (`just release`, [`docs/development.md`](development.md#releasing)),
+  package versions from the tag (`just package` no longer rewrites the
+  PKGBUILD), `just install`, `calzero --version`, and an About dialog
+  (`Ctrl+Shift+I`, command menu) with the version in Settings' footer.
+  `Esc` in the grid closes an event card a click opened before it lets go
+  of the selection.
 - [ ] Dock/undock the event panel from the keyboard (today only the header
   button does it; keyboard-first rule).
 

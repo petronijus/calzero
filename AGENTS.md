@@ -56,6 +56,9 @@ design, not a spec to copy).
 | `just sync-spike [e-mail…]` | sync signed-in accounts into the local store (phase 1 spike) |
 | `just poll-spike [seconds]` | run the poller against the signed-in accounts (phase 1 spike) |
 | `just write-spike <e-mail> <calendar> <second calendar>` | insert, patch, move, etag conflicts and delete on two test calendars (phase 2 spike) |
+| `just package` | build the Arch package (`tools/dev/package.sh`, OAuth clients from 1Password); version from the last release tag |
+| `just install` | `sudo pacman -U` the newest package built |
+| `just release <version>` | cut a release: bump, changelog, `just ci`, commit, tag, package; pushes nothing |
 | `just build` | optimised build (`target/release/calzero`) |
 | `just doctor` | check this machine against the pins below |
 
@@ -91,6 +94,7 @@ src/store/     local SQLite store: schema migrations, sync passes, queries,
 src/sync/      one account's sync: calendar list, a pass per calendar, 410 resync
                poll schedule (focus, backoff, slow calendars) and the poller;
                wake.rs: the network back or the machine awake polls all
+src/version.rs  the running build's version, commit, date, dirty flag (`version::THIS`)
 src/view/      views' logic without a window: periods (hidden days), occurrences
                of a range (copies across calendars merged, declined), grid
                geometry (blocks, all-day bars, month cells), density, view
@@ -110,7 +114,7 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                overlay, Meet with and teammates side panel), menu.rs (an
                event's context menu), agenda.rs (the agenda list),
                commands.rs (command menu and shortcuts overlay),
-               quickadd.rs, search.rs, settings.rs (`Ctrl+,`), motion.rs
+               about.rs (About dialog, `Ctrl+Shift+I`), quickadd.rs, search.rs, settings.rs (`Ctrl+,`), motion.rs
                (overlays fade and slide in and out), export.rs
                (`E X`, iCalendar file);
                headless UI tests in src/ui/tests.rs
@@ -118,7 +122,9 @@ examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, p
                writes, who a guest is in the People sources, how long the views'
                event loads take)
 tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
-               with-oauth.sh (OAuth clients from 1Password into the build)
+               with-oauth.sh (OAuth clients from 1Password into the build),
+               package.sh (the Arch package), release.py (`just release`)
+CHANGELOG.md   what changed in each release
 docs/          PLAN.md (phases, status), development.md, research/
 ```
 
@@ -126,6 +132,11 @@ docs/          PLAN.md (phases, status), development.md, research/
 
 - Conventional Commits (`type(scope): summary`, ≤ 72 characters), enforced
   by the commit-msg hook. Scopes: layout, sync, ui, auth, store, dev, docs.
+- Releases: semantic versions, `Cargo.toml` is the one source. Each release
+  is a tag `vX.Y.Z` plus a `CHANGELOG.md` section; write notes under
+  `## [Unreleased]` as you change behaviour, and cut with `just release
+  X.Y.Z` (commit `chore(dev): release vX.Y.Z`). Never bump by hand. Steps:
+  `docs/development.md`.
 - Dependencies: `gpui-kit` pins GPUI (`gpui-pre`) and `gpui-component`;
   update them together, never one alone.
 - Toolchain pins: Rust stable ≥ 1.99 (edition 2024); GPUI's system
