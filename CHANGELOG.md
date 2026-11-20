@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-20
+
 The first numbered release: calzero does the daily work of the app it
 replaces, for a personal Google account and a Google Workspace account.
 
@@ -55,3 +57,4 @@ replaces, for a personal Google account and a Google Workspace account.
   grid after a click); the next `Esc` lets go of the selection.
 - A package built without the OAuth clients (1Password locked) is refused
   instead of installing over a working one.
+
