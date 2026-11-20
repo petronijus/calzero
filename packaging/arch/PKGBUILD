@@ -11,7 +11,7 @@ pkgname=calzero
 # The app was called chronos until 2026-11-19: this package takes its place.
 conflicts=('chronos')
 replaces=('chronos')
-pkgver=r67.f31ab0f
+pkgver=r69.5afd4e7
 pkgrel=1
 pkgdesc="Keyboard-first Google Calendar client for the Linux desktop"
 arch=('x86_64' 'aarch64')
@@ -36,6 +36,18 @@ build() {
     local repo
     repo=$(_repo)
     cd "$repo"
+    # A package without the OAuth clients cannot sign any account in, and
+    # it installs over a working one. with-oauth.sh only notes a client it
+    # could not load (a locked 1Password, say), so the package refuses here.
+    local var missing=()
+    for var in CALZERO_GOOGLE_{ACME,PERSONAL}_CLIENT_{ID,SECRET}; do
+        [[ -n ${!var:-} ]] || missing+=("$var")
+    done
+    if ((${#missing[@]})); then
+        error "No OAuth clients in the environment: ${missing[*]}"
+        error "Build with \`just package\` while 1Password is unlocked."
+        return 1
+    fi
     # The checkout's own target directory, so a package build reuses it.
     cargo build --locked --release
 }
