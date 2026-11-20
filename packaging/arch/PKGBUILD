@@ -11,7 +11,7 @@ pkgname=calzero
 # The app was called chronos until 2026-11-19: this package takes its place.
 conflicts=('chronos')
 replaces=('chronos')
-pkgver=r69.5afd4e7
+pkgver=r71.c4c63e9
 pkgrel=1
 pkgdesc="Keyboard-first Google Calendar client for the Linux desktop"
 arch=('x86_64' 'aarch64')
