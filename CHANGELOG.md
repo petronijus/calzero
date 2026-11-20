@@ -10,6 +10,12 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Added
+
+- An event's location opens in Google Maps: `E G`, the command menu, or
+  the button beside the address in the event card; a video call or a web
+  address in the location opens as itself.
+
 ## [0.9.0] - 2026-11-20
 
 The first numbered release: calzero does the daily work of the app it

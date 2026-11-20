@@ -201,6 +201,12 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
         ),
         (
             "Event",
+            "Open the location in maps",
+            "address place map directions google",
+            Box::new(OpenLocation),
+        ),
+        (
+            "Event",
             "Export the selected events (ICS)",
             "ical file download",
             Box::new(ExportEvents),

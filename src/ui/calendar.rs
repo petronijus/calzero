@@ -1744,6 +1744,9 @@ impl CalendarView {
                     v.chord_action(PanelAction::OpenWeb, w, cx)
                 }),
             )
+            .on_action(cx.listener(|v, _: &OpenLocation, w, cx| {
+                v.chord_action(PanelAction::OpenLocation, w, cx)
+            }))
             .on_action(cx.listener(|v, _: &EventsEarlier, w, cx| v.nudge(-15, false, w, cx)))
             .on_action(cx.listener(|v, _: &EventsLater, w, cx| v.nudge(15, false, w, cx)))
             .on_action(cx.listener(|v, _: &EventsShorter, w, cx| v.nudge(-15, true, w, cx)))

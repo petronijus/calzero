@@ -918,6 +918,14 @@ impl CalendarView {
                 }
                 return;
             }
+            PanelAction::OpenLocation => {
+                // What the field says now: a place just typed opens too.
+                let typed = p.location.read(cx).value().to_string();
+                if let Some(url) = fields::location_link(&typed) {
+                    cx.open_url(&url);
+                }
+                return;
+            }
             PanelAction::MoveTo(cal) => {
                 self.move_to_calendar(&o, cal, cx);
                 return;
@@ -1254,6 +1262,8 @@ pub enum PanelAction {
     MailGuests,
     Join,
     OpenWeb,
+    /// `E G`: the location in Google Maps, or its call or page.
+    OpenLocation,
 }
 
 /// The panel, on the right of the grid.
@@ -1729,7 +1739,28 @@ pub fn render(
                 "E W",
                 Textarea::new(&panel.description),
             ))
-            .child(line(&p, "map-pin", "E L", Input::new(&panel.location))),
+            .child(line(
+                &p,
+                "map-pin",
+                "E L · E G",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().flex_1().min_w_0().child(Input::new(&panel.location)))
+                    .when(!panel.location.read(cx).value().trim().is_empty(), |e| {
+                        e.child(
+                            icon_button(&p, "external-link", cx, |v, w, cx| {
+                                v.panel_action(PanelAction::OpenLocation, w, cx)
+                            })
+                            .id("open-location")
+                            .tooltip(|w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new("Open in maps (E G)")
+                                    .build(w, cx)
+                            }),
+                        )
+                    }),
+            )),
     );
     let mut links = section(&p);
     for (i, (title, url)) in d.links.iter().enumerate() {

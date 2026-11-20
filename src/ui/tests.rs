@@ -4189,3 +4189,28 @@ fn esc_closes_the_panel_a_click_opened(cx: &mut TestAppContext) {
     h.keys("escape");
     assert!(h.read(|v| v.selection.is_empty()));
 }
+
+#[gpui::test]
+fn e_g_opens_the_location_in_maps(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let mut lunch = timed(
+        "lunch",
+        "2026-11-19T12:00:00+01:00",
+        "2026-11-19T13:00:00+01:00",
+    );
+    lunch["location"] = json!("Dejvická 1, Praha");
+    h.store_put(cal, lunch);
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-19", 12.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("escape");
+    assert!(h.read(|v| v.panel.is_none() && !v.selection.is_empty()));
+    // From the grid: the panel opens for it and the map opens.
+    h.keys("e g");
+    assert_eq!(
+        h.cx.opened_url().as_deref(),
+        Some("https://www.google.com/maps/search/?api=1&query=Dejvick%C3%A1+1%2C+Praha")
+    );
+    assert!(h.commands.try_recv().is_err(), "nothing is written");
+}

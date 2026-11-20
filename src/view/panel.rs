@@ -338,6 +338,28 @@ pub fn call_link(text: &str) -> Option<String> {
     None
 }
 
+/// Where the location of an event takes you (`E G`, a click on it): a
+/// video call or a web address in it as itself, anything else, an
+/// address or a place's name, as a Google Maps search. `None` for an empty
+/// location.
+pub fn location_link(location: &str) -> Option<String> {
+    let location = location.split_whitespace().collect::<Vec<_>>().join(" ");
+    if location.is_empty() {
+        return None;
+    }
+    if let Some(call) = call_link(&location) {
+        return Some(call);
+    }
+    let is_web = |s: &str| s.starts_with("https://") || s.starts_with("http://");
+    if is_web(&location) && !location.contains(' ') {
+        return Some(location);
+    }
+    let query: String = form_urlencoded::byte_serialize(location.as_bytes()).collect();
+    Some(format!(
+        "https://www.google.com/maps/search/?api=1&query={query}"
+    ))
+}
+
 /// The service a call link belongs to.
 pub fn call_service(url: &str) -> Option<&'static str> {
     let authority = url
@@ -1212,5 +1234,32 @@ mod tests {
         assert_eq!(opt["attendees"][0]["comment"], json!(" Ill "));
         let req = guest_optional(&raw, "b@x.cz", false);
         assert!(req["attendees"][1].get("optional").is_none());
+    }
+
+    #[test]
+    fn a_location_opens_its_call_its_page_or_the_map() {
+        assert_eq!(location_link("  "), None);
+        assert_eq!(
+            location_link("Svatovítská 579/16,\n Praha 6").as_deref(),
+            Some(
+                "https://www.google.com/maps/search/?api=1&query=Svatov%C3%ADtsk%C3%A1+579%2F16%2C+Praha+6"
+            )
+        );
+        assert_eq!(
+            location_link("Microsoft Teams Meeting https://teams.microsoft.com/l/meetup-join/x")
+                .as_deref(),
+            Some("https://teams.microsoft.com/l/meetup-join/x"),
+            "a call in the location is the call"
+        );
+        assert_eq!(
+            location_link("https://example.com/venue").as_deref(),
+            Some("https://example.com/venue")
+        );
+        assert!(
+            location_link("Café https://example.com/menu")
+                .unwrap()
+                .starts_with("https://www.google.com/maps/"),
+            "a page beside a place's name is not the place"
+        );
     }
 }
