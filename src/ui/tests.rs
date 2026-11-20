@@ -158,9 +158,20 @@ fn open(cx: &mut TestAppContext) -> Harness<'_> {
 }
 
 fn open_with(cx: &mut TestAppContext, fake: FakeAccounts) -> Harness<'_> {
+    open_full(cx, fake, false)
+}
+
+/// The window with dialogs and panels moving in and out, as the app has
+/// them; the other tests have them come and go in one frame.
+fn open_moving(cx: &mut TestAppContext) -> Harness<'_> {
+    open_full(cx, FakeAccounts::default(), true)
+}
+
+fn open_full(cx: &mut TestAppContext, fake: FakeAccounts, motion: bool) -> Harness<'_> {
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.bind_keys(super::key_bindings());
+        cx.set_reduce_motion(!motion);
     });
     let (store, keys) = store();
     let library = Library::from_store(store);
@@ -3993,4 +4004,140 @@ fn the_card_asks_who_the_guests_are_and_shows_their_names(cx: &mut TestAppContex
             .all(|a| !matches!(a, calzero::lookup::Ask::Identify { .. })),
         "asked once a session"
     );
+}
+
+impl Harness<'_> {
+    /// Lets `time` pass and draws the window again, as the next frames do.
+    fn wait(&mut self, time: std::time::Duration) {
+        self.cx.executor().advance_clock(time);
+        self.cx.update(|window, _| window.refresh());
+        self.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_closed_dialog_moves_out_with_the_keyboard_already_back(cx: &mut TestAppContext) {
+    let mut h = open_moving(cx);
+    h.keys("ctrl-,");
+    assert!(h.read(|v| v.settings.is_some()));
+    h.keys("escape");
+    assert!(h.read(|v| v.settings.is_none()), "closed at once");
+    assert!(h.read(|v| v.departures.settings.is_some()), "still leaving");
+    let view = h.view.clone();
+    let on_grid =
+        h.cx.update(|window, cx| view.read(cx).grid_focus().is_focused(window));
+    assert!(on_grid, "the keyboard does not wait for the motion");
+    h.wait(std::time::Duration::from_millis(500));
+    assert!(h.read(|v| v.departures.settings.is_none()), "gone");
+}
+
+#[gpui::test]
+fn a_dialog_opened_again_on_its_way_out_is_the_open_one(cx: &mut TestAppContext) {
+    let mut h = open_moving(cx);
+    h.keys("ctrl-, escape ctrl-,");
+    assert!(h.read(|v| v.settings.is_some()));
+    h.wait(std::time::Duration::from_millis(10));
+    assert!(h.read(|v| v.departures.settings.is_none()));
+}
+
+#[gpui::test]
+fn animations_turn_off_in_the_settings_and_dialogs_go_at_once(cx: &mut TestAppContext) {
+    let mut h = open_moving(cx);
+    // The last row, from the first.
+    h.keys("ctrl-, up right");
+    assert!(!h.read(|v| v.prefs.motion));
+    h.keys("escape");
+    assert!(h.read(|v| v.departures.settings.is_none()));
+    h.cx.run_until_parked();
+    assert_eq!(h.setting("view.motion").as_deref(), Some("0"));
+}
+
+/// The panel's event and the text of its location field.
+fn panel_location(h: &mut Harness<'_>) -> Option<(calzero::view::selection::EventKey, String)> {
+    let view = h.view.clone();
+    h.cx.update(|_, cx| {
+        let p = view.read(cx).panel.as_ref()?;
+        Some((p.key.clone(), p.location.read(cx).value().to_string()))
+    })
+}
+
+#[gpui::test]
+fn a_late_load_for_a_closed_panel_never_fills_the_next_one(cx: &mut TestAppContext) {
+    let mut h = open_moving(cx);
+    let cal = h.keys[0];
+    let mut a = timed(
+        "a",
+        "2026-11-19T09:00:00+01:00",
+        "2026-11-19T10:00:00+01:00",
+    );
+    a["location"] = json!("Room A");
+    let mut b = timed(
+        "b",
+        "2026-11-19T11:00:00+01:00",
+        "2026-11-19T12:00:00+01:00",
+    );
+    b["location"] = json!("Room B");
+    h.library.with_store_mut(|s| {
+        s.put_written(cal, a).expect("put");
+        s.put_written(cal, b).expect("put");
+    });
+    h.reload();
+    let open = |h: &mut Harness<'_>, hour: f32| {
+        let at = at_hour(h, "2026-11-19", hour);
+        h.cx.simulate_click(at, gpui::Modifiers::none());
+        if h.read(|v| v.panel.is_none()) {
+            h.keys("enter");
+        }
+        h.cx.run_until_parked();
+    };
+    open(&mut h, 9.5);
+    let (key_a, place) = panel_location(&mut h).expect("A's panel");
+    assert_eq!(place, "Room A");
+    let view = h.view.clone();
+    h.cx.update(|window, cx| view.update(cx, |v, cx| v.close_panel(window, cx)));
+    assert!(h.read(|v| v.departures.panel.is_some()), "A leaves");
+    h.wait(std::time::Duration::from_millis(500));
+    open(&mut h, 11.5);
+    let (key_b, place) = panel_location(&mut h).expect("B's panel");
+    assert_ne!(key_a, key_b);
+    assert_eq!(place, "Room B");
+    // A's event read, answering only now, is not B's.
+    h.cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.panel_loaded(&key_a, Some(json!({"location": "Room A"})), window, cx)
+        })
+    });
+    assert_eq!(
+        panel_location(&mut h).map(|p| p.1).as_deref(),
+        Some("Room B")
+    );
+}
+
+#[gpui::test]
+fn the_question_moving_out_sends_its_change_once(cx: &mut TestAppContext) {
+    let mut h = open_moving(cx);
+    let mut meeting = timed(
+        "meeting",
+        "2026-11-19T13:00:00+01:00",
+        "2026-11-19T14:00:00+01:00",
+    );
+    meeting["attendees"] = json!([{"email": ME, "self": true}, {"email": "guest@example.com"}]);
+    let cal = h.keys[0];
+    h.library
+        .with_store_mut(|s| s.put_written(cal, meeting).expect("put"));
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-19", 13.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("alt-down s enter");
+    assert!(h.read(|v| v.ask.is_none() && v.departures.ask.is_some()));
+    let w = next_write(&mut h);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::All);
+    // Enter again while the question is still on its way out.
+    h.keys("enter");
+    h.wait(std::time::Duration::from_millis(500));
+    assert!(
+        !matches!(h.commands.try_recv(), Ok(Command::Write(_))),
+        "sent once"
+    );
+    assert_eq!(time_of(&mut h, "meeting").unwrap().0, "2026-11-19 13:15");
 }

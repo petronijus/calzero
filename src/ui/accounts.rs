@@ -176,9 +176,11 @@ impl CalendarView {
                 }));
             }
             Effect::Close => {
-                self.accounts_dialog = None;
                 if let Some(back) = self.accounts_return.take() {
                     window.focus(&back, cx);
+                }
+                if let Some(d) = self.accounts_dialog.take() {
+                    self.depart(|d| &mut d.accounts, d, cx);
                 }
             }
         }

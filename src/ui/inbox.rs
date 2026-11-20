@@ -128,6 +128,7 @@ impl CalendarView {
     pub(super) fn close_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(d) = self.inbox.take() {
             window.focus(&d.back, cx);
+            self.depart(|g| &mut g.inbox, d, cx);
             cx.notify();
         }
     }
@@ -148,7 +149,9 @@ impl CalendarView {
             return;
         };
         let day = o.start(&self.zone).to_zoned(self.zone.clone()).date();
-        self.inbox = None;
+        if let Some(d) = self.inbox.take() {
+            self.depart(|g| &mut g.inbox, d, cx);
+        }
         self.go_to_day(day, cx);
         self.selection.only(EventKey::of(&o));
         window.focus(&self.grid_focus(), cx);

@@ -18,6 +18,7 @@ pub const KEY_START_LATE: &str = "event.meeting_start_late";
 pub const KEY_END_EARLY: &str = "event.meeting_end_early";
 pub const KEY_AUTO_MEET: &str = "event.auto_meet";
 pub const KEY_PANEL_DOCKED: &str = "view.panel_docked";
+pub const KEY_MOTION: &str = "view.motion";
 
 /// Which new meetings (events with guests) get a Google Meet call by
 /// themselves, where their calendar allows one.
@@ -194,6 +195,9 @@ pub struct Prefs {
     /// The event panel sits at the right of the window, the days beside
     /// it; else it floats as a card next to the event, over the days.
     pub panel_docked: bool,
+    /// Dialogs, menus and panels fade and slide in and out; off, they
+    /// appear and go at once.
+    pub motion: bool,
 }
 
 impl Default for Prefs {
@@ -211,6 +215,7 @@ impl Default for Prefs {
             end_early: 0,
             auto_meet: AutoMeet::Every,
             panel_docked: false,
+            motion: true,
         }
     }
 }
@@ -251,6 +256,7 @@ impl Prefs {
                 .map(|s| AutoMeet::from_setting(&s))
                 .unwrap_or_default(),
             panel_docked: get(KEY_PANEL_DOCKED).as_deref() == Some("1"),
+            motion: get(KEY_MOTION).as_deref() != Some("0"),
         }
     }
 
@@ -279,6 +285,7 @@ impl Prefs {
             end_early: pick(now.end_early, before.end_early, stored.end_early),
             auto_meet: pick(now.auto_meet, before.auto_meet, stored.auto_meet),
             panel_docked: pick(now.panel_docked, before.panel_docked, stored.panel_docked),
+            motion: pick(now.motion, before.motion, stored.motion),
         }
     }
 
@@ -320,6 +327,7 @@ impl Prefs {
                 KEY_PANEL_DOCKED,
                 if self.panel_docked { "1" } else { "0" }.to_owned(),
             ),
+            (KEY_MOTION, if self.motion { "1" } else { "0" }.to_owned()),
         ]
     }
 }
@@ -399,6 +407,7 @@ mod tests {
             end_early: 10,
             auto_meet: AutoMeet::WorkOnly,
             panel_docked: true,
+            motion: false,
             ..Prefs::default()
         };
         p.hidden_days.toggle_weekends();

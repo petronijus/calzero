@@ -144,6 +144,12 @@ pub struct Side {
     _subscription: Subscription,
 }
 
+impl super::motion::Leave for Side {
+    fn leave(&mut self) {
+        self._subscription = Subscription::new(|| {});
+    }
+}
+
 /// Who the guests of the events opened are: names and photos.
 #[derive(Default)]
 pub struct Faces {
@@ -1183,9 +1189,7 @@ impl CalendarView {
         };
         // The overlay stays while the draft is open: the people's time is
         // still there to see.
-        if let Some(s) = self.people.side.take() {
-            window.focus(&s.back, cx);
-        }
+        self.leave_side(window, cx);
         if let Some(o) = &mut self.people.overlay {
             o.to = OverlayFor::Draft;
         }
@@ -1220,9 +1224,7 @@ impl CalendarView {
         if picked.is_empty() {
             return picked;
         }
-        if let Some(s) = self.people.side.take() {
-            window.focus(&s.back, cx);
-        }
+        self.leave_side(window, cx);
         self.people.search = None;
         if let Some(o) = &mut self.people.overlay
             && o.to == OverlayFor::Side
@@ -1232,10 +1234,16 @@ impl CalendarView {
         picked
     }
 
-    fn close_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The side panel closes, the keyboard back where it was.
+    fn leave_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(s) = self.people.side.take() {
             window.focus(&s.back, cx);
+            self.depart(|d| &mut d.side, s, cx);
         }
+    }
+
+    fn close_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_side(window, cx);
         if self
             .people
             .overlay

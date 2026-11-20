@@ -34,6 +34,7 @@ use super::data::{
 };
 use super::drag::EventDrag;
 use super::edit::{Change, Deleting, UndoStep};
+use super::motion::Kind;
 use super::panel::{EventPanel, Field, PanelAction, PanelList};
 use super::select::BoxDrag;
 use super::style::{self, palette};
@@ -174,6 +175,8 @@ pub struct CalendarView {
     /// The invitations not answered yet, and the open inbox (`inbox.rs`).
     pub(super) invites: super::inbox::Invites,
     pub(super) inbox: Option<super::inbox::InboxDialog>,
+    /// Overlays closed and still moving out (`motion`).
+    pub(super) departures: super::motion::Departures,
     /// Reminders shown and snoozed (`notify.rs`).
     pub(super) reminders: super::notify::Reminders,
     /// The rendering benchmark, when `CALZERO_BENCH` asks for one.
@@ -340,6 +343,7 @@ impl CalendarView {
             export_dir: None,
             invites: Default::default(),
             inbox: None,
+            departures: Default::default(),
             reminders: Default::default(),
             bench: super::bench::Bench::from_env(),
             outside_writes: Default::default(),
@@ -959,8 +963,9 @@ impl CalendarView {
     /// Closes the field; with `restore`, the keyboard goes back to where
     /// it was when the field opened.
     fn close_go_to(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.go_to.take().is_some() {
+        if let Some(field) = self.go_to.take() {
             self._go_to_subscription = None;
+            self.depart(|d| &mut d.go_to, field, cx);
             if let Some(back) = self.go_to_return.take()
                 && restore
             {
@@ -1406,20 +1411,141 @@ impl CalendarView {
         } else {
             None
         };
-        let go_to = self.go_to_box(cx).map(IntoElement::into_any_element);
-        let accounts = super::accounts::render(self, window, cx);
-        let zones = super::zones::dialog(self, cx);
-        let picker = super::zones::picker(self, cx);
-        let draft = super::create::panel(self, cx);
-        let ask = self.ask_panel(cx);
-        let event_panel = super::panel::render(self, window, cx);
-        let side = super::people::render_side(self, cx);
-        let menu = super::menu::render(self, cx);
-        let commands_menu = super::commands::render(self, cx);
-        let search = super::search::render(self, cx);
-        let quick_add = super::quickadd::render(self, cx);
-        let settings = super::settings::render(self, cx);
-        let inbox = super::inbox::render(self, cx);
+        let go_to = self.present(
+            "go-to-motion",
+            |v| &mut v.go_to,
+            |d| &mut d.go_to,
+            |_| Kind::Menu,
+            |v, _, cx| v.go_to_box(cx).map(IntoElement::into_any_element),
+            window,
+            cx,
+        );
+        let accounts = self.present(
+            "accounts-motion",
+            |v| &mut v.accounts_dialog,
+            |d| &mut d.accounts,
+            |_| Kind::Dialog,
+            super::accounts::render,
+            window,
+            cx,
+        );
+        let zones = self.present(
+            "zones-motion",
+            |v| &mut v.zones_dialog,
+            |d| &mut d.zones,
+            |_| Kind::Dialog,
+            |v, _, cx| super::zones::dialog(v, cx),
+            window,
+            cx,
+        );
+        let picker = self.present(
+            "picker-motion",
+            |v| &mut v.picker,
+            |d| &mut d.picker,
+            |_| Kind::Menu,
+            |v, _, cx| super::zones::picker(v, cx),
+            window,
+            cx,
+        );
+        let draft = self.present(
+            "draft-motion",
+            |v| &mut v.draft,
+            |d| &mut d.draft,
+            |_| Kind::Card,
+            |v, _, cx| super::create::panel(v, cx),
+            window,
+            cx,
+        );
+        let ask = self.present(
+            "ask-motion",
+            |v| &mut v.ask,
+            |d| &mut d.ask,
+            |_| Kind::Dialog,
+            |v, _, cx| v.ask_panel(cx),
+            window,
+            cx,
+        );
+        let event_panel = self.present(
+            "event-panel-motion",
+            |v| &mut v.panel,
+            |d| &mut d.panel,
+            |v| {
+                if v.prefs.panel_docked {
+                    Kind::Drawer(super::panel::PANEL_PX)
+                } else {
+                    Kind::Card
+                }
+            },
+            |v, w, cx| super::panel::render(v, w, cx),
+            window,
+            cx,
+        );
+        let side = self.present(
+            "side-motion",
+            |v| &mut v.people.side,
+            |d| &mut d.side,
+            |v| match v.people.side.as_ref().map(|s| s.mode) {
+                Some(super::people::SideMode::MeetWith) => Kind::Drawer(super::panel::PANEL_PX),
+                _ => Kind::Dialog,
+            },
+            |v, _, cx| super::people::render_side(v, cx).map(IntoElement::into_any_element),
+            window,
+            cx,
+        );
+        let menu = self.present(
+            "menu-motion",
+            |v| &mut v.menu,
+            |d| &mut d.menu,
+            |_| Kind::Menu,
+            |v, _, cx| super::menu::render(v, cx),
+            window,
+            cx,
+        );
+        let commands_menu = self.present(
+            "commands-motion",
+            |v| &mut v.commands_menu,
+            |d| &mut d.commands,
+            |_| Kind::Dialog,
+            |v, _, cx| super::commands::render(v, cx),
+            window,
+            cx,
+        );
+        let search = self.present(
+            "search-motion",
+            |v| &mut v.search,
+            |d| &mut d.search,
+            |_| Kind::Dialog,
+            |v, _, cx| super::search::render(v, cx),
+            window,
+            cx,
+        );
+        let quick_add = self.present(
+            "quick-add-motion",
+            |v| &mut v.quick_add,
+            |d| &mut d.quick_add,
+            |_| Kind::Dialog,
+            |v, _, cx| super::quickadd::render(v, cx),
+            window,
+            cx,
+        );
+        let settings = self.present(
+            "settings-motion",
+            |v| &mut v.settings,
+            |d| &mut d.settings,
+            |_| Kind::Dialog,
+            |v, _, cx| super::settings::render(v, cx),
+            window,
+            cx,
+        );
+        let inbox = self.present(
+            "inbox-motion",
+            |v| &mut v.inbox,
+            |d| &mut d.inbox,
+            |_| Kind::Dialog,
+            |v, _, cx| super::inbox::render(v, cx),
+            window,
+            cx,
+        );
         div()
             .relative()
             .on_action(cx.listener(|v, _: &ShowDay, _, cx| v.show(ViewKind::Days(1), cx)))

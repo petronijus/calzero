@@ -38,6 +38,7 @@ pub enum Scope {
 }
 
 /// The change waiting for the answer.
+#[derive(Clone)]
 pub enum Asked {
     Times(Vec<(EventKey, Occurrence, Target, EventTime)>),
     Delete(Vec<(EventKey, Occurrence, Target)>),
@@ -52,6 +53,7 @@ pub enum Asked {
 }
 
 /// The answer waiting for its scope.
+#[derive(Clone)]
 pub struct Answering {
     pub o: Occurrence,
     pub response: &'static str,
@@ -354,6 +356,7 @@ impl CalendarView {
     pub(super) fn ask_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ask) = self.ask.take() {
             window.focus(&ask.back, cx);
+            self.depart(|d| &mut d.ask, ask, cx);
             cx.notify();
         }
     }
@@ -369,7 +372,16 @@ impl CalendarView {
         } else {
             SendUpdates::None
         };
-        match (ask.asked, ask.forced.unwrap_or(ask.scope)) {
+        let scope = ask.forced.unwrap_or(ask.scope);
+        // The question leaves showing what it asked; the change goes.
+        let asked = if self.animates(cx) {
+            let asked = ask.asked.clone();
+            self.depart(|d| &mut d.ask, ask, cx);
+            asked
+        } else {
+            ask.asked
+        };
+        match (asked, scope) {
             (Asked::Times(plan), Scope::This) => self.commit_times(plan, send, cx),
             (Asked::Delete(plan), Scope::This) => self.delete_later(plan, send, cx),
             (Asked::Fields(plan, edit), Scope::This) => self.commit_fields(plan, *edit, send, cx),

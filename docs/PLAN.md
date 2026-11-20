@@ -652,8 +652,8 @@ The two things that can sink the project are checked before anything else.
   - `Ctrl+,`: the first day of the week (Monday or Sunday), the clock
     (24 or 12 hours, typed times read on either), how long a new event is
     (15 to 120 minutes, for `C`, a click and quick add), the theme (dark
-    or light), declined events and weekends. Each change applies at once
-    and is stored with the other preferences.
+    or light), declined events, weekends and animations (on or off).
+    Each change applies at once and is stored with the other preferences.
 - Also in this phase: the guests of an event are chosen with `↑`/`↓` in
   the guest field and made optional (`Alt+O`) or removed (`Alt+X`) from
   the keyboard.
@@ -788,6 +788,24 @@ series, 16 calendars), release build:
   quota; the push relay (phase 1) would replace most of them.
 
 ## Later / maybe
+
+- [x] Overlays move (done 2026-11-20). Dialogs and menus fade in rising a
+  few pixels and fade out; a floating event card (and the draft card) fades
+  in from a little to the right; the docked event panel and the Meet with
+  column slide in from the window's right edge and back out; the change
+  question and the go-to box move too. Exits are shorter than entries. The
+  keyboard never waits: focus moves at once and a leaving copy takes no
+  clicks. Settings (`Ctrl+,`) has a last row "Animations" (stored as
+  `view.motion`, default on); GPUI's reduce-motion turns it off too, and the
+  headless UI tests run with it except the motion tests. A leaving copy
+  is inert: its loads and input subscriptions end when it closes, and a
+  late event read never fills a panel opened for another event. Durations,
+  placement and exit progress are in `src/view/motion.rs`, the window side
+  in `src/ui/motion.rs`.
+- [ ] Animate the sidebar toggle and the period change (week/day/month,
+  next/previous) — measure frame cost first.
+- [ ] Dock/undock the event panel from the keyboard (today only the header
+  button does it; keyboard-first rule).
 
 - [x] `calzero --next` took about a second (2 s at worst). Measured
   2026-11-17: nearly all of it was reading each series' exceptions, which

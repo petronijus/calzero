@@ -103,6 +103,13 @@ pub struct EventPanel {
     _load: Option<Task<()>>,
 }
 
+impl super::motion::Leave for EventPanel {
+    fn leave(&mut self) {
+        self._subscriptions.clear();
+        self._load = None;
+    }
+}
+
 impl CalendarView {
     /// `Enter` on the grid: the panel of the one selected event.
     pub(super) fn open_selected(
@@ -348,6 +355,7 @@ impl CalendarView {
         let focus = cx.focus_handle();
         let library = self.library.clone();
         let (cal, id, master) = (o.cal, o.id.clone(), o.master_id.clone());
+        let loaded = key.clone();
         let load = library.map(|library| {
             cx.spawn_in(window, async move |this, cx| {
                 let raw =
@@ -358,7 +366,8 @@ impl CalendarView {
                             })
                         })
                         .await;
-                let _ = this.update_in(cx, |v, window, cx| v.panel_loaded(raw, window, cx));
+                let _ =
+                    this.update_in(cx, |v, window, cx| v.panel_loaded(&loaded, raw, window, cx));
             })
         });
         let calendar_name = self.row(o.cal).map(|r| r.name.clone()).unwrap_or_default();
@@ -396,9 +405,18 @@ impl CalendarView {
         cx.notify();
     }
 
-    /// The event's JSON arrived: the fields that come from it are filled.
-    fn panel_loaded(&mut self, raw: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(panel) = &mut self.panel else {
+    /// The JSON of the event `key` arrived: the fields that come from it
+    /// are filled, when the panel still shows that event. Another event's
+    /// JSON never fills a panel: its fields are what the panel's actions
+    /// send to Google.
+    pub(super) fn panel_loaded(
+        &mut self,
+        key: &EventKey,
+        raw: Option<Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.panel.as_mut().filter(|p| &p.key == key) else {
             return;
         };
         let raw = raw.unwrap_or_else(|| json!({}));
@@ -481,6 +499,7 @@ impl CalendarView {
     pub(super) fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = self.panel.take() {
             window.focus(&p.back, cx);
+            self.depart(|d| &mut d.panel, p, cx);
             cx.notify();
         }
     }
@@ -496,7 +515,9 @@ impl CalendarView {
         }
         if p.focus.is_focused(window) {
             let back = p.back.clone();
-            self.panel = None;
+            if let Some(p) = self.panel.take() {
+                self.depart(|d| &mut d.panel, p, cx);
+            }
             window.focus(&back, cx);
         } else {
             window.focus(&p.focus.clone(), cx);

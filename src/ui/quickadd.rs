@@ -27,6 +27,12 @@ pub struct QuickAddBox {
     _subscription: Subscription,
 }
 
+impl super::motion::Leave for QuickAddBox {
+    fn leave(&mut self) {
+        self._subscription = Subscription::new(|| {});
+    }
+}
+
 /// What `q` makes of the text: the time, and whom its names mean.
 pub struct Reading {
     pub parsed: QuickAdd,
@@ -235,6 +241,7 @@ impl CalendarView {
     pub(super) fn close_quick_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(b) = self.quick_add.take() {
             window.focus(&b.back, cx);
+            self.depart(|d| &mut d.quick_add, b, cx);
             cx.notify();
         }
     }

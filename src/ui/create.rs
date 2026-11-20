@@ -59,8 +59,15 @@ pub struct Draft {
     _subscription: Subscription,
 }
 
+impl super::motion::Leave for Draft {
+    fn leave(&mut self) {
+        self._subscription = Subscription::new(|| {});
+    }
+}
+
 /// A new event with guests, waiting for the answer whether to invite
 /// them by e-mail.
+#[derive(Clone)]
 pub struct NewMeeting {
     pub calendar: CalendarKey,
     pub body: serde_json::Value,
@@ -262,6 +269,7 @@ impl CalendarView {
         self.drop_draft_overlay();
         if let Some(draft) = self.draft.take() {
             window.focus(&draft.back, cx);
+            self.depart(|d| &mut d.draft, draft, cx);
             cx.notify();
         }
     }
@@ -285,6 +293,7 @@ impl CalendarView {
             window,
             cx,
         );
+        self.depart(|d| &mut d.draft, draft, cx);
     }
 
     /// A new event `body` on `calendar`: at once when it has no guests

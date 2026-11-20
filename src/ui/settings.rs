@@ -1,7 +1,7 @@
 //! Settings (`Ctrl+,`): the first day of the week, the clock, how long a
 //! new event is, how much later a new meeting starts and how much earlier
 //! it ends, which new meetings get a Google Meet call, the theme,
-//! declined events and weekends. `↑`/`↓`
+//! declined events, weekends and whether dialogs and panels move. `↑`/`↓`
 //! choose a row, `←`/`→` (or `Enter`, `Space`) change it, `Esc` closes.
 //! A change applies at once and is stored with the other preferences.
 
@@ -19,7 +19,7 @@ use super::widgets;
 pub const SETTINGS_CONTEXT: &str = "Settings";
 
 /// The rows, in order.
-const ROWS: usize = 9;
+const ROWS: usize = 10;
 
 /// The open dialog: the chosen row.
 pub struct SettingsDialog {
@@ -49,6 +49,7 @@ impl CalendarView {
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(s) = self.settings.take() {
             window.focus(&s.back, cx);
+            self.depart(|d| &mut d.settings, s, cx);
             cx.notify();
         }
     }
@@ -113,10 +114,14 @@ impl CalendarView {
                 self.prefs.show_declined = !self.prefs.show_declined;
                 self.reload(cx);
             }
-            _ => {
+            8 => {
                 self.prefs.hidden_days.toggle_weekends();
                 let p = self.period.with_hidden(self.prefs.hidden_days);
                 self.set_period(p, cx);
+            }
+            _ => {
+                self.prefs.motion = !self.prefs.motion;
+                cx.notify();
             }
         }
         self.prefs_changed(cx);
@@ -238,6 +243,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
             }
             .into(),
         ),
+        ("Animations", if prefs.motion { "On" } else { "Off" }.into()),
     ];
     let list: Vec<Div> = rows
         .into_iter()

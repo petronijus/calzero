@@ -109,8 +109,13 @@ impl CalendarView {
             return;
         };
         window.focus(&m.back, cx);
-        if let Some((_, _, action)) = m.entries.get(i.unwrap_or(m.chosen)) {
-            window.dispatch_action(action.boxed_clone(), cx);
+        let action = m
+            .entries
+            .get(i.unwrap_or(m.chosen))
+            .map(|(_, _, action)| action.boxed_clone());
+        self.depart(|d| &mut d.menu, m, cx);
+        if let Some(action) = action {
+            window.dispatch_action(action, cx);
         }
         cx.notify();
     }
@@ -118,6 +123,7 @@ impl CalendarView {
     pub(super) fn menu_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(m) = self.menu.take() {
             window.focus(&m.back, cx);
+            self.depart(|d| &mut d.menu, m, cx);
             cx.notify();
         }
     }

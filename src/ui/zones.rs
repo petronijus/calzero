@@ -46,6 +46,12 @@ pub struct Picker {
     _subscription: Subscription,
 }
 
+impl super::motion::Leave for Picker {
+    fn leave(&mut self) {
+        self._subscription = Subscription::new(|| {});
+    }
+}
+
 impl CalendarView {
     /// The columns as drawn, with their zones.
     pub(super) fn zone_columns(&self) -> Vec<(Column, TimeZone)> {
@@ -215,10 +221,11 @@ impl CalendarView {
     }
 
     pub(super) fn close_zones(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.zones_dialog.take().is_some() {
+        if let Some(at) = self.zones_dialog.take() {
             if let Some(back) = self.zones_return.take() {
                 window.focus(&back, cx);
             }
+            self.depart(|d| &mut d.zones, at, cx);
             cx.notify();
         }
     }
@@ -371,6 +378,7 @@ impl CalendarView {
             if restore {
                 window.focus(&p.back, cx);
             }
+            self.depart(|d| &mut d.picker, p, cx);
             cx.notify();
         }
     }

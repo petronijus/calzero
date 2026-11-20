@@ -18,6 +18,7 @@ mod export;
 mod inbox;
 mod menu;
 mod month;
+mod motion;
 mod notify;
 mod panel;
 mod people;

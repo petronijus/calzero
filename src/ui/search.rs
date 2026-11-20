@@ -43,6 +43,13 @@ pub struct EventSearch {
     _load: Task<()>,
 }
 
+impl super::motion::Leave for EventSearch {
+    fn leave(&mut self) {
+        self._subscription = Subscription::new(|| {});
+        self._load = Task::ready(());
+    }
+}
+
 impl CalendarView {
     /// `/` or `Ctrl+F`: the search, or closed again.
     pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -183,7 +190,9 @@ impl CalendarView {
             return;
         };
         let day = span_of(&o, &self.zone).0.to_zoned(self.zone.clone()).date();
-        self.search = None;
+        if let Some(s) = self.search.take() {
+            self.depart(|d| &mut d.search, s, cx);
+        }
         self.go_to_day(day, cx);
         self.selection.only(EventKey::of(&o));
         // The keyboard goes to the grid, where the event's keys work.
@@ -194,6 +203,7 @@ impl CalendarView {
     pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(s) = self.search.take() {
             window.focus(&s.back, cx);
+            self.depart(|d| &mut d.search, s, cx);
             cx.notify();
         }
     }

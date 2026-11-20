@@ -99,7 +99,8 @@ src/view/      views' logic without a window: periods (hidden days), occurrences
                (snapping, default calendar, the insert body), selection,
                edits (the copy a change goes to, times, series cuts) and the
                event panel's fields, the agenda list, 12/24-hour clock,
-               the command list, quick-add parsing and event search
+               the command list, quick-add parsing and event search, motion (durations,
+               placement and exit progress of overlays)
 src/main.rs    entry point; starts the GPUI app in src/ui/
 src/ui/        the window: data loading off the UI thread, poller, keymap,
                time grid, month, sidebar, accounts and time zones dialogs,
@@ -109,7 +110,8 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                overlay, Meet with and teammates side panel), menu.rs (an
                event's context menu), agenda.rs (the agenda list),
                commands.rs (command menu and shortcuts overlay),
-               quickadd.rs, search.rs, settings.rs (`Ctrl+,`), export.rs
+               quickadd.rs, search.rs, settings.rs (`Ctrl+,`), motion.rs
+               (overlays fade and slide in and out), export.rs
                (`E X`, iCalendar file);
                headless UI tests in src/ui/tests.rs
 examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, poll,

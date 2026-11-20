@@ -50,6 +50,12 @@ pub struct CommandMenu {
     _subscription: Subscription,
 }
 
+impl super::motion::Leave for CommandMenu {
+    fn leave(&mut self) {
+        self._subscription = Subscription::new(|| {});
+    }
+}
+
 /// Every command, by section, in the order the menu lists them.
 fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
     vec![
@@ -580,17 +586,23 @@ impl CalendarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut m) = self.commands_menu.take() else {
+        let Some(m) = self.commands_menu.take() else {
             return;
         };
         window.focus(&m.back, cx);
-        let Some(&i) = m.shown.get(row.unwrap_or(m.at)) else {
-            cx.notify();
-            return;
-        };
-        match m.entries.swap_remove(i).does {
-            Does::Action(action) => window.dispatch_action(action, cx),
-            Does::Calendar(key) => self.toggle_calendar_shown(key, cx),
+        let does = m
+            .shown
+            .get(row.unwrap_or(m.at))
+            .and_then(|&i| m.entries.get(i))
+            .map(|e| match &e.does {
+                Does::Action(action) => Does::Action(action.boxed_clone()),
+                Does::Calendar(key) => Does::Calendar(*key),
+            });
+        self.depart(|d| &mut d.commands, m, cx);
+        match does {
+            Some(Does::Action(action)) => window.dispatch_action(action, cx),
+            Some(Does::Calendar(key)) => self.toggle_calendar_shown(key, cx),
+            None => {}
         }
         cx.notify();
     }
@@ -598,6 +610,7 @@ impl CalendarView {
     pub(super) fn close_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(m) = self.commands_menu.take() {
             window.focus(&m.back, cx);
+            self.depart(|d| &mut d.commands, m, cx);
             cx.notify();
         }
     }
