@@ -14,6 +14,8 @@ pub mod ics;
 pub mod layout;
 pub mod legacy;
 pub mod lookup;
+pub mod ms;
+mod oauth;
 pub mod people;
 pub mod places;
 pub mod recurrence;

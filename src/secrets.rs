@@ -12,10 +12,12 @@
 use std::fmt;
 
 /// The attributes that identify calzero' items. `application` keeps them
-/// apart from every other app's secrets; `kind` leaves room for other
-/// secret types later.
+/// apart from every other app's secrets; `kind` tells a Google calendar
+/// account's refresh token apart from the Microsoft identity used for Teams
+/// conferencing, so the two never share an item.
 const APPLICATION: &str = "calzero";
-const KIND_REFRESH_TOKEN: &str = "google-refresh-token";
+const KIND_GOOGLE: &str = "google-refresh-token";
+const KIND_MICROSOFT: &str = "microsoft-refresh-token";
 
 /// An OAuth refresh token. `Debug` and `Display` never print it.
 #[derive(Clone, PartialEq, Eq)]
@@ -84,7 +86,7 @@ impl TokenStore {
         let _one = ONE_AT_A_TIME.lock().await;
         Ok(self
             .keyring
-            .store(APPLICATION, account, token.expose())
+            .store(APPLICATION, KIND_GOOGLE, account, token.expose())
             .await?)
     }
 
@@ -95,20 +97,20 @@ impl TokenStore {
     /// confirmation) stays, and the next load tries again.
     pub async fn load(&self, account: &str) -> Result<Option<RefreshToken>, Error> {
         let _one = ONE_AT_A_TIME.lock().await;
-        if let Some(secret) = self.keyring.load(APPLICATION, account).await? {
-            if let Err(e) = self.keyring.delete(FORMER, account).await {
+        if let Some(secret) = self.keyring.load(APPLICATION, KIND_GOOGLE, account).await? {
+            if let Err(e) = self.keyring.delete(FORMER, KIND_GOOGLE, account).await {
                 eprintln!("calzero: the former chronos keyring item for {account} stays: {e}");
             }
             return Ok(Some(token_of(secret)?));
         }
-        let Some(secret) = self.keyring.load(FORMER, account).await? else {
+        let Some(secret) = self.keyring.load(FORMER, KIND_GOOGLE, account).await? else {
             return Ok(None);
         };
         let token = token_of(secret)?;
         self.keyring
-            .store(APPLICATION, account, token.expose())
+            .store(APPLICATION, KIND_GOOGLE, account, token.expose())
             .await?;
-        if let Err(e) = self.keyring.delete(FORMER, account).await {
+        if let Err(e) = self.keyring.delete(FORMER, KIND_GOOGLE, account).await {
             eprintln!("calzero: the former chronos keyring item for {account} stays: {e}");
         }
         Ok(Some(token))
@@ -119,8 +121,45 @@ impl TokenStore {
     /// is not an error.
     pub async fn delete(&self, account: &str) -> Result<(), Error> {
         let _one = ONE_AT_A_TIME.lock().await;
-        self.keyring.delete(APPLICATION, account).await?;
-        Ok(self.keyring.delete(FORMER, account).await?)
+        self.keyring
+            .delete(APPLICATION, KIND_GOOGLE, account)
+            .await?;
+        Ok(self.keyring.delete(FORMER, KIND_GOOGLE, account).await?)
+    }
+
+    /// Stores or replaces the Microsoft refresh token for `account` (the
+    /// Microsoft 365 user's e-mail), used to create Teams meetings. A
+    /// separate `kind`, so it never collides with a Google account of the
+    /// same address.
+    pub async fn store_microsoft(&self, account: &str, token: &RefreshToken) -> Result<(), Error> {
+        let _one = ONE_AT_A_TIME.lock().await;
+        Ok(self
+            .keyring
+            .store(APPLICATION, KIND_MICROSOFT, account, token.expose())
+            .await?)
+    }
+
+    /// The Microsoft refresh token for `account`, if one is stored.
+    pub async fn load_microsoft(&self, account: &str) -> Result<Option<RefreshToken>, Error> {
+        let _one = ONE_AT_A_TIME.lock().await;
+        match self
+            .keyring
+            .load(APPLICATION, KIND_MICROSOFT, account)
+            .await?
+        {
+            Some(secret) => Ok(Some(token_of(secret)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Removes the Microsoft refresh token for `account` (disconnecting the
+    /// Teams identity). Removing one that does not exist is not an error.
+    pub async fn delete_microsoft(&self, account: &str) -> Result<(), Error> {
+        let _one = ONE_AT_A_TIME.lock().await;
+        Ok(self
+            .keyring
+            .delete(APPLICATION, KIND_MICROSOFT, account)
+            .await?)
     }
 }
 
@@ -147,17 +186,26 @@ mod backend {
     pub use oo7::Error;
 
     /// The attributes of one account's refresh-token item.
-    pub(super) fn attributes(app: &str, account: &str) -> HashMap<&'static str, String> {
+    pub(super) fn attributes(
+        app: &str,
+        kind: &str,
+        account: &str,
+    ) -> HashMap<&'static str, String> {
         HashMap::from([
             ("application", app.to_string()),
-            ("kind", super::KIND_REFRESH_TOKEN.to_string()),
+            ("kind", kind.to_string()),
             ("account", account.to_string()),
         ])
     }
 
     /// The label the keyring UI (Seahorse, KeePassXC) shows for the item.
-    fn label(account: &str) -> String {
-        format!("calzero: Google refresh token for {account}")
+    fn label(kind: &str, account: &str) -> String {
+        let provider = if kind == super::KIND_MICROSOFT {
+            "Microsoft"
+        } else {
+            "Google"
+        };
+        format!("calzero: {provider} refresh token for {account}")
     }
 
     pub struct Keyring(oo7::Keyring);
@@ -167,17 +215,33 @@ mod backend {
             Ok(Self(oo7::Keyring::new().await?))
         }
 
-        pub async fn store(&self, app: &str, account: &str, secret: &str) -> Result<(), Error> {
+        pub async fn store(
+            &self,
+            app: &str,
+            kind: &str,
+            account: &str,
+            secret: &str,
+        ) -> Result<(), Error> {
             self.0.unlock().await?;
             self.0
-                .create_item(&label(account), &attributes(app, account), secret, true)
+                .create_item(
+                    &label(kind, account),
+                    &attributes(app, kind, account),
+                    secret,
+                    true,
+                )
                 .await?;
             Ok(())
         }
 
-        pub async fn load(&self, app: &str, account: &str) -> Result<Option<Vec<u8>>, Error> {
+        pub async fn load(
+            &self,
+            app: &str,
+            kind: &str,
+            account: &str,
+        ) -> Result<Option<Vec<u8>>, Error> {
             self.0.unlock().await?;
-            let items = self.0.search_items(&attributes(app, account)).await?;
+            let items = self.0.search_items(&attributes(app, kind, account)).await?;
             let Some(item) = items.first() else {
                 return Ok(None);
             };
@@ -185,8 +249,8 @@ mod backend {
             Ok(Some(item.secret().await?.to_vec()))
         }
 
-        pub async fn delete(&self, app: &str, account: &str) -> Result<(), Error> {
-            self.0.delete(&attributes(app, account)).await
+        pub async fn delete(&self, app: &str, kind: &str, account: &str) -> Result<(), Error> {
+            self.0.delete(&attributes(app, kind, account)).await
         }
     }
 }
@@ -204,8 +268,8 @@ mod backend {
     /// `errSecItemNotFound`.
     const NOT_FOUND: i32 = -25300;
 
-    pub(super) fn keychain_account(account: &str) -> String {
-        format!("{}:{account}", super::KIND_REFRESH_TOKEN)
+    pub(super) fn keychain_account(kind: &str, account: &str) -> String {
+        format!("{kind}:{account}")
     }
 
     pub struct Keyring;
@@ -215,20 +279,31 @@ mod backend {
             Ok(Self)
         }
 
-        pub async fn store(&self, app: &str, account: &str, secret: &str) -> Result<(), Error> {
-            set_generic_password(app, &keychain_account(account), secret.as_bytes())
+        pub async fn store(
+            &self,
+            app: &str,
+            kind: &str,
+            account: &str,
+            secret: &str,
+        ) -> Result<(), Error> {
+            set_generic_password(app, &keychain_account(kind, account), secret.as_bytes())
         }
 
-        pub async fn load(&self, app: &str, account: &str) -> Result<Option<Vec<u8>>, Error> {
-            match get_generic_password(app, &keychain_account(account)) {
+        pub async fn load(
+            &self,
+            app: &str,
+            kind: &str,
+            account: &str,
+        ) -> Result<Option<Vec<u8>>, Error> {
+            match get_generic_password(app, &keychain_account(kind, account)) {
                 Ok(secret) => Ok(Some(secret)),
                 Err(e) if e.code() == NOT_FOUND => Ok(None),
                 Err(e) => Err(e),
             }
         }
 
-        pub async fn delete(&self, app: &str, account: &str) -> Result<(), Error> {
-            match delete_generic_password(app, &keychain_account(account)) {
+        pub async fn delete(&self, app: &str, kind: &str, account: &str) -> Result<(), Error> {
+            match delete_generic_password(app, &keychain_account(kind, account)) {
                 Err(e) if e.code() != NOT_FOUND => Err(e),
                 _ => Ok(()),
             }
@@ -250,7 +325,7 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn items_are_keyed_by_application_kind_and_account() {
-        let a = backend::attributes(APPLICATION, "someone@example.com");
+        let a = backend::attributes(APPLICATION, KIND_GOOGLE, "someone@example.com");
         assert_eq!(a["application"], "calzero");
         assert_eq!(a["kind"], "google-refresh-token");
         assert_eq!(a["account"], "someone@example.com");
@@ -261,8 +336,17 @@ mod tests {
     #[test]
     fn two_accounts_never_share_an_item() {
         assert_ne!(
-            backend::attributes(APPLICATION, "a@example.com"),
-            backend::attributes(APPLICATION, "b@example.com")
+            backend::attributes(APPLICATION, KIND_GOOGLE, "a@example.com"),
+            backend::attributes(APPLICATION, KIND_GOOGLE, "b@example.com")
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_google_and_a_microsoft_token_for_one_address_are_separate_items() {
+        assert_ne!(
+            backend::attributes(APPLICATION, KIND_GOOGLE, "me@example.com"),
+            backend::attributes(APPLICATION, KIND_MICROSOFT, "me@example.com")
         );
     }
 
@@ -277,12 +361,16 @@ mod tests {
     #[test]
     fn keychain_items_are_keyed_by_kind_and_account() {
         assert_eq!(
-            backend::keychain_account("someone@example.com"),
+            backend::keychain_account(KIND_GOOGLE, "someone@example.com"),
             "google-refresh-token:someone@example.com"
         );
         assert_ne!(
-            backend::keychain_account("a@example.com"),
-            backend::keychain_account("b@example.com")
+            backend::keychain_account(KIND_GOOGLE, "a@example.com"),
+            backend::keychain_account(KIND_GOOGLE, "b@example.com")
+        );
+        assert_ne!(
+            backend::keychain_account(KIND_GOOGLE, "me@example.com"),
+            backend::keychain_account(KIND_MICROSOFT, "me@example.com")
         );
     }
 }

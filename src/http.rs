@@ -126,6 +126,41 @@ pub(crate) async fn post_form(
     .await
 }
 
+/// POSTs an `application/x-www-form-urlencoded` body to a URL known only at
+/// run time (the Microsoft token endpoint is tenant-specific), off the
+/// calling thread. Like [`post_form`], the form never appears in a URL.
+pub(crate) async fn post_form_url(
+    url: String,
+    form: Vec<(&'static str, String)>,
+) -> Result<Reply, ureq::Error> {
+    blocking::unblock(move || {
+        let response = agent()
+            .post(&url)
+            .send_form(form.iter().map(|(k, v)| (*k, v.as_str())))?;
+        Reply::read(response)
+    })
+    .await
+}
+
+/// POSTs a JSON body to `url` with an `Authorization: Bearer` header, off the
+/// calling thread (Microsoft Graph). No `If-Match`: Graph's `onlineMeetings`
+/// are created, not conditionally updated.
+pub(crate) async fn post_json_authorized(
+    url: String,
+    bearer: String,
+    json: String,
+) -> Result<Reply, ureq::Error> {
+    blocking::unblock(move || {
+        let response = agent()
+            .post(&url)
+            .header("Authorization", &format!("Bearer {bearer}"))
+            .header("Content-Type", "application/json")
+            .send(json.as_str())?;
+        Reply::read(response)
+    })
+    .await
+}
+
 /// Sends `method` to `url` with an `Authorization: Bearer` header, an
 /// optional JSON body and an optional `If-Match`, off the calling thread.
 /// The match on the method is exhaustive: a new method cannot fall into

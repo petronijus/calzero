@@ -44,4 +44,15 @@ else
     echo "with-oauth: no 1Password item \"calzero Mapy.com API\"; no address suggestions" >&2
 fi
 
+# The Microsoft Entra app (client and tenant ids, not secrets) for signing an
+# Acme Microsoft 365 account in and creating Teams meetings through Graph
+# (src/ms/auth.rs). Without it calzero offers no Teams conferencing.
+if id=$(op-cache "calzero Microsoft Entra app" client_id 2>/dev/null) &&
+    tenant=$(op-cache "calzero Microsoft Entra app" tenant_id 2>/dev/null) &&
+    [[ -n $id && -n $tenant ]]; then
+    export CALZERO_MS_CLIENT_ID="$id" CALZERO_MS_TENANT_ID="$tenant"
+else
+    echo "with-oauth: no 1Password item \"calzero Microsoft Entra app\"; no Teams conferencing" >&2
+fi
+
 exec "$@"
