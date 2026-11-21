@@ -24,4 +24,5 @@ pub mod prefs;
 pub mod quickadd;
 pub mod search;
 pub mod selection;
+pub mod settings;
 pub mod zones;

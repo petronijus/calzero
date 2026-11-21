@@ -40,6 +40,7 @@ use super::select::BoxDrag;
 use super::style::{self, palette};
 use super::zones::{Picker, PickerMode};
 use super::*;
+use calzero::view::settings::Section as SettingsSection;
 
 /// How often the clock (now line, today) is re-read.
 const CLOCK_TICK: Duration = Duration::from_secs(30);
@@ -261,6 +262,7 @@ impl CalendarView {
         // Reminders: looked for every half minute; a notification's button
         // comes back here, where the window is.
         let (pressed, presses) = async_channel::unbounded::<super::notify::Pressed>();
+        this.reminders.pressed = Some(pressed.clone());
         this._tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(super::notify::CHECK).await;
@@ -1747,6 +1749,9 @@ impl CalendarView {
             .on_action(cx.listener(|v, _: &OpenLocation, w, cx| {
                 v.chord_action(PanelAction::OpenLocation, w, cx)
             }))
+            .on_action(cx.listener(|v, _: &PlaceUp, _, cx| v.place_step(-1, cx)))
+            .on_action(cx.listener(|v, _: &PlaceDown, _, cx| v.place_step(1, cx)))
+            .on_action(cx.listener(|v, _: &PlaceEscape, _, cx| v.place_escape(cx)))
             .on_action(cx.listener(|v, _: &EventsEarlier, w, cx| v.nudge(-15, false, w, cx)))
             .on_action(cx.listener(|v, _: &EventsLater, w, cx| v.nudge(15, false, w, cx)))
             .on_action(cx.listener(|v, _: &EventsShorter, w, cx| v.nudge(-15, true, w, cx)))
@@ -1801,9 +1806,36 @@ impl CalendarView {
             .on_action(cx.listener(|v, _: &OpenSettings, w, cx| v.open_settings(w, cx)))
             .on_action(cx.listener(|v, _: &SettingsUp, _, cx| v.settings_step(-1, cx)))
             .on_action(cx.listener(|v, _: &SettingsDown, _, cx| v.settings_step(1, cx)))
-            .on_action(cx.listener(|v, _: &SettingsBack, _, cx| v.settings_change(false, cx)))
-            .on_action(cx.listener(|v, _: &SettingsForward, _, cx| v.settings_change(true, cx)))
+            .on_action(cx.listener(|v, _: &SettingsBack, w, cx| v.settings_change(false, w, cx)))
+            .on_action(cx.listener(|v, _: &SettingsForward, w, cx| v.settings_change(true, w, cx)))
             .on_action(cx.listener(|v, _: &CloseSettings, w, cx| v.close_settings(w, cx)))
+            .on_action(
+                cx.listener(|v, _: &SettingsNextSection, _, cx| v.settings_section(true, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &SettingsPreviousSection, _, cx| v.settings_section(false, cx)),
+            )
+            .on_action(cx.listener(|v, _: &SettingsGeneral, w, cx| {
+                v.open_settings_at(SettingsSection::General, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &SettingsCalendars, w, cx| {
+                v.open_settings_at(SettingsSection::Calendars, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &SettingsNotifications, w, cx| {
+                v.open_settings_at(SettingsSection::Notifications, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &SettingsConferencing, w, cx| {
+                v.open_settings_at(SettingsSection::Conferencing, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &SettingsAccounts, w, cx| {
+                v.open_settings_at(SettingsSection::Accounts, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &SettingsShortcuts, w, cx| {
+                v.open_settings_at(SettingsSection::Shortcuts, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &SettingsAbout, w, cx| {
+                v.open_settings_at(SettingsSection::About, w, cx)
+            }))
             .on_action(cx.listener(|v, _: &OpenAbout, w, cx| v.open_about(w, cx)))
             .on_action(cx.listener(|v, _: &CloseAbout, w, cx| v.close_about(w, cx)))
             .on_action(cx.listener(|v, _: &ToggleAgenda, _, cx| {

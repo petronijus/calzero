@@ -124,6 +124,12 @@ pub enum ListOp {
     /// Takes the calendar out of the list; `etag` is the entry's version
     /// the user saw.
     Unpin { etag: Option<String> },
+    /// Sets the reminders the calendar's events get by default
+    /// (`defaultReminders`), against the entry's version the user saw.
+    DefaultReminders {
+        etag: Option<String>,
+        reminders: Value,
+    },
 }
 
 /// What a [`Write`] does.
@@ -463,6 +469,15 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
             }
             ListOp::Unpin { etag } => api
                 .list_delete(&change.calendar_id, etag.clone().map(Etag).as_ref())
+                .await
+                .map(|_| ())
+                .map_err(Error::Api),
+            ListOp::DefaultReminders { etag, reminders } => api
+                .list_default_reminders(
+                    &change.calendar_id,
+                    reminders,
+                    etag.clone().map(Etag).as_ref(),
+                )
                 .await
                 .map(|_| ())
                 .map_err(Error::Api),

@@ -64,6 +64,8 @@ pub struct CalendarRow {
     /// Whose calendar it is, for their portrait: someone else's personal
     /// calendar (`CalendarEntry::person`), lower case.
     pub person: Option<String>,
+    /// The reminders its events get by default (`defaultReminders`).
+    pub default_reminders: serde_json::Value,
 }
 
 /// A popup reminder of an event.
@@ -74,6 +76,8 @@ pub struct Reminder {
     pub at: jiff::Timestamp,
     pub start: jiff::Timestamp,
     pub join: Option<String>,
+    /// The upcoming-meeting alert, not an ordinary reminder.
+    pub meeting: bool,
 }
 
 /// What the views show for a range of days.
@@ -257,6 +261,12 @@ impl Library {
                         .person()
                         .filter(|_| !c.entry.primary)
                         .map(str::to_ascii_lowercase),
+                    default_reminders: c
+                        .entry
+                        .raw
+                        .get("defaultReminders")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!([])),
                 });
             }
             let mut occurrences = occurrences(
@@ -282,7 +292,13 @@ impl Library {
     /// reminder's moment, and a minute before a meeting with a call, with
     /// what the notification says and the call to join. Blocking: call on the
     /// background executor.
-    pub fn reminders(&self, now: jiff::Timestamp, hours: i64, zone: &TimeZone) -> Vec<Reminder> {
+    pub fn reminders(
+        &self,
+        now: jiff::Timestamp,
+        hours: i64,
+        zone: &TimeZone,
+        alerts: calzero::upcoming::Alerts,
+    ) -> Vec<Reminder> {
         let today = now.to_zoned(zone.clone()).date();
         let Ok(end) = today.checked_add(jiff::Span::new().days(hours / 24 + 2)) else {
             return Vec::new();
@@ -332,21 +348,15 @@ impl Library {
             let empty = serde_json::Value::Null;
             let defaults = defaults.get(&o.cal).unwrap_or(&empty);
             let join = calzero::view::panel::Details::of(&raw).join;
-            let mut ats = calzero::upcoming::reminders(&raw, defaults, *start);
-            // A meeting with a call: a minute before it starts too.
-            if join.is_some()
-                && matches!(o.time, calzero::event::EventTime::Timed { .. })
-                && let Ok(minute_before) = start.checked_sub(jiff::Span::new().minutes(1))
-                && !ats.contains(&minute_before)
-            {
-                ats.push(minute_before);
-            }
-            for at in ats {
+            let timed_call =
+                join.is_some() && matches!(o.time, calzero::event::EventTime::Timed { .. });
+            for (at, pops) in calzero::upcoming::plan(&raw, defaults, *start, timed_call, alerts) {
                 out.push(Reminder {
                     occurrence: o.clone(),
                     at,
                     start: *start,
                     join: join.clone(),
+                    meeting: pops == calzero::upcoming::Pops::Meeting,
                 });
             }
         }

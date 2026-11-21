@@ -190,6 +190,53 @@ pub fn reminders(raw: &Value, defaults: &Value, start: Timestamp) -> Vec<Timesta
     out
 }
 
+/// Which desktop notifications the settings ask for (Settings ›
+/// Notifications).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Alerts {
+    /// The events' own (or their calendars' default) popup reminders.
+    pub reminders: bool,
+    /// A meeting with a call: this many minutes before it starts.
+    pub meeting_before: Option<i64>,
+}
+
+/// What pops up for an event: an ordinary reminder, or the meeting alert
+/// (with Join, and the sound when it is on).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pops {
+    Reminder,
+    Meeting,
+}
+
+/// When an event starting at `start` pops up, by `alerts`: its reminders
+/// (see [`reminders`]) and, for a timed meeting with a call, the meeting
+/// alert; one at the same moment as a reminder replaces it.
+pub fn plan(
+    raw: &Value,
+    defaults: &Value,
+    start: Timestamp,
+    timed_call: bool,
+    alerts: Alerts,
+) -> Vec<(Timestamp, Pops)> {
+    let mut out: Vec<(Timestamp, Pops)> = if alerts.reminders {
+        reminders(raw, defaults, start)
+            .into_iter()
+            .map(|at| (at, Pops::Reminder))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if timed_call
+        && let Some(minutes) = alerts.meeting_before
+        && let Ok(at) = start.checked_sub(Span::new().minutes(minutes))
+    {
+        out.retain(|(t, _)| *t != at);
+        out.push((at, Pops::Meeting));
+        out.sort_by_key(|(t, _)| *t);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,5 +377,43 @@ mod tests {
         );
         let none = json!({"reminders": {"useDefault": false}});
         assert!(reminders(&none, &defaults, start).is_empty());
+    }
+
+    #[test]
+    fn the_settings_decide_what_pops_up() {
+        let start = ts("2026-11-21T19:00:00Z");
+        let raw = serde_json::json!({"reminders": {"useDefault": false, "overrides": [
+            {"method": "popup", "minutes": 10}, {"method": "popup", "minutes": 1}
+        ]}});
+        let all = Alerts {
+            reminders: true,
+            meeting_before: Some(1),
+        };
+        assert_eq!(
+            plan(&raw, &Value::Null, start, true, all),
+            vec![
+                (ts("2026-11-21T18:50:00Z"), Pops::Reminder),
+                (ts("2026-11-21T18:59:00Z"), Pops::Meeting),
+            ],
+            "the meeting alert takes the reminder's moment"
+        );
+        assert_eq!(
+            plan(&raw, &Value::Null, start, false, all).len(),
+            2,
+            "no call: reminders only"
+        );
+        let quiet = Alerts {
+            reminders: false,
+            meeting_before: Some(0),
+        };
+        assert_eq!(
+            plan(&raw, &Value::Null, start, true, quiet),
+            vec![(start, Pops::Meeting)]
+        );
+        let none = Alerts {
+            reminders: false,
+            meeting_before: None,
+        };
+        assert!(plan(&raw, &Value::Null, start, true, none).is_empty());
     }
 }

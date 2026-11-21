@@ -99,14 +99,34 @@ pub struct EventPanel {
     pub all_guests: bool,
     /// The field for a note with the answer is shown.
     pub note_open: bool,
+    /// Mapy.com's suggestions under the location field.
+    pub places: super::places::PlaceField,
     _subscriptions: Vec<Subscription>,
     _load: Option<Task<()>>,
+    /// The event read again from the store after Google answered a change.
+    _reread: Option<Task<()>>,
+}
+
+/// The event's JSON as stored: the occurrence's own, else its series'.
+async fn read_raw(
+    library: super::data::Library,
+    cal: calzero::store::CalendarKey,
+    id: String,
+    master: Option<String>,
+) -> Option<Value> {
+    library
+        .raw_event(cal, &id)
+        .ok()
+        .flatten()
+        .or_else(|| library.raw_event(cal, master.as_deref()?).ok().flatten())
 }
 
 impl super::motion::Leave for EventPanel {
     fn leave(&mut self) {
         self._subscriptions.clear();
         self._load = None;
+        self._reread = None;
+        self.places.close();
     }
 }
 
@@ -319,7 +339,11 @@ impl CalendarView {
                             .take_if(|s| s.to == super::people::SearchFor::Guest);
                         cx.notify();
                     }
+                    InputEvent::Change if field == Field::Location => v.location_typed(cx),
                     InputEvent::PressEnter { .. } => {
+                        if field == Field::Location {
+                            v.take_place(window, cx);
+                        }
                         v.commit_field(field, window, cx);
                         // Back to the panel, unless the change asks first.
                         if let Some(p) = &v.panel
@@ -328,7 +352,14 @@ impl CalendarView {
                             window.focus(&p.focus, cx);
                         }
                     }
-                    InputEvent::Blur => v.commit_field(field, window, cx),
+                    InputEvent::Blur => {
+                        if field == Field::Location
+                            && let Some(p) = &mut v.panel
+                        {
+                            p.places.close();
+                        }
+                        v.commit_field(field, window, cx);
+                    }
                     _ => {}
                 },
             ));
@@ -354,14 +385,10 @@ impl CalendarView {
         let loaded = key.clone();
         let load = library.map(|library| {
             cx.spawn_in(window, async move |this, cx| {
-                let raw =
-                    cx.background_executor()
-                        .spawn(async move {
-                            library.raw_event(cal, &id).ok().flatten().or_else(|| {
-                                library.raw_event(cal, master.as_deref()?).ok().flatten()
-                            })
-                        })
-                        .await;
+                let raw = cx
+                    .background_executor()
+                    .spawn(read_raw(library, cal, id, master))
+                    .await;
                 let _ =
                     this.update_in(cx, |v, window, cx| v.panel_loaded(&loaded, raw, window, cx));
             })
@@ -394,11 +421,72 @@ impl CalendarView {
             anchor: None,
             all_guests: false,
             note_open: false,
+            places: Default::default(),
             _subscriptions: subs,
             _load: load,
+            _reread: None,
         });
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    /// A patch of `key` went to Google: the panel knows it at once, so a
+    /// field left afterwards (a blur after `Enter`) compares with what was
+    /// sent and sends nothing again. The store's copy replaces it when
+    /// Google has answered ([`Self::panel_reread`]).
+    pub(super) fn panel_patched(&mut self, key: &EventKey, changes: &Value) {
+        let Some(p) = self.panel.as_mut().filter(|p| &p.key == key) else {
+            return;
+        };
+        let (Some(raw), Some(changes)) = (
+            p.raw.as_mut().and_then(Value::as_object_mut),
+            changes.as_object(),
+        ) else {
+            return;
+        };
+        // A patch replaces the fields it names (an array whole).
+        for (name, value) in changes {
+            raw.insert(name.clone(), value.clone());
+        }
+        if let Some(raw) = &p.raw {
+            p.details = Details::of(raw);
+        }
+    }
+
+    /// Google answered a change of `key`: the panel reads the event again
+    /// as the store now has it (Google's copy, or the old one after a
+    /// failure), unless another change of it is still on its way. The
+    /// fields keep what they show: only what they compare with changes.
+    pub(super) fn panel_reread(&mut self, key: &EventKey, cx: &mut Context<Self>) {
+        if self
+            .changes
+            .iter()
+            .any(|c| &c.key == key && c.shown_by_load.is_none())
+        {
+            return;
+        }
+        let master = self.shown(key).and_then(|o| o.master_id.clone());
+        let (Some(library), Some(p)) = (
+            self.library.clone(),
+            self.panel.as_mut().filter(|p| &p.key == key),
+        ) else {
+            return;
+        };
+        let (cal, id, reread) = (key.cal, key.id.clone(), key.clone());
+        p._reread = Some(cx.spawn(async move |this, cx| {
+            let raw = cx
+                .background_executor()
+                .spawn(read_raw(library, cal, id, master))
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                if let (Some(raw), Some(p)) = (raw, v.panel.as_mut().filter(|p| p.key == reread)) {
+                    p.details = Details::of(&raw);
+                    p.raw = Some(raw);
+                    p._reread = None;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// The JSON of the event `key` arrived: the fields that come from it
@@ -522,7 +610,12 @@ impl CalendarView {
     }
 
     /// A field was left or confirmed: what changed in it goes to Google.
-    fn commit_field(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn commit_field(
+        &mut self,
+        field: Field,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(p) = &self.panel else {
             return;
         };
@@ -1336,7 +1429,13 @@ pub fn render(
         .text_size(px(12.0))
         .on_mouse_down(
             MouseButton::Left,
+            // A press on the card keeps the keyboard in it; a field (or
+            // anything focusable inside) that took the press keeps it:
+            // GPUI marks that press handled before it bubbles here.
             cx.listener(|v, _, w, cx| {
+                if w.default_prevented() {
+                    return;
+                }
                 if let Some(p) = &v.panel {
                     w.focus(&p.focus.clone(), cx);
                 }
@@ -1747,7 +1846,14 @@ pub fn render(
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(div().flex_1().min_w_0().child(Input::new(&panel.location)))
+                    .child(
+                        div()
+                            .debug_selector(|| "location-field".to_owned())
+                            .key_context(super::places::LOCATION_FIELD_CONTEXT)
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&panel.location)),
+                    )
                     .when(!panel.location.read(cx).value().trim().is_empty(), |e| {
                         e.child(
                             icon_button(&p, "external-link", cx, |v, w, cx| {
@@ -1760,7 +1866,8 @@ pub fn render(
                             }),
                         )
                     }),
-            )),
+            ))
+            .children(super::places::list(view, &p, cx)),
     );
     let mut links = section(&p);
     for (i, (title, url)) in d.links.iter().enumerate() {

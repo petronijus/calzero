@@ -3363,8 +3363,8 @@ fn settings_change_the_week_the_clock_and_new_events_and_are_stored(cx: &mut Tes
         super::style::time(&z)
     });
     assert_eq!(shown, "2:30 pm");
-    // New events last 45 minutes.
-    h.keys("down right");
+    // New events last 45 minutes (General's seventh row).
+    h.keys("down down down down down right");
     assert_eq!(h.read(|v| v.prefs.default_minutes), 45);
     h.keys("escape");
     assert!(h.read(|v| v.settings.is_none()));
@@ -3588,7 +3588,11 @@ fn reminders_come_once_when_due_and_a_call_a_minute_before(cx: &mut TestAppConte
     h.reload();
     let library = h.library.clone();
     let zone = jiff::tz::TimeZone::get("Europe/Prague").unwrap();
-    let plan_at = |s: &str| library.reminders(instant(s), 30, &zone);
+    let alerts = calzero::upcoming::Alerts {
+        reminders: true,
+        meeting_before: Some(1),
+    };
+    let plan_at = |s: &str| library.reminders(instant(s), 30, &zone, alerts);
     let (tx, _rx) = async_channel::unbounded();
     let mut look = |at: &str| {
         let plan = plan_at(at);
@@ -3827,7 +3831,8 @@ fn a_new_meeting_starts_late_and_ends_early_as_set(cx: &mut TestAppContext) {
     let mut h = open(cx);
     let _asks = lookups(&mut h);
     // Ctrl+, : rows 3 and 4 are the meeting trims.
-    h.keys("ctrl-, down down down right down right escape");
+    // General's last two rows: meetings end early, start late.
+    h.keys("ctrl-, up right up right escape");
     assert_eq!(h.read(|v| (v.prefs.start_late, v.prefs.end_early)), (5, 5));
     let span = |h: &mut Harness| {
         h.read(|v| {
@@ -3860,7 +3865,8 @@ fn a_meeting_on_a_personal_calendar_gets_no_call_when_set_to_work_only(cx: &mut 
     let mut h = open(cx);
     let _asks = lookups(&mut h);
     // Ctrl+, row 5: Google Meet, every calendar -> work accounts only.
-    h.keys("ctrl-, down down down down down right escape");
+    // Conferencing (4): Google Meet.
+    h.keys("ctrl-, 4 right escape");
     assert_eq!(
         h.read(|v| v.prefs.auto_meet),
         calzero::view::prefs::AutoMeet::WorkOnly
@@ -4043,8 +4049,8 @@ fn a_dialog_opened_again_on_its_way_out_is_the_open_one(cx: &mut TestAppContext)
 #[gpui::test]
 fn animations_turn_off_in_the_settings_and_dialogs_go_at_once(cx: &mut TestAppContext) {
     let mut h = open_moving(cx);
-    // The last row, from the first.
-    h.keys("ctrl-, up right");
+    // General's sixth row.
+    h.keys("ctrl-, down down down down down right");
     assert!(!h.read(|v| v.prefs.motion));
     h.keys("escape");
     assert!(h.read(|v| v.departures.settings.is_none()));
@@ -4213,4 +4219,454 @@ fn e_g_opens_the_location_in_maps(cx: &mut TestAppContext) {
         Some("https://www.google.com/maps/search/?api=1&query=Dejvick%C3%A1+1%2C+Praha")
     );
     assert!(h.commands.try_recv().is_err(), "nothing is written");
+}
+
+impl Harness<'_> {
+    /// Makes the window the active one, as on the desktop: focus moves
+    /// then send `Blur` to the field left (an inactive test window never
+    /// does).
+    fn activate(&mut self) {
+        self.cx.update(|window, _| window.activate_window());
+        self.cx.run_until_parked();
+    }
+
+    /// The writes sent since the last look; other commands (the window's
+    /// focus for the poll schedule) are passed over.
+    fn writes(&mut self) -> Vec<calzero::sync::poller::Write> {
+        self.cx.run_until_parked();
+        std::iter::from_fn(|| self.commands.try_recv().ok())
+            .filter_map(|c| match c {
+                Command::Write(w) => Some(*w),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The one write sent since the last look.
+    fn only_write(&mut self) -> calzero::sync::poller::Write {
+        let mut writes = self.writes();
+        assert_eq!(writes.len(), 1, "exactly one write");
+        writes.remove(0)
+    }
+}
+
+/// Puts `places` under the open card's location field, as Mapy.com's
+/// answer would (the tests' build carries no key).
+fn suggest_places(h: &mut Harness<'_>, places: &[(&str, &str)]) {
+    let list = calzero::places::Suggestions::new(
+        places
+            .iter()
+            .map(|(name, location)| calzero::places::Place {
+                name: (*name).into(),
+                label: "Adresa".into(),
+                location: Some((*location).into()),
+                zip: None,
+            })
+            .collect(),
+    );
+    let view = h.view.clone();
+    h.cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.panel.as_mut().expect("the card").places.list = Some(list);
+            cx.notify();
+        })
+    });
+}
+
+#[gpui::test]
+fn a_suggested_address_goes_in_and_is_the_only_thing_saved(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("enter");
+    h.keys("e l");
+    h.cx.simulate_input("Dejv");
+    assert!(h.commands.try_recv().is_err(), "typing saves nothing");
+    suggest_places(
+        &mut h,
+        &[
+            ("Dejvická 1", "Praha 6 - Dejvice, Česko"),
+            ("Dejvická 2", "Praha 6 - Dejvice, Česko"),
+        ],
+    );
+    h.keys("down down");
+    assert!(h.commands.try_recv().is_err(), "choosing saves nothing");
+    h.keys("enter");
+    let w = next_write(&mut h);
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch")
+    };
+    assert_eq!(
+        changes,
+        &json!({"location": "Dejvická 2, Praha 6 - Dejvice, Česko"}),
+        "the chosen place, not the fragment"
+    );
+    assert!(h.commands.try_recv().is_err(), "saved once");
+    assert!(h.read(|v| v.panel.as_ref().unwrap().places.list.is_none()));
+}
+
+#[gpui::test]
+fn esc_closes_the_suggestions_then_leaves_the_field(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("enter e l");
+    h.cx.simulate_input("Dejv");
+    suggest_places(&mut h, &[("Dejvická 1", "Praha 6, Česko")]);
+    h.keys("escape");
+    assert!(h.read(|v| {
+        let p = v.panel.as_ref().unwrap();
+        p.places.list.is_none() && p.places.failed.is_none()
+    }));
+    let in_field = h.cx.update(|w, cx| {
+        use gpui::Focusable as _;
+        h.view
+            .read(cx)
+            .panel
+            .as_ref()
+            .unwrap()
+            .location
+            .focus_handle(cx)
+            .is_focused(w)
+    });
+    assert!(in_field, "the first Esc only closes the list");
+    // Enter with no list keeps what was typed.
+    h.keys("enter");
+    let w = next_write(&mut h);
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch")
+    };
+    assert_eq!(changes, &json!({"location": "Dejv"}));
+}
+
+#[gpui::test]
+fn an_answer_for_another_card_or_an_older_question_is_dropped(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("enter e l");
+    h.cx.simulate_input("Dejv");
+    let place = calzero::places::Place {
+        name: "Dejvická 1".into(),
+        label: "Adresa".into(),
+        location: None,
+        zip: None,
+    };
+    let view = h.view.clone();
+    let key = h.read(|v| v.panel.as_ref().unwrap().key.clone());
+    let other = calzero::view::selection::EventKey {
+        id: "someone-else".into(),
+        ..key.clone()
+    };
+    h.cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.places_answered(&other, 4, Ok(vec![place.clone()]), cx);
+            // Typing asked at least once since question 0.
+            v.places_answered(&key, 0, Ok(vec![place.clone()]), cx);
+        })
+    });
+    assert!(h.read(|v| v.panel.as_ref().unwrap().places.list.is_none()));
+}
+
+#[gpui::test]
+fn a_click_on_a_suggestion_saves_it_not_the_fragment(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("enter e l");
+    h.cx.simulate_input("Rudol");
+    suggest_places(
+        &mut h,
+        &[
+            ("Rudolfinum", "Praha 1, Česko"),
+            ("Rudolfova", "Brno, Česko"),
+        ],
+    );
+    h.cx.run_until_parked();
+    let row = h.cx.debug_bounds("place-0").expect("the first suggestion");
+    h.cx.simulate_click(row.center(), gpui::Modifiers::none());
+    let w = h.only_write();
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch")
+    };
+    assert_eq!(
+        changes,
+        &json!({"location": "Rudolfinum, Praha 1, Česko"}),
+        "the place once, the fragment never"
+    );
+}
+
+#[gpui::test]
+fn a_saved_field_left_afterwards_sends_nothing_again(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("enter e l");
+    h.cx.simulate_input("Dejv");
+    suggest_places(&mut h, &[("Dejvická 1", "Praha 6, Česko")]);
+    h.keys("down enter");
+    // Enter takes the keyboard to the card: the field blurs too.
+    let w = h.only_write();
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch")
+    };
+    assert_eq!(changes, &json!({"location": "Dejvická 1, Praha 6, Česko"}));
+    // Into the field and out again, nothing changed.
+    h.keys("e l escape");
+    assert!(h.writes().is_empty(), "a visit writes nothing");
+    // The same holds for the description.
+    h.keys("e w");
+    h.cx.simulate_input("Agenda");
+    h.keys("escape");
+    let w = h.only_write();
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch")
+    };
+    assert_eq!(changes, &json!({"description": "Agenda"}));
+    h.keys("e w escape");
+    assert!(h.writes().is_empty(), "the description once");
+}
+
+#[gpui::test]
+fn a_click_in_a_field_of_the_card_types_there(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    assert!(h.read(|v| v.panel.is_some()), "a click opens the card");
+    h.cx.run_until_parked();
+    let field =
+        h.cx.debug_bounds("location-field")
+            .expect("the location field");
+    h.cx.simulate_click(field.center(), gpui::Modifiers::none());
+    h.cx.simulate_input("Dejvice");
+    assert_eq!(panel_value(&mut h, |p| &p.location), "Dejvice");
+    // A press on the card's bare header takes the keyboard to the card.
+    let card = h.cx.debug_bounds("event-panel-card").expect("the card");
+    let header = card.origin + gpui::point(gpui::px(40.0), gpui::px(12.0));
+    h.cx.simulate_click(header, gpui::Modifiers::none());
+    let view = h.view.clone();
+    let on_card =
+        h.cx.update(|w, cx| view.read(cx).panel.as_ref().unwrap().focus.is_focused(w));
+    assert!(on_card, "the card has the keyboard");
+    let w = h.only_write();
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch")
+    };
+    assert_eq!(
+        changes,
+        &json!({"location": "Dejvice"}),
+        "leaving saved it once"
+    );
+}
+
+#[gpui::test]
+fn settings_go_by_section_from_the_keyboard(cx: &mut TestAppContext) {
+    use calzero::view::settings::Section;
+    let mut h = open(cx);
+    h.keys("g n");
+    assert_eq!(
+        h.read(|v| v.settings.as_ref().map(|s| s.section)),
+        Some(Section::Notifications),
+        "G N opens Notifications"
+    );
+    // The upcoming-meeting alert: from 1 minute to 2 minutes before.
+    h.keys("down right");
+    assert_eq!(
+        h.read(|v| v.prefs.meeting_alert),
+        calzero::view::prefs::MeetingAlert::Before(2)
+    );
+    h.keys("tab");
+    assert_eq!(
+        h.read(|v| v.settings.as_ref().unwrap().section),
+        Section::Conferencing
+    );
+    h.keys("shift-tab shift-tab 1");
+    assert_eq!(
+        h.read(|v| v.settings.as_ref().unwrap().section),
+        Section::General
+    );
+    h.keys("escape");
+    assert!(h.read(|v| v.settings.is_none()));
+    h.cx.run_until_parked();
+    assert_eq!(h.setting("notify.meeting_alert").as_deref(), Some("2"));
+}
+
+#[gpui::test]
+fn a_calendars_default_reminders_are_set_from_the_settings(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("g c");
+    let first = h.read(|v| v.snapshot.rows[0].clone());
+    h.keys("enter");
+    assert_eq!(
+        h.read(|v| v.settings.as_ref().unwrap().calendar),
+        Some(first.key),
+        "Enter opens the calendar"
+    );
+    // The fourth row is the reminders field; Enter goes into it.
+    h.keys("down down down enter");
+    // Typed letters stay in the field: `j` and `k` move nothing.
+    h.cx.simulate_input("1j");
+    let typed = h.read(|v| v.settings.as_ref().unwrap().calendar_at);
+    assert_eq!(typed, 3, "the row stays");
+    h.cx.update(|w, cx| {
+        let field = h.view.read(cx).settings.as_ref().unwrap().reminders.clone();
+        field.update(cx, |f, cx| f.set_value("15m, 1h email", w, cx));
+    });
+    assert!(h.commands.try_recv().is_err(), "nothing until Enter");
+    h.keys("enter");
+    let Ok(Command::List(change)) = h.commands.try_recv() else {
+        panic!("a calendar-list change")
+    };
+    assert_eq!(change.calendar_id, first.calendar_id);
+    let calzero::sync::poller::ListOp::DefaultReminders { reminders, etag } = &change.op else {
+        panic!("default reminders")
+    };
+    assert_eq!(
+        reminders,
+        &json!([{"method": "popup", "minutes": 15}, {"method": "email", "minutes": 60}])
+    );
+    assert_eq!(etag, &first.etag);
+    // Esc: back to the list, then closed.
+    h.keys("escape");
+    assert!(h.read(|v| v.settings.as_ref().unwrap().calendar.is_none()));
+    h.keys("escape");
+    assert!(h.read(|v| v.settings.is_none()));
+}
+
+#[gpui::test]
+fn reminders_that_do_not_read_send_nothing_and_say_why(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("g c enter down down down enter");
+    h.cx.simulate_input("soon");
+    h.keys("enter");
+    assert!(h.commands.try_recv().is_err());
+    let message = h.read(|v| v.settings.as_ref().unwrap().message.clone());
+    assert!(message.is_some_and(|m| m.contains("does not read")));
+}
+
+#[gpui::test]
+fn reminders_in_the_command_menu_find_the_calendars_settings(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("ctrl-k");
+    h.cx.simulate_input("reminders");
+    let titles = h.read(|v| {
+        let m = v.commands_menu.as_ref().unwrap();
+        m.shown
+            .iter()
+            .map(|&i| m.entries[i].title.clone())
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        titles.iter().any(|t| t.starts_with("Settings: calendars")),
+        "{titles:?}"
+    );
+    assert!(
+        titles
+            .iter()
+            .any(|t| t.starts_with("Settings: notifications"))
+    );
+}
+
+#[gpui::test]
+fn a_new_invitation_is_announced_and_the_waiting_ones_are_not(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let read = |h: &mut Harness<'_>| {
+        let view = h.view.clone();
+        h.cx.update(|_, cx| view.update(cx, |v, cx| v.refresh_invites(true, cx)));
+        h.cx.run_until_parked();
+    };
+    let sent_at = |id: &str, start: &str, end: &str, updated: &str| {
+        let mut e = invitation(id, start, end, "needsAction");
+        e["updated"] = json!(updated);
+        e
+    };
+    // The run starts at 10:00 UTC (the harness's now).
+    let start: jiff::Timestamp = "2026-11-18T10:00:00Z".parse().unwrap();
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.restart_announcements(start)));
+    // Sent before the run (a first sync brings it in late): passed over.
+    h.store_put(
+        cal,
+        sent_at(
+            "waiting",
+            "2026-11-19T10:00:00+01:00",
+            "2026-11-19T11:00:00+01:00",
+            "2026-11-17T08:00:00Z",
+        ),
+    );
+    read(&mut h);
+    assert!(
+        h.read(|v| v.reminders.invited.is_empty()),
+        "older than the run"
+    );
+    // Sent during the run: announced, once.
+    h.store_put(
+        cal,
+        sent_at(
+            "fresh",
+            "2026-11-20T10:00:00+01:00",
+            "2026-11-20T11:00:00+01:00",
+            "2026-11-18T10:05:00Z",
+        ),
+    );
+    read(&mut h);
+    assert_eq!(h.read(|v| v.reminders.invited.clone()), ["fresh"]);
+    read(&mut h);
+    assert_eq!(h.read(|v| v.reminders.invited.len()), 1, "once");
+
+    // Off in the settings: nothing announced.
+    h.cx.update(|_, cx| {
+        h.view
+            .update(cx, |v, _| v.prefs.invite_notifications = false)
+    });
+    h.store_put(
+        cal,
+        sent_at(
+            "quiet",
+            "2026-11-20T14:00:00+01:00",
+            "2026-11-20T15:00:00+01:00",
+            "2026-11-18T10:06:00Z",
+        ),
+    );
+    read(&mut h);
+    assert_eq!(h.read(|v| v.reminders.invited.len()), 1);
+}
+
+#[gpui::test]
+fn the_dialog_says_what_google_answered_about_default_reminders(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("g c enter down down down enter");
+    h.cx.update(|w, cx| {
+        let field = h.view.read(cx).settings.as_ref().unwrap().reminders.clone();
+        field.update(cx, |f, cx| f.set_value("30m", w, cx));
+    });
+    h.keys("enter");
+    let Ok(Command::List(change)) = h.commands.try_recv() else {
+        panic!("a calendar-list change")
+    };
+    let message = |h: &mut Harness<'_>| h.read(|v| v.settings.as_ref().unwrap().message.clone());
+    assert_eq!(message(&mut h).as_deref(), Some("Sending to Google…"));
+    // Again before Google answered: nothing more is sent.
+    h.keys("enter enter");
+    assert!(h.commands.try_recv().is_err(), "one change on its way");
+    assert!(message(&mut h).unwrap().contains("still on its way"));
+    // Google says the entry changed meanwhile: the dialog says so.
+    let view = h.view.clone();
+    h.cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.written(
+                change.request,
+                Err(calzero::sync::Error::Api(
+                    calzero::google::ApiError::Conflict,
+                )),
+                cx,
+            )
+        })
+    });
+    let said = message(&mut h).unwrap();
+    assert!(said.contains("settings changed at Google"), "{said}");
+    assert!(!said.contains("event"), "{said}");
 }

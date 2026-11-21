@@ -231,6 +231,7 @@ impl CalendarView {
         let Some(at) = self.changes.iter().position(|c| c.request == request) else {
             return false;
         };
+        let key = self.changes[at].key.clone();
         match result {
             Ok(()) => self.changes[at].shown_by_load = Some(self.load_seq + 1),
             Err(e) => {
@@ -241,6 +242,7 @@ impl CalendarView {
                     .insert("event", change_failed(&change, e));
             }
         }
+        self.panel_reread(&key, cx);
         self.reload(cx);
         cx.notify();
         true
@@ -403,6 +405,7 @@ impl CalendarView {
                 cx,
             );
             if sent {
+                self.panel_patched(&key, &edit.changes);
                 undo.push(Planned {
                     key,
                     cal: t.cal,

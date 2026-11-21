@@ -1,4 +1,5 @@
-//! The one HTTP client calzero uses for Google's endpoints.
+//! The one HTTP client calzero uses: Google's endpoints, and Mapy.com's
+//! address suggestions (`places`).
 //!
 //! `ureq` is blocking, so every request runs on the `blocking` crate's
 //! thread pool and is awaited from async code: no tokio, no second async
@@ -89,6 +90,21 @@ pub(crate) async fn get_authorized(url: String, bearer: String) -> Result<Reply,
             .get(&url)
             .header("Authorization", &format!("Bearer {bearer}"))
             .call()?;
+        Reply::read(response)
+    })
+    .await
+}
+
+/// GETs `url` with one header `name: value` (an API key), off the calling
+/// thread. The key goes into the header only, never the URL, so it stays
+/// out of logs and error messages.
+pub(crate) async fn get_with_header(
+    url: String,
+    name: &'static str,
+    value: String,
+) -> Result<Reply, ureq::Error> {
+    blocking::unblock(move || {
+        let response = agent().get(&url).header(name, &value).call()?;
         Reply::read(response)
     })
     .await

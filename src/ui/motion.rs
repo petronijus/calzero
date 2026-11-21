@@ -69,7 +69,6 @@ impl Leave for Entity<gpui_kit::component::input::InputState> {}
 impl Leave for calzero::view::accounts::AccountsDialog {}
 impl Leave for super::ask::Ask {}
 impl Leave for super::menu::EventMenu {}
-impl Leave for super::settings::SettingsDialog {}
 impl Leave for super::inbox::InboxDialog {}
 
 /// A closed overlay's state, and when it closed.

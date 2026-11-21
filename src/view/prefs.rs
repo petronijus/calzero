@@ -19,6 +19,11 @@ pub const KEY_END_EARLY: &str = "event.meeting_end_early";
 pub const KEY_AUTO_MEET: &str = "event.auto_meet";
 pub const KEY_PANEL_DOCKED: &str = "view.panel_docked";
 pub const KEY_MOTION: &str = "view.motion";
+pub const KEY_REMINDERS: &str = "notify.reminders";
+pub const KEY_MEETING_ALERT: &str = "notify.meeting_alert";
+pub const KEY_ALERT_SOUND: &str = "notify.sound";
+pub const KEY_SNOOZE: &str = "notify.snooze_minutes";
+pub const KEY_INVITES: &str = "notify.invites";
 
 /// Which new meetings (events with guests) get a Google Meet call by
 /// themselves, where their calendar allows one.
@@ -68,6 +73,56 @@ pub const TRIMS: [i64; 3] = [0, 5, 10];
 
 /// The lengths a new event can have by default, in minutes.
 pub const DEFAULT_LENGTHS: [i64; 6] = [15, 30, 45, 60, 90, 120];
+
+/// When a meeting with a call gets a notification of its own, with Join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeetingAlert {
+    Off,
+    /// This many minutes before it starts (0: at the start).
+    Before(i64),
+}
+
+impl Default for MeetingAlert {
+    fn default() -> Self {
+        MeetingAlert::Before(1)
+    }
+}
+
+impl MeetingAlert {
+    pub const ALL: [MeetingAlert; 6] = [
+        MeetingAlert::Off,
+        MeetingAlert::Before(0),
+        MeetingAlert::Before(1),
+        MeetingAlert::Before(2),
+        MeetingAlert::Before(5),
+        MeetingAlert::Before(10),
+    ];
+
+    /// Minutes before the start, or `None` when off.
+    pub fn minutes(self) -> Option<i64> {
+        match self {
+            MeetingAlert::Off => None,
+            MeetingAlert::Before(m) => Some(m),
+        }
+    }
+
+    fn as_setting(self) -> String {
+        match self {
+            MeetingAlert::Off => "off".into(),
+            MeetingAlert::Before(m) => m.to_string(),
+        }
+    }
+
+    fn from_setting(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|a| a.as_setting() == s)
+            .unwrap_or_default()
+    }
+}
+
+/// How long a snoozed reminder waits, in minutes.
+pub const SNOOZES: [i64; 6] = [1, 5, 10, 15, 30, 60];
 
 /// Light or dark.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -198,6 +253,16 @@ pub struct Prefs {
     /// Dialogs, menus and panels fade and slide in and out; off, they
     /// appear and go at once.
     pub motion: bool,
+    /// Event reminders show on the desktop.
+    pub reminders: bool,
+    /// The upcoming-meeting notification (meetings with a call).
+    pub meeting_alert: MeetingAlert,
+    /// The upcoming-meeting notification plays a sound.
+    pub alert_sound: bool,
+    /// How long Snooze waits (one of [`SNOOZES`]).
+    pub snooze_minutes: i64,
+    /// A new invitation shows on the desktop, to answer there.
+    pub invite_notifications: bool,
 }
 
 impl Default for Prefs {
@@ -216,6 +281,11 @@ impl Default for Prefs {
             auto_meet: AutoMeet::Every,
             panel_docked: false,
             motion: true,
+            reminders: true,
+            meeting_alert: MeetingAlert::default(),
+            alert_sound: false,
+            snooze_minutes: 5,
+            invite_notifications: true,
         }
     }
 }
@@ -257,6 +327,16 @@ impl Prefs {
                 .unwrap_or_default(),
             panel_docked: get(KEY_PANEL_DOCKED).as_deref() == Some("1"),
             motion: get(KEY_MOTION).as_deref() != Some("0"),
+            reminders: get(KEY_REMINDERS).as_deref() != Some("0"),
+            meeting_alert: get(KEY_MEETING_ALERT)
+                .map(|s| MeetingAlert::from_setting(&s))
+                .unwrap_or_default(),
+            alert_sound: get(KEY_ALERT_SOUND).as_deref() == Some("1"),
+            snooze_minutes: get(KEY_SNOOZE)
+                .and_then(|s| s.parse().ok())
+                .filter(|m| SNOOZES.contains(m))
+                .unwrap_or(5),
+            invite_notifications: get(KEY_INVITES).as_deref() != Some("0"),
         }
     }
 
@@ -286,6 +366,23 @@ impl Prefs {
             auto_meet: pick(now.auto_meet, before.auto_meet, stored.auto_meet),
             panel_docked: pick(now.panel_docked, before.panel_docked, stored.panel_docked),
             motion: pick(now.motion, before.motion, stored.motion),
+            reminders: pick(now.reminders, before.reminders, stored.reminders),
+            meeting_alert: pick(
+                now.meeting_alert,
+                before.meeting_alert,
+                stored.meeting_alert,
+            ),
+            alert_sound: pick(now.alert_sound, before.alert_sound, stored.alert_sound),
+            snooze_minutes: pick(
+                now.snooze_minutes,
+                before.snooze_minutes,
+                stored.snooze_minutes,
+            ),
+            invite_notifications: pick(
+                now.invite_notifications,
+                before.invite_notifications,
+                stored.invite_notifications,
+            ),
         }
     }
 
@@ -328,6 +425,20 @@ impl Prefs {
                 if self.panel_docked { "1" } else { "0" }.to_owned(),
             ),
             (KEY_MOTION, if self.motion { "1" } else { "0" }.to_owned()),
+            (
+                KEY_REMINDERS,
+                if self.reminders { "1" } else { "0" }.to_owned(),
+            ),
+            (KEY_MEETING_ALERT, self.meeting_alert.as_setting()),
+            (
+                KEY_ALERT_SOUND,
+                if self.alert_sound { "1" } else { "0" }.to_owned(),
+            ),
+            (KEY_SNOOZE, self.snooze_minutes.to_string()),
+            (
+                KEY_INVITES,
+                if self.invite_notifications { "1" } else { "0" }.to_owned(),
+            ),
         ]
     }
 }
@@ -408,6 +519,11 @@ mod tests {
             auto_meet: AutoMeet::WorkOnly,
             panel_docked: true,
             motion: false,
+            reminders: false,
+            meeting_alert: MeetingAlert::Before(5),
+            alert_sound: true,
+            snooze_minutes: 15,
+            invite_notifications: false,
             ..Prefs::default()
         };
         p.hidden_days.toggle_weekends();

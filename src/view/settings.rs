@@ -1,0 +1,410 @@
+//! The settings window's content without a window: its sections, the rows
+//! of each, what a row shows and what a change does to the preferences.
+//! The Calendars section lists the calendars themselves; its rows come
+//! from the calendar list, not from here.
+
+use jiff::civil::Weekday;
+
+use super::clock::Clock;
+use super::prefs::{AutoMeet, DEFAULT_LENGTHS, MeetingAlert, Prefs, SNOOZES, TRIMS, Theme};
+
+/// A section, in the list on the left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Section {
+    General,
+    Calendars,
+    Notifications,
+    Conferencing,
+    Accounts,
+    Shortcuts,
+    About,
+}
+
+impl Section {
+    pub const ALL: [Section; 7] = [
+        Section::General,
+        Section::Calendars,
+        Section::Notifications,
+        Section::Conferencing,
+        Section::Accounts,
+        Section::Shortcuts,
+        Section::About,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Section::General => "General",
+            Section::Calendars => "Calendars",
+            Section::Notifications => "Notifications",
+            Section::Conferencing => "Conferencing",
+            Section::Accounts => "Accounts",
+            Section::Shortcuts => "Shortcuts",
+            Section::About => "About",
+        }
+    }
+
+    /// One line under the section's title.
+    pub fn description(self) -> &'static str {
+        match self {
+            Section::General => "How the calendar looks and what new events are like.",
+            Section::Calendars => {
+                "Each calendar's colour, whether it shows, and the reminders its events get \
+                 by default."
+            }
+            Section::Notifications => {
+                "Reminders, the alert before a meeting with a call, and invitations, on the \
+                 desktop."
+            }
+            Section::Conferencing => {
+                "The call a meeting gets. An event is a meeting once it has a guest."
+            }
+            Section::Accounts => "The Google accounts calzero reads and writes.",
+            Section::Shortcuts => "Every action has a key.",
+            Section::About => "Which calzero this is.",
+        }
+    }
+
+    /// The section after this one (`forward`) or before, round.
+    pub fn step(self, forward: bool) -> Section {
+        let n = Self::ALL.len();
+        let at = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
+        let next = if forward {
+            (at + 1) % n
+        } else {
+            (at + n - 1) % n
+        };
+        Self::ALL[next]
+    }
+
+    /// The rows it has; the Calendars section's come from the calendar
+    /// list.
+    pub fn rows(self) -> &'static [Row] {
+        match self {
+            Section::General => &[
+                Row::WeekStart,
+                Row::Clock,
+                Row::Theme,
+                Row::Weekends,
+                Row::Declined,
+                Row::Motion,
+                Row::DefaultLength,
+                Row::StartLate,
+                Row::EndEarly,
+            ],
+            Section::Calendars => &[],
+            Section::Notifications => &[
+                Row::Reminders,
+                Row::MeetingAlert,
+                Row::AlertSound,
+                Row::Snooze,
+                Row::Invites,
+            ],
+            Section::Conferencing => &[Row::AutoMeet],
+            Section::Accounts => &[Row::OpenAccounts],
+            Section::Shortcuts => &[Row::OpenShortcuts],
+            Section::About => &[Row::OpenAbout],
+        }
+    }
+}
+
+/// A row of a section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Row {
+    WeekStart,
+    Clock,
+    Theme,
+    Weekends,
+    Declined,
+    Motion,
+    DefaultLength,
+    StartLate,
+    EndEarly,
+    Reminders,
+    MeetingAlert,
+    AlertSound,
+    Snooze,
+    Invites,
+    AutoMeet,
+    OpenAccounts,
+    OpenShortcuts,
+    OpenAbout,
+}
+
+/// What a change needs from the window besides storing the preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// Nothing more.
+    Stored,
+    /// The theme or the clock: everything is drawn again.
+    Look,
+    /// The weeks start on another day.
+    WeekStart,
+    /// Weekends shown or hidden: the period changes.
+    HiddenDays,
+    /// Declined events in or out: the events load again.
+    Reload,
+    /// Opens another dialog.
+    Open(Link),
+}
+
+/// A dialog a row opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    Accounts,
+    Shortcuts,
+    About,
+}
+
+impl Row {
+    pub fn label(self) -> &'static str {
+        match self {
+            Row::WeekStart => "Week starts on",
+            Row::Clock => "Clock",
+            Row::Theme => "Theme",
+            Row::Weekends => "Weekends",
+            Row::Declined => "Declined events",
+            Row::Motion => "Animations",
+            Row::DefaultLength => "New events last",
+            Row::StartLate => "Meetings start",
+            Row::EndEarly => "Meetings end",
+            Row::Reminders => "Event reminders",
+            Row::MeetingAlert => "Upcoming meeting",
+            Row::AlertSound => "Its sound",
+            Row::Snooze => "Snooze for",
+            Row::Invites => "Invitations",
+            Row::AutoMeet => "Google Meet",
+            Row::OpenAccounts => "Accounts",
+            Row::OpenShortcuts => "Keyboard shortcuts",
+            Row::OpenAbout => "Version and build",
+        }
+    }
+
+    /// What it is set to now.
+    pub fn value(self, p: &Prefs) -> String {
+        let on_off = |on: bool, yes: &str, no: &str| if on { yes } else { no }.to_owned();
+        match self {
+            Row::WeekStart => on_off(p.week_start == Weekday::Sunday, "Sunday", "Monday"),
+            Row::Clock => match p.clock {
+                Clock::H24 => "24 hours (14:30)",
+                Clock::H12 => "12 hours (2:30 pm)",
+            }
+            .into(),
+            Row::Theme => match p.theme {
+                Theme::Dark => "Dark",
+                Theme::Light => "Light",
+            }
+            .into(),
+            Row::Weekends => on_off(
+                p.hidden_days.contains(Weekday::Saturday)
+                    && p.hidden_days.contains(Weekday::Sunday),
+                "Hidden",
+                "Shown",
+            ),
+            Row::Declined => on_off(p.show_declined, "Shown", "Hidden"),
+            Row::Motion => on_off(p.motion, "On", "Off"),
+            Row::DefaultLength => format!("{} minutes", p.default_minutes),
+            Row::StartLate => match p.start_late {
+                0 => "On time".into(),
+                m => format!("{m} minutes late"),
+            },
+            Row::EndEarly => match p.end_early {
+                0 => "On time".into(),
+                m => format!("{m} minutes early"),
+            },
+            Row::Reminders => on_off(p.reminders, "Shown on the desktop", "Not shown"),
+            Row::MeetingAlert => match p.meeting_alert {
+                MeetingAlert::Off => "No notification".into(),
+                MeetingAlert::Before(0) => "At the start, with Join".into(),
+                MeetingAlert::Before(m) => format!("{m} min before, with Join"),
+            },
+            Row::AlertSound => on_off(p.alert_sound, "A chime", "Silent"),
+            Row::Snooze => format!("{} minutes", p.snooze_minutes),
+            Row::Invites => on_off(
+                p.invite_notifications,
+                "Shown, to answer Yes / No / Maybe",
+                "Not shown",
+            ),
+            Row::AutoMeet => match p.auto_meet {
+                AutoMeet::Every => "Added to every new meeting",
+                AutoMeet::WorkOnly => "Added on work accounts",
+                AutoMeet::Off => "Added by hand (E J)",
+            }
+            .into(),
+            Row::OpenAccounts => "Add, sign in again, sign out · Enter (A)".into(),
+            Row::OpenShortcuts => "Every key, by what it does · Enter (?)".into(),
+            Row::OpenAbout => "Enter (Ctrl+Shift+I)".into(),
+        }
+    }
+
+    /// A short explanation under the row, where one helps.
+    pub fn hint(self) -> Option<&'static str> {
+        match self {
+            Row::Reminders => Some(
+                "Each event's own reminders, else its calendar's default (Calendars). \
+                 E-mail reminders are Google's to send.",
+            ),
+            Row::MeetingAlert => Some("Only meetings with a video call get it."),
+            Row::StartLate | Row::EndEarly => {
+                Some("A new event with guests is trimmed so meetings don't run back to back.")
+            }
+            Row::AutoMeet => Some("A new event gets Google Meet when its first guest is added."),
+            _ => None,
+        }
+    }
+
+    /// Changes the row forward (`→`, `Enter`) or back (`←`); what the
+    /// window has to do about it.
+    pub fn change(self, p: &mut Prefs, forward: bool) -> Effect {
+        match self {
+            Row::WeekStart => {
+                p.week_start = if p.week_start == Weekday::Monday {
+                    Weekday::Sunday
+                } else {
+                    Weekday::Monday
+                };
+                Effect::WeekStart
+            }
+            Row::Clock => {
+                p.clock = match p.clock {
+                    Clock::H24 => Clock::H12,
+                    Clock::H12 => Clock::H24,
+                };
+                Effect::Look
+            }
+            Row::Theme => {
+                p.theme = match p.theme {
+                    Theme::Dark => Theme::Light,
+                    Theme::Light => Theme::Dark,
+                };
+                Effect::Look
+            }
+            Row::Weekends => {
+                p.hidden_days.toggle_weekends();
+                Effect::HiddenDays
+            }
+            Row::Declined => {
+                p.show_declined = !p.show_declined;
+                Effect::Reload
+            }
+            Row::Motion => {
+                p.motion = !p.motion;
+                Effect::Stored
+            }
+            Row::DefaultLength => {
+                p.default_minutes = cycle(&DEFAULT_LENGTHS, p.default_minutes, forward, 1);
+                Effect::Stored
+            }
+            Row::StartLate => {
+                p.start_late = cycle(&TRIMS, p.start_late, forward, 0);
+                Effect::Stored
+            }
+            Row::EndEarly => {
+                p.end_early = cycle(&TRIMS, p.end_early, forward, 0);
+                Effect::Stored
+            }
+            Row::Reminders => {
+                p.reminders = !p.reminders;
+                Effect::Stored
+            }
+            Row::MeetingAlert => {
+                p.meeting_alert = cycle(&MeetingAlert::ALL, p.meeting_alert, forward, 2);
+                Effect::Stored
+            }
+            Row::AlertSound => {
+                p.alert_sound = !p.alert_sound;
+                Effect::Stored
+            }
+            Row::Snooze => {
+                p.snooze_minutes = cycle(&SNOOZES, p.snooze_minutes, forward, 1);
+                Effect::Stored
+            }
+            Row::Invites => {
+                p.invite_notifications = !p.invite_notifications;
+                Effect::Stored
+            }
+            Row::AutoMeet => {
+                p.auto_meet = cycle(&AutoMeet::ALL, p.auto_meet, forward, 0);
+                Effect::Stored
+            }
+            Row::OpenAccounts => Effect::Open(Link::Accounts),
+            Row::OpenShortcuts => Effect::Open(Link::Shortcuts),
+            Row::OpenAbout => Effect::Open(Link::About),
+        }
+    }
+}
+
+/// The value after (or before) `now` in `all`, round; from the one at
+/// `fallback` when `now` is not among them.
+fn cycle<T: Copy + PartialEq>(all: &[T], now: T, forward: bool, fallback: usize) -> T {
+    let n = all.len() as isize;
+    let at = all.iter().position(|v| *v == now).unwrap_or(fallback) as isize;
+    all[(at + if forward { 1 } else { -1 }).rem_euclid(n) as usize]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_section_but_calendars_has_rows_and_tab_goes_round() {
+        for s in Section::ALL {
+            assert_eq!(s.rows().is_empty(), s == Section::Calendars, "{s:?}");
+            assert!(!s.description().is_empty());
+        }
+        assert_eq!(Section::About.step(true), Section::General);
+        assert_eq!(Section::General.step(false), Section::About);
+        assert_eq!(Section::General.step(true), Section::Calendars);
+    }
+
+    #[test]
+    fn a_row_goes_round_its_values_both_ways() {
+        let mut p = Prefs::default();
+        assert_eq!(Row::MeetingAlert.value(&p), "1 min before, with Join");
+        Row::MeetingAlert.change(&mut p, true);
+        assert_eq!(p.meeting_alert, MeetingAlert::Before(2));
+        for _ in 0..MeetingAlert::ALL.len() {
+            Row::MeetingAlert.change(&mut p, true);
+        }
+        assert_eq!(p.meeting_alert, MeetingAlert::Before(2), "round");
+        Row::MeetingAlert.change(&mut p, false);
+        Row::MeetingAlert.change(&mut p, false);
+        assert_eq!(p.meeting_alert, MeetingAlert::Before(0));
+        assert_eq!(Row::MeetingAlert.value(&p), "At the start, with Join");
+        Row::MeetingAlert.change(&mut p, false);
+        assert_eq!(Row::MeetingAlert.value(&p), "No notification");
+
+        Row::Snooze.change(&mut p, true);
+        assert_eq!(p.snooze_minutes, 10);
+        Row::Snooze.change(&mut p, false);
+        Row::Snooze.change(&mut p, false);
+        assert_eq!(p.snooze_minutes, 1);
+    }
+
+    #[test]
+    fn a_change_says_what_the_window_does_about_it() {
+        let mut p = Prefs::default();
+        assert_eq!(Row::Theme.change(&mut p, true), Effect::Look);
+        assert_eq!(p.theme, Theme::Light);
+        assert_eq!(Row::Weekends.change(&mut p, true), Effect::HiddenDays);
+        assert_eq!(Row::Weekends.value(&p), "Hidden");
+        assert_eq!(Row::Declined.change(&mut p, true), Effect::Reload);
+        assert_eq!(Row::WeekStart.change(&mut p, true), Effect::WeekStart);
+        assert_eq!(p.week_start, Weekday::Sunday);
+        let before = p;
+        assert_eq!(
+            Row::OpenAccounts.change(&mut p, true),
+            Effect::Open(Link::Accounts)
+        );
+        assert_eq!(p, before, "a link changes nothing");
+    }
+
+    #[test]
+    fn an_unknown_value_cycles_from_the_fallback() {
+        let mut p = Prefs {
+            default_minutes: 37,
+            ..Prefs::default()
+        };
+        Row::DefaultLength.change(&mut p, true);
+        assert_eq!(p.default_minutes, 45, "from 30, the second length");
+    }
+}

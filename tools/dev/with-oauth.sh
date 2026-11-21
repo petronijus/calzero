@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # with-oauth.sh <command…> — runs a command (a cargo build or run) with the
 # Google OAuth clients in its environment, so `option_env!` compiles them
-# into calzero (src/auth.rs, OAuthClient::built_in).
+# into calzero (src/auth.rs, OAuthClient::built_in), and the Mapy.com API
+# key for address suggestions (src/places.rs, places::API_KEY).
 #
 # The ids and secrets come from 1Password through `op-cache` and go
 # straight into the environment: never printed, never written to the repo.
 # A client whose 1Password item is missing is skipped with a note; that
-# build simply cannot sign that kind of account in.
+# build simply cannot sign that kind of account in. Without the Mapy.com
+# key the location field just suggests nothing.
 #
 # Cargo tracks the variables `option_env!` reads, so a changed or newly
 # available client rebuilds the crate by itself.
@@ -35,5 +37,11 @@ load_client() {
 
 load_client "calzero Google OAuth (Acme)" CALZERO_GOOGLE_ACME
 load_client "calzero Google OAuth (personal)" CALZERO_GOOGLE_PERSONAL
+
+if key=$(op-cache "calzero Mapy.com API" credential 2>/dev/null) && [[ -n $key ]]; then
+    export CALZERO_MAPY_API_KEY="$key"
+else
+    echo "with-oauth: no 1Password item \"calzero Mapy.com API\"; no address suggestions" >&2
+fi
 
 exec "$@"

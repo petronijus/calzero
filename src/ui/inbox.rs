@@ -37,6 +37,9 @@ const REFRESH: Duration = Duration::from_secs(60);
 #[derive(Default)]
 pub struct Invites {
     pub list: Rc<Vec<Occurrence>>,
+    /// When Google last changed each listed invitation (its `updated`), by
+    /// [`calzero::view::inbox::invite_key`].
+    pub updated: Rc<std::collections::HashMap<String, jiff::Timestamp>>,
     /// What is not listed (see the module notes); `None` until read.
     seen: Option<calzero::view::inbox::Seen>,
     read_at: Option<Instant>,
@@ -87,19 +90,36 @@ impl CalendarView {
                         // Not stored: the same is worked out next time.
                         let _ = library.save_inbox_seen(&seen);
                     }
-                    let list = listed.into_iter().map(|i| waiting[i].clone()).collect();
-                    Some((list, seen))
+                    let list: Vec<Occurrence> =
+                        listed.into_iter().map(|i| waiting[i].clone()).collect();
+                    let updated = list
+                        .iter()
+                        .filter_map(|o| {
+                            let raw =
+                                library.raw_event(o.cal, &o.id).ok().flatten().or_else(|| {
+                                    library
+                                        .raw_event(o.cal, o.master_id.as_deref()?)
+                                        .ok()
+                                        .flatten()
+                                })?;
+                            let at = raw.get("updated")?.as_str()?.parse().ok()?;
+                            Some((inbox::invite_key(o), at))
+                        })
+                        .collect();
+                    Some((list, seen, updated))
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
                 v.invites.task = None;
-                if let Some((list, seen)) = list {
+                if let Some((list, seen, updated)) = list {
                     v.invites.seen = Some(seen);
                     v.invites.list = Rc::new(list);
+                    v.invites.updated = Rc::new(updated);
                     v.invites.read_at = Some(Instant::now());
                     if let Some(d) = &mut v.inbox {
                         d.at = d.at.min(v.invites.list.len().saturating_sub(1));
                     }
+                    v.announce_invites();
                 }
                 cx.notify();
             });

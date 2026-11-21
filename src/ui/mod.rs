@@ -24,6 +24,7 @@ mod notify;
 mod panel;
 mod people;
 mod pin;
+mod places;
 mod quickadd;
 mod search;
 mod select;
@@ -190,6 +191,9 @@ actions!(
         MailGuests,
         OpenInGoogle,
         OpenLocation,
+        PlaceUp,
+        PlaceDown,
+        PlaceEscape,
         AnswerYesNote,
         AnswerNoNote,
         AnswerMaybeNote,
@@ -220,6 +224,15 @@ actions!(
         SettingsBack,
         SettingsForward,
         CloseSettings,
+        SettingsNextSection,
+        SettingsPreviousSection,
+        SettingsGeneral,
+        SettingsCalendars,
+        SettingsNotifications,
+        SettingsConferencing,
+        SettingsAccounts,
+        SettingsShortcuts,
+        SettingsAbout,
         OpenAbout,
         CloseAbout,
         ToggleAgenda,
@@ -256,8 +269,12 @@ fn key_bindings() -> Vec<KeyBinding> {
     let panel_keys = Some("EventPanel && !Input");
     // Inside a people field: before the field's own keys.
     let people_field = Some("PeopleField > Input");
+    // The location field, its address suggestions under it.
+    let location_field = Some("LocationField > Input");
     let menu = Some(menu::MENU_CONTEXT);
     let settings = Some(settings::SETTINGS_CONTEXT);
+    // The dialog's own keys, never while its field takes text.
+    let settings_keys = Some("Settings && !Input");
     let about = Some(about::ABOUT_CONTEXT);
     let inbox = Some(inbox::INBOX_CONTEXT);
     let commands_field = Some("CommandMenu > Input");
@@ -413,6 +430,9 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("e o", OpenInGoogle, panel_keys),
         KeyBinding::new("e g", OpenLocation, grid),
         KeyBinding::new("e g", OpenLocation, panel_keys),
+        KeyBinding::new("up", PlaceUp, location_field),
+        KeyBinding::new("down", PlaceDown, location_field),
+        KeyBinding::new("escape", PlaceEscape, location_field),
         KeyBinding::new("escape", PanelEscape, Some(PANEL_CONTEXT)),
         KeyBinding::new("up", PanelUp, panel_keys),
         KeyBinding::new("down", PanelDown, panel_keys),
@@ -461,16 +481,29 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", CloseInbox, inbox),
         KeyBinding::new("i", CloseInbox, inbox),
         KeyBinding::new("ctrl-,", OpenSettings, None),
-        KeyBinding::new("up", SettingsUp, settings),
-        KeyBinding::new("k", SettingsUp, settings),
-        KeyBinding::new("down", SettingsDown, settings),
-        KeyBinding::new("j", SettingsDown, settings),
-        KeyBinding::new("left", SettingsBack, settings),
-        KeyBinding::new("h", SettingsBack, settings),
-        KeyBinding::new("right", SettingsForward, settings),
-        KeyBinding::new("l", SettingsForward, settings),
-        KeyBinding::new("enter", SettingsForward, settings),
-        KeyBinding::new("space", SettingsForward, settings),
+        KeyBinding::new("g s", SettingsGeneral, grid_or_list),
+        KeyBinding::new("g c", SettingsCalendars, grid_or_list),
+        KeyBinding::new("g n", SettingsNotifications, grid_or_list),
+        KeyBinding::new("g m", SettingsConferencing, grid_or_list),
+        KeyBinding::new("up", SettingsUp, settings_keys),
+        KeyBinding::new("k", SettingsUp, settings_keys),
+        KeyBinding::new("down", SettingsDown, settings_keys),
+        KeyBinding::new("j", SettingsDown, settings_keys),
+        KeyBinding::new("left", SettingsBack, settings_keys),
+        KeyBinding::new("h", SettingsBack, settings_keys),
+        KeyBinding::new("right", SettingsForward, settings_keys),
+        KeyBinding::new("l", SettingsForward, settings_keys),
+        KeyBinding::new("enter", SettingsForward, settings_keys),
+        KeyBinding::new("space", SettingsForward, settings_keys),
+        KeyBinding::new("tab", SettingsNextSection, settings_keys),
+        KeyBinding::new("shift-tab", SettingsPreviousSection, settings_keys),
+        KeyBinding::new("1", SettingsGeneral, settings_keys),
+        KeyBinding::new("2", SettingsCalendars, settings_keys),
+        KeyBinding::new("3", SettingsNotifications, settings_keys),
+        KeyBinding::new("4", SettingsConferencing, settings_keys),
+        KeyBinding::new("5", SettingsAccounts, settings_keys),
+        KeyBinding::new("6", SettingsShortcuts, settings_keys),
+        KeyBinding::new("7", SettingsAbout, settings_keys),
         KeyBinding::new("escape", CloseSettings, settings),
         KeyBinding::new("ctrl-shift-i", OpenAbout, None),
         KeyBinding::new("escape", CloseAbout, about),

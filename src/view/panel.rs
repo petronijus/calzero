@@ -635,6 +635,42 @@ pub fn reminders_text(r: &Reminders) -> String {
     }
 }
 
+/// A calendar's default reminders (its list entry's `defaultReminders`)
+/// from what is typed, in the words of an event's reminders field:
+/// `10m, 1h email`; `none` (or nothing) for none. `default` means nothing
+/// for a calendar: `None`, as anything else that does not read.
+pub fn default_reminders_from(text: &str) -> Option<Value> {
+    let text = text.trim();
+    if text.eq_ignore_ascii_case("default") {
+        return None;
+    }
+    if text.is_empty() {
+        return Some(json!([]));
+    }
+    reminders_from(text)?
+        .pointer("/reminders/overrides")
+        .cloned()
+}
+
+/// A calendar's default reminders as the settings show them (and take
+/// them back): `10m, 1h email`, `none`.
+pub fn default_reminders_text(list: &Value) -> String {
+    let parsed: Vec<(String, i64)> = list
+        .as_array()
+        .map(|l| {
+            l.iter()
+                .filter_map(|r| {
+                    Some((
+                        r.get("method")?.as_str()?.to_owned(),
+                        r.get("minutes")?.as_i64()?,
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    reminders_text(&Reminders::These(parsed))
+}
+
 /// Whether Google attaches `url` to an event: only Google Drive files
 /// (checked live, 2026-11-16: another link is accepted and dropped).
 pub fn is_drive_link(url: &str) -> bool {
@@ -1260,6 +1296,31 @@ mod tests {
                 .unwrap()
                 .starts_with("https://www.google.com/maps/"),
             "a page beside a place's name is not the place"
+        );
+    }
+
+    #[test]
+    fn a_calendars_default_reminders_read_and_write_as_text() {
+        assert_eq!(
+            default_reminders_from("10m, 1h email"),
+            Some(json!([
+                {"method": "popup", "minutes": 10},
+                {"method": "email", "minutes": 60}
+            ]))
+        );
+        assert_eq!(default_reminders_from("none"), Some(json!([])));
+        assert_eq!(default_reminders_from(""), Some(json!([])));
+        assert_eq!(default_reminders_from("default"), None);
+        assert_eq!(default_reminders_from("soon"), None);
+        let list =
+            json!([{"method": "popup", "minutes": 30}, {"method": "email", "minutes": 1440}]);
+        assert_eq!(default_reminders_text(&list), "30m, 1d email");
+        assert_eq!(default_reminders_text(&json!([])), "none");
+        assert_eq!(default_reminders_text(&Value::Null), "none");
+        assert_eq!(
+            default_reminders_from(&default_reminders_text(&list)),
+            Some(list),
+            "round trip"
         );
     }
 }

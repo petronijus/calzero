@@ -445,8 +445,26 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
         (
             "App",
             "Settings…",
-            "preferences options theme clock week",
+            "preferences options theme clock week general",
             Box::new(OpenSettings),
+        ),
+        (
+            "App",
+            "Settings: calendars and their default reminders…",
+            "reminders default notifications colour color hide show calendar list",
+            Box::new(SettingsCalendars),
+        ),
+        (
+            "App",
+            "Settings: notifications…",
+            "reminders alerts upcoming meeting sound snooze invitations desktop",
+            Box::new(SettingsNotifications),
+        ),
+        (
+            "App",
+            "Settings: conferencing…",
+            "google meet microsoft teams zoom video call link conference",
+            Box::new(SettingsConferencing),
         ),
         (
             "App",

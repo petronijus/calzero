@@ -102,7 +102,12 @@ pub fn modal(focus: &FocusHandle, context: &'static str, cx: &mut Context<Calend
         .occlude()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |_, _, window, cx| window.focus(&refocus, cx)),
+            // A field inside the dialog that took the press keeps it.
+            cx.listener(move |_, _, window, cx| {
+                if !window.default_prevented() {
+                    window.focus(&refocus, cx);
+                }
+            }),
         )
 }
 

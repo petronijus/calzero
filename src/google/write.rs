@@ -1,7 +1,8 @@
 //! Writes to Google Calendar: `events.insert`, `events.patch`,
-//! `events.delete` and `events.move`, and the two writes to the account's
-//! calendar list: `calendarList.insert` and `calendarList.delete`. Each one is sent only for an explicit
-//! user action; nothing in sync calls these.
+//! `events.delete` and `events.move`, and the writes to the account's
+//! calendar list: `calendarList.insert`, `calendarList.patch` (a
+//! calendar's default reminders) and `calendarList.delete`. Each one is
+//! sent only for an explicit user action; nothing in sync calls these.
 //!
 //! The rules are in the types, so a call site cannot forget them:
 //! - [`SendUpdates`] is a required argument without a default. Google's
@@ -294,6 +295,30 @@ impl<T: Transport, C: Credentials> CalendarApi<T, C> {
         }
     }
 
+    /// Sets the reminders events of calendar `calendar_id` get by default
+    /// (`defaultReminders`: `[{"method": "popup", "minutes": 10}, …]`) in
+    /// the account's calendar list. Carries the entry's `etag` when it is
+    /// known: a changed entry is a conflict for the user to look at.
+    /// Nobody is told; the events themselves are untouched.
+    pub async fn list_default_reminders(
+        &mut self,
+        calendar_id: &str,
+        reminders: &Value,
+        etag: Option<&Etag>,
+    ) -> Result<Value, ApiError> {
+        let request = Request::Send(Outgoing {
+            method: Method::Patch,
+            url: format!(
+                "{API_BASE}/users/me/calendarList/{}",
+                path_segment(calendar_id)
+            ),
+            body: Some(json!({ "defaultReminders": reminders }).to_string()),
+            if_match: etag.map(|e| e.0.clone()),
+        });
+        let reply = self.call(request, Repeat::NotCarriedOut).await?;
+        parse_body(&reply, "calendar list entry")
+    }
+
     /// Takes the calendar `calendar_id` out of the account's calendar list.
     /// The calendar itself, its events and its owner are untouched; the
     /// account can subscribe again. Carries the entry's `etag` when it is
@@ -397,6 +422,38 @@ mod tests {
             sent[2].url
         );
         assert_eq!(sent[2].if_match.as_deref(), Some("\"7\""));
+    }
+
+    #[test]
+    fn a_calendars_default_reminders_are_patched_against_its_version() {
+        let google = Scripted::new(vec![
+            (
+                200,
+                json!({"id": CAL, "defaultReminders": [{"method": "popup", "minutes": 10}]}),
+            ),
+            error(412, "conditionNotMet"),
+        ]);
+        let mut api = api(&google);
+        let reminders = json!([{"method": "popup", "minutes": 10}]);
+        let etag = Etag("\"3\"".into());
+        let entry = block_on(api.list_default_reminders(CAL, &reminders, Some(&etag))).unwrap();
+        assert_eq!(entry["defaultReminders"], reminders);
+        assert!(matches!(
+            block_on(api.list_default_reminders(CAL, &reminders, Some(&etag))),
+            Err(ApiError::Conflict)
+        ));
+        let sent = google.sent.lock().unwrap();
+        assert_eq!(sent.len(), 2, "a conflict is not repeated");
+        assert!(
+            sent[0]
+                .url
+                .ends_with("/users/me/calendarList/c_test@group.calendar.google.com")
+        );
+        assert_eq!(sent[0].if_match.as_deref(), Some("\"3\""));
+        assert_eq!(
+            sent[0].body.as_deref(),
+            Some(r#"{"defaultReminders":[{"method":"popup","minutes":10}]}"#)
+        );
     }
 
     #[test]
