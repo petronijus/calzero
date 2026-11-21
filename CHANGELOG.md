@@ -15,6 +15,28 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 - An event's location opens in Google Maps: `E G`, the command menu, or
   the button beside the address in the event card; a video call or a web
   address in the location opens as itself.
+- Address suggestions while a location is typed, from Mapy.com: `↑`/`↓`
+  choose, `Enter` or a click puts the place in and saves it, `Esc` closes
+  the list. Only the typed text is sent; the build needs the
+  `calzero Mapy.com API` key in 1Password, without it nothing is suggested.
+- Settings is a window of sections (General, Calendars, Notifications,
+  Conferencing, Accounts, Shortcuts, About): `Tab` or `1`–`7` between
+  them, `G S`, `G C`, `G N`, `G M` and the command menu straight to one.
+- Settings › Calendars: every account's calendars, each with whether it
+  shows, its colour, the default calendar and its **default reminders**,
+  typed as an event's (`10m, 1h email`, `none`) and saved at Google.
+- Settings › Notifications: event reminders on or off, the upcoming-meeting
+  alert (off, at the start, 1–10 minutes before), its chime, the snooze
+  length, and notifications of new invitations with Yes / No / Maybe.
+
+### Fixed
+
+- A click into a field of the event card (or of a dialog) did not let
+  you type there: the card took the keyboard back from the field.
+- A location, description or reminders change saved with `Enter` went to
+  Google twice (again when the field lost focus), and once more on every
+  later visit to the field: the event card now knows what it sent, and
+  reads the event again when Google answers.
 
 ## [0.9.0] - 2026-11-20
 

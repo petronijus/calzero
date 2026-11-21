@@ -86,6 +86,7 @@ src/legacy.rs  moves an install from the app's former name (chronos) on first st
 src/lookup.rs  per-account lookup workers (one per People source, one for
                calendar reads), apart from the poller, newest question wins
 src/people.rs  guest suggestions ranking, free/busy, suggested times
+src/places.rs  address suggestions from Mapy.com's suggest (key compiled in)
 src/recurrence/ RFC 5545 RRULE/RDATE/EXDATE expansion on the wall clock
 src/secrets.rs OAuth refresh tokens in the Secret Service keyring
 src/series.rs  a series' instances for a view range, minus its exceptions
@@ -104,7 +105,8 @@ src/view/      views' logic without a window: periods (hidden days), occurrences
                edits (the copy a change goes to, times, series cuts) and the
                event panel's fields, the agenda list, 12/24-hour clock,
                the command list, quick-add parsing and event search, motion (durations,
-               placement and exit progress of overlays)
+               placement and exit progress of overlays), the settings' sections
+               and rows (settings.rs)
 src/main.rs    entry point; starts the GPUI app in src/ui/
 src/ui/        the window: data loading off the UI thread, poller, keymap,
                time grid, month, sidebar, accounts and time zones dialogs,
@@ -114,7 +116,10 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                overlay, Meet with and teammates side panel), menu.rs (an
                event's context menu), agenda.rs (the agenda list),
                commands.rs (command menu and shortcuts overlay),
-               about.rs (About dialog, `Ctrl+Shift+I`), quickadd.rs, search.rs, settings.rs (`Ctrl+,`), motion.rs
+               notify.rs (reminders, the meeting alert, new invitations on the
+               desktop),
+               about.rs (About dialog, `Ctrl+Shift+I`), places.rs (address
+               suggestions under the location field), quickadd.rs, search.rs, settings.rs (`Ctrl+,`), motion.rs
                (overlays fade and slide in and out), export.rs
                (`E X`, iCalendar file);
                headless UI tests in src/ui/tests.rs
@@ -122,7 +127,8 @@ examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, p
                writes, who a guest is in the People sources, how long the views'
                event loads take)
 tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
-               with-oauth.sh (OAuth clients from 1Password into the build),
+               with-oauth.sh (OAuth clients and the Mapy.com key from
+               1Password into the build),
                package.sh (the Arch package), release.py (`just release`)
 CHANGELOG.md   what changed in each release
 docs/          PLAN.md (phases, status), development.md, research/

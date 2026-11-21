@@ -117,6 +117,18 @@ possible. Requirements: the analysis in
   until calzero has started once. The Arch package `replaces` chronos;
   `just install-bar-widget` trashes the former widget's link. Exported
   `.ics` files now carry `UID:<id>@calzero` for events without an iCalUID.
+- 2026-11-21 — Address suggestions come from Mapy.com's REST API
+  (`/v1/suggest`): free on the Basic tariff (250,000 credits a month, no
+  card; without paid consumption turned on it just stops for the month),
+  the best data for Czech addresses. Google Places needs a billing
+  account, the public Photon instance is for demos only, Nominatim forbids
+  autocomplete. Only the typed text is sent, the key in the
+  `X-Mapy-Api-Key` header. 1Password: "calzero Mapy.com API", field
+  `credential`, compiled in by `tools/dev/with-oauth.sh`. Opening a
+  location stays a plain Google Maps link (`E G`), no API.
+  - [ ] Create the Mapy.com key (developer.mapy.com, Basic tariff, paid
+    consumption off), store it in 1Password as above, and check the
+    suggestions live in a packaged build.
 
 ## Phase 0 — feasibility (next)
 
@@ -745,6 +757,48 @@ The two things that can sink the project are checked before anything else.
     the toolbar, `Alt+Y` takes it (a `local` primary follows, a named one
     gives way and stays as a secondary zone), `Alt+N` keeps the zone and
     does not ask about that one again.
+
+## Phase 6 — settings, notifications and conferencing
+
+Asked for 2026-11-21: the settings were one short list, the calendars'
+default reminders could not be reached at all, and meetings must be able
+to get Microsoft Teams, not only Google Meet. Modelled on Notion
+Calendar's settings (`docs/research/notion-calendar.md` §8 and its
+`settingsView.*` strings: General, Calendars, Notifications,
+Conferencing), adapted: the keyboard reaches everything, and what Notion
+only links to in Google (a calendar's default reminders) is edited here.
+
+- [x] **Settings window** (done 2026-11-21): a large dialog with sections in a list on the
+  left (General, Calendars, Notifications, Conferencing, Accounts,
+  Shortcuts, About); `↑`/`↓` rows, `←`/`→`/`Enter` change, `Tab` /
+  `Shift+Tab` sections, `Esc` closes; the command menu opens each section.
+  The rows are data in the library (`view::settings`), the window only
+  draws them.
+- [x] **Notifications** (done 2026-11-21): desktop reminders on or off; the upcoming-meeting
+  alert (off, at the start, 1, 2, 5 or 10 minutes before; today fixed at
+  one minute); its sound; the snooze length (1–30 minutes).
+- [x] **Invite notifications** (done 2026-11-21): a desktop notification with Yes/No/Maybe
+  when a new invitation arrives (on by default, a switch in
+  Notifications).
+- [x] **Calendars** (done 2026-11-21): every account's calendars; for each one its colour,
+  shown or hidden, default calendar, and its **default reminders**, written
+  to Google with `calendarList.patch` (`If-Match`, only on the user's
+  change) — what events with "default" reminders get.
+  - [ ] Manual run on a test calendar: a change goes through and nobody
+    is e-mailed; a stale etag really gets 412 on
+    `users/me/calendarList/{id}` (else the conflict check lives only in
+    the unit test); `none` clears the defaults.
+- [ ] **Conferencing**: providers (Google Meet per Google account, Microsoft
+  Teams, custom links: a name and a URL), the default per account and per
+  calendar, and whether a new meeting gets it at once (today's Google Meet
+  switch); `E J` offers every provider.
+- [ ] **Microsoft Teams through Microsoft Graph**: a Microsoft 365 work
+  account signed in (PKCE + loopback, as Google; refresh token in the
+  keyring); a meeting's Teams provider creates a new online meeting
+  (`POST /me/onlineMeetings`) and puts its join link into the event (the
+  location and a Teams block in the description, as Teams does), so `E G`,
+  Join and the notifications find it. Needs an app registration in the
+  Microsoft 365 tenant (to set up together, ids into 1Password).
 
 ## Performance review (2026-11-18)
 
