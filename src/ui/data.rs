@@ -10,19 +10,23 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use calzero::account::{self, Keyring, SignedIn};
 use calzero::auth::{ClientKind, OAuthClient};
 use calzero::google::{GoogleCalendar, HttpTransport, OAuthCredentials};
+use calzero::ms;
 use calzero::secrets::TokenStore;
 use calzero::store::{self, CalendarKey, Store};
 use calzero::sync::poller;
 use calzero::view::color::Rgb;
 use calzero::view::occurrence::{Occurrences, is_shown, occurrences, shown_calendars};
 use calzero::view::period::start_of_day;
-use calzero::view::prefs::Prefs;
+use calzero::view::prefs::{KEY_MS_ACCOUNT, Prefs};
 use calzero::view::zones::{KEY_ZONES, Zones};
+use futures_lite::FutureExt;
+use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
@@ -154,6 +158,8 @@ pub struct Opened {
     pub zones: Zones,
     pub poller_store: Store,
     pub accounts: Vec<String>,
+    /// The connected Microsoft account (Teams conferencing), if any.
+    pub microsoft: Option<String>,
 }
 
 /// Opens the store twice (views, poller) and lists its accounts. Blocking:
@@ -166,6 +172,11 @@ pub fn open() -> Result<Opened, store::Error> {
     // A setting that cannot be read is the default, like one never stored.
     let prefs = Prefs::load(|key| views.setting(key).ok().flatten());
     let zones = Zones::load(views.setting(KEY_ZONES).ok().flatten().as_deref());
+    let microsoft = views
+        .setting(KEY_MS_ACCOUNT)
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty());
     Ok(Opened {
         prefs,
         zones,
@@ -177,6 +188,7 @@ pub fn open() -> Result<Opened, store::Error> {
         },
         poller_store,
         accounts,
+        microsoft,
     })
 }
 
@@ -485,6 +497,15 @@ impl Library {
         store.set_settings(&pairs)?;
         Ok(())
     }
+
+    /// Stores the connected Microsoft account's address (`Some`) or clears it
+    /// (`None`), for Teams conferencing. Blocking: call on the background
+    /// executor. The refresh token itself lives in the keyring.
+    pub fn remember_microsoft(&self, account: Option<&str>) -> Result<(), LoadError> {
+        let mut store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
+        store.set_setting(KEY_MS_ACCOUNT, account.unwrap_or(""))?;
+        Ok(())
+    }
 }
 
 impl Library {
@@ -682,6 +703,123 @@ impl AccountOps for GoogleAccounts {
             account::sign_out(&account, revoke, &keys)
                 .await
                 .map_err(|e| e.to_string())
+        })
+    }
+}
+
+/// How long a Microsoft connection waits for the browser to come back.
+const MS_CONNECT_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// A Microsoft connection on its way: the page to open, and the wait for the
+/// browser, ending in the connected account.
+pub struct PendingConnect {
+    pub url: String,
+    pub finish: BoxFuture<Result<String, String>>,
+}
+
+/// Connecting a Microsoft account and creating Teams meetings with it. The
+/// app's is [`MicrosoftConferencing`]; the UI tests put in their own, so
+/// nothing reaches Microsoft or the keyring.
+pub trait MsOps {
+    /// Whether this build carries a Microsoft app at all; without one there
+    /// is no Teams conferencing.
+    fn configured(&self) -> bool;
+    /// Starts connecting a Microsoft account (`again` re-selects one); the
+    /// wait for the browser ends when `cancel`'s sender is dropped. The
+    /// refresh token goes into the keyring; the connected address comes back.
+    fn start_connect(
+        &self,
+        again: Option<String>,
+        cancel: Receiver<()>,
+    ) -> Result<PendingConnect, String>;
+    /// Forgets the Microsoft refresh token for `account` (disconnecting it).
+    fn disconnect(&self, account: String) -> BoxFuture<Result<(), String>>;
+    /// Creates a Teams meeting titled `subject` from `start` to `end` with
+    /// `account`, returning its join URL. Refreshes the token first.
+    fn create_meeting(
+        &self,
+        account: String,
+        subject: String,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> BoxFuture<Result<String, String>>;
+}
+
+/// The Microsoft identity platform, Microsoft Graph and the keyring.
+pub struct MicrosoftConferencing;
+
+impl MsOps for MicrosoftConferencing {
+    fn configured(&self) -> bool {
+        ms::auth::MsApp::built_in().is_ok()
+    }
+
+    fn start_connect(
+        &self,
+        again: Option<String>,
+        cancel: Receiver<()>,
+    ) -> Result<PendingConnect, String> {
+        let app = ms::auth::MsApp::built_in().map_err(|e| e.to_string())?;
+        let sign_in = ms::auth::SignIn::start(app, again.as_deref()).map_err(|e| e.to_string())?;
+        let url = sign_in.url().to_owned();
+        Ok(PendingConnect {
+            url,
+            finish: Box::pin(async move {
+                let connect = async {
+                    sign_in
+                        .finish(MS_CONNECT_TIMEOUT)
+                        .await
+                        .map_err(|e| e.to_string())
+                };
+                // Ends when the dialog drops the sender.
+                let cancelled = async {
+                    let _ = cancel.recv().await;
+                    Err::<ms::auth::Tokens, String>("the connection was cancelled".into())
+                };
+                let tokens = connect.or(cancelled).await?;
+                let keys = TokenStore::connect().await.map_err(|e| e.to_string())?;
+                keys.store_microsoft(&tokens.identity.username, &tokens.refresh)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(tokens.identity.username)
+            }),
+        })
+    }
+
+    fn disconnect(&self, account: String) -> BoxFuture<Result<(), String>> {
+        Box::pin(async move {
+            let keys = TokenStore::connect().await.map_err(|e| e.to_string())?;
+            keys.delete_microsoft(&account)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn create_meeting(
+        &self,
+        account: String,
+        subject: String,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> BoxFuture<Result<String, String>> {
+        Box::pin(async move {
+            let app = ms::auth::MsApp::built_in().map_err(|e| e.to_string())?;
+            let keys = TokenStore::connect().await.map_err(|e| e.to_string())?;
+            let refresh = keys
+                .load_microsoft(&account)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "the Microsoft account is not connected any more".to_string())?;
+            let (access, rotated) = ms::auth::refresh(&app, &refresh)
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(rotated) = rotated {
+                // Best effort: a lost rotation only costs a reconnect later.
+                let _ = keys.store_microsoft(&account, &rotated).await;
+            }
+            let meeting = ms::graph::create_meeting(&access, &subject, start, end)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(meeting.join_url)
         })
     }
 }

@@ -233,6 +233,11 @@ impl CalendarView {
                 self.set_period(p, cx);
             }
             Effect::Reload => self.reload(cx),
+            Effect::Open(Link::Microsoft) => {
+                // Stays in the settings window; its message shows progress.
+                self.microsoft_link(cx);
+                return;
+            }
             Effect::Open(link) => {
                 if let Some(s) = self.settings.take() {
                     window.focus(&s.back, cx);
@@ -242,11 +247,142 @@ impl CalendarView {
                     Link::Accounts => self.open_accounts(window, cx),
                     Link::Shortcuts => self.open_commands(true, window, cx),
                     Link::About => self.open_about(window, cx),
+                    Link::Microsoft => {}
                 }
                 return;
             }
         }
         self.prefs_changed(cx);
+    }
+
+    /// Enter on the Microsoft account row: connect an account, or disconnect
+    /// the one connected.
+    fn microsoft_link(&mut self, cx: &mut Context<Self>) {
+        if self.microsoft.is_some() {
+            self.disconnect_microsoft(cx);
+        } else {
+            self.connect_microsoft(cx);
+        }
+    }
+
+    /// Shows `text` in the settings window, if it is open.
+    fn ms_message(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.settings {
+            s.message = Some(text.into());
+        }
+        cx.notify();
+    }
+
+    /// Persists the connected Microsoft account (or its removal) to the
+    /// store, off the UI thread.
+    fn remember_microsoft(&self, account: Option<String>, cx: &mut Context<Self>) {
+        if let Some(library) = &self.library {
+            let library = library.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = library.remember_microsoft(account.as_deref());
+                })
+                .detach();
+        }
+    }
+
+    /// Opens the Microsoft consent page and waits for the connection.
+    fn connect_microsoft(&mut self, cx: &mut Context<Self>) {
+        if self.ms_busy {
+            self.ms_message("A Microsoft connection is already under way.", cx);
+            return;
+        }
+        if !self.ms_ops.configured() {
+            self.ms_message(
+                "This build has no Microsoft app, so Teams conferencing is off.",
+                cx,
+            );
+            return;
+        }
+        let (cancel, cancelled) = async_channel::bounded::<()>(1);
+        match self.ms_ops.start_connect(None, cancelled) {
+            Ok(pending) => {
+                cx.open_url(&pending.url);
+                self.ms_busy = true;
+                self.ms_connect_cancel = Some(cancel);
+                self.ms_connect_seq += 1;
+                let seq = self.ms_connect_seq;
+                self.ms_message("Opening the browser — finish the sign-in there.", cx);
+                let finish = pending.finish;
+                cx.spawn(async move |this, cx| {
+                    let result = cx.background_executor().spawn(finish).await;
+                    let _ = this.update(cx, |v, cx| v.microsoft_connected(seq, result, cx));
+                })
+                .detach();
+            }
+            Err(e) => self.ms_message(e, cx),
+        }
+    }
+
+    /// A connection attempt ended; the one the dialog still waits for updates
+    /// it.
+    fn microsoft_connected(
+        &mut self,
+        seq: u64,
+        result: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if seq != self.ms_connect_seq {
+            return;
+        }
+        self.ms_busy = false;
+        self.ms_connect_cancel = None;
+        match result {
+            Ok(account) => {
+                self.microsoft = Some(account.clone());
+                self.remember_microsoft(Some(account.clone()), cx);
+                self.ms_message(format!("Connected as {account}."), cx);
+            }
+            Err(e) => self.ms_message(format!("Not connected: {e}"), cx),
+        }
+    }
+
+    /// Forgets the connected Microsoft account.
+    fn disconnect_microsoft(&mut self, cx: &mut Context<Self>) {
+        if self.ms_busy {
+            self.ms_message("A Microsoft connection is already under way.", cx);
+            return;
+        }
+        let Some(account) = self.microsoft.clone() else {
+            return;
+        };
+        self.ms_busy = true;
+        self.ms_connect_cancel = None;
+        self.ms_connect_seq += 1;
+        let seq = self.ms_connect_seq;
+        self.ms_message("Disconnecting…", cx);
+        let forget = self.ms_ops.disconnect(account);
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(forget).await;
+            let _ = this.update(cx, |v, cx| v.microsoft_disconnected(seq, result, cx));
+        })
+        .detach();
+    }
+
+    /// A disconnect ended.
+    fn microsoft_disconnected(
+        &mut self,
+        seq: u64,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        if seq != self.ms_connect_seq {
+            return;
+        }
+        self.ms_busy = false;
+        match result {
+            Ok(()) => {
+                self.microsoft = None;
+                self.remember_microsoft(None, cx);
+                self.ms_message("Disconnected.", cx);
+            }
+            Err(e) => self.ms_message(format!("Could not disconnect: {e}"), cx),
+        }
     }
 
     /// A change to calendar `key`'s own row `at`.
@@ -539,7 +675,7 @@ fn rows_page(
         row_line(
             ("settings-row", i),
             row.label().to_owned(),
-            row.value(&view.prefs),
+            row_value(view, row),
             row.hint(),
             i == s.at,
             p,
@@ -561,6 +697,22 @@ fn rows_page(
         .gap_1()
         .child(heading(section.title(), section.description(), p))
         .children(rows)
+        .when_some(s.message.clone(), |e, m| {
+            e.child(div().pt_2().text_color(p.foreground).child(m))
+        })
+}
+
+/// A row's value, with the live connection state filled in for the Microsoft
+/// account row (which the library-side [`Row::value`] cannot know).
+fn row_value(view: &CalendarView, row: Row) -> String {
+    match row {
+        Row::MicrosoftAccount => match &view.microsoft {
+            Some(account) => format!("{account} · Enter to disconnect"),
+            None if view.ms_busy => "Working…".to_owned(),
+            None => "Not connected · Enter to connect".to_owned(),
+        },
+        _ => row.value(&view.prefs),
+    }
 }
 
 /// Calendars: every account's calendars, by account.

@@ -85,6 +85,13 @@ src/layout.rs  side-by-side layout of overlapping events in a day column
 src/legacy.rs  moves an install from the app's former name (chronos) on first start
 src/lookup.rs  per-account lookup workers (one per People source, one for
                calendar reads), apart from the poller, newest question wins
+src/ms/        Microsoft 365 for conferencing: auth.rs (identity-platform
+               sign-in, PKCE + loopback via oauth.rs, token refresh),
+               graph.rs (a Teams meeting through Microsoft Graph,
+               POST /me/onlineMeetings → join URL)
+src/oauth.rs   the shared OAuth 2.0 PKCE + loopback core (RFC 8252, 7636):
+               the loopback redirect server and PKCE, used by auth.rs
+               (Google) and ms/auth.rs (Microsoft)
 src/people.rs  guest suggestions ranking, free/busy, suggested times
 src/places.rs  address suggestions from Mapy.com's suggest (key compiled in)
 src/recurrence/ RFC 5545 RRULE/RDATE/EXDATE expansion on the wall clock
@@ -127,8 +134,8 @@ examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, p
                writes, who a guest is in the People sources, how long the views'
                event loads take)
 tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
-               with-oauth.sh (OAuth clients and the Mapy.com key from
-               1Password into the build),
+               with-oauth.sh (OAuth clients, the Mapy.com key and the
+               Microsoft Entra app ids from 1Password into the build),
                package.sh (the Arch package), release.py (`just release`)
 CHANGELOG.md   what changed in each release
 docs/          PLAN.md (phases, status), development.md, research/

@@ -22,6 +22,7 @@ use calzero::view::occurrence::Occurrence;
 use calzero::view::panel::{
     self as fields, Details, EVENT_COLORS, Repeat, Visibility, reminders_text,
 };
+use calzero::view::prefs::CallProvider;
 use calzero::view::selection::EventKey;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -893,6 +894,10 @@ impl CalendarView {
                 undo_of("visibility"),
             ),
             PanelAction::Meet => {
+                if self.prefs.call_provider == CallProvider::Teams {
+                    self.teams_call(&key, &raw, &d, window, cx);
+                    return;
+                }
                 let changes = if d.conference || d.conference_pending {
                     fields::meet_removed()
                 } else if !self.row(o.cal).is_some_and(|r| r.allows_meet) {
@@ -1025,6 +1030,138 @@ impl CalendarView {
             }
         };
         self.change_fields(key, edit, window, cx);
+    }
+
+    /// `E J` with the Teams provider: add a Teams meeting (created through
+    /// Graph, off the UI thread) or remove the one the event already has.
+    fn teams_call(
+        &mut self,
+        key: &EventKey,
+        raw: &Value,
+        d: &Details,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Already has a Teams call: take it out (no network).
+        if fields::teams_link(&d.location).is_some() || fields::teams_link(&d.description).is_some()
+        {
+            let changes = fields::teams_call_change(&d.location, &d.description, None);
+            let edit = self.teams_edit(raw, changes);
+            self.change_fields(key.clone(), edit, window, cx);
+            return;
+        }
+        // One create at a time: a second E J does not make a second meeting.
+        if self.teams_pending.is_some() {
+            return;
+        }
+        let Some(account) = self.microsoft.clone() else {
+            self.status.write_errors.insert(
+                "event",
+                "connect a Microsoft account in Settings › Conferencing to add Teams".into(),
+            );
+            cx.notify();
+            return;
+        };
+        let Some(o) = self.shown(key) else {
+            return;
+        };
+        let Some((start, end)) = self.call_times(&o) else {
+            self.status
+                .write_errors
+                .insert("event", "this event has no time for a meeting".into());
+            cx.notify();
+            return;
+        };
+        self.status.write_errors.remove("event");
+        self.teams_pending = Some(key.clone());
+        let make = self
+            .ms_ops
+            .create_meeting(account, d.title.clone(), start, end);
+        let key = key.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(make).await;
+            let _ = this.update(cx, |v, cx| v.teams_meeting_made(key, result, cx));
+        })
+        .detach();
+    }
+
+    /// The Teams meeting came back (or failed): put its join link into the
+    /// event the action was for, or show why none came.
+    fn teams_meeting_made(
+        &mut self,
+        key: EventKey,
+        result: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.teams_pending = None;
+        let join = match result {
+            Ok(join) => join,
+            Err(e) => {
+                self.status
+                    .write_errors
+                    .insert("event", format!("no Teams meeting: {e}"));
+                cx.notify();
+                return;
+            }
+        };
+        let Some(p) = &self.panel else {
+            return;
+        };
+        // The card may have moved to another event meanwhile.
+        if p.key != key {
+            return;
+        }
+        let raw = p.raw.clone().unwrap_or_else(|| json!({}));
+        let d = p.details.clone();
+        let changes = fields::teams_call_change(&d.location, &d.description, Some(&join));
+        let edit = self.teams_edit(&raw, changes);
+        let Some((key, o, t)) = self.targets(std::slice::from_ref(&key)).into_iter().next() else {
+            cx.notify();
+            return;
+        };
+        self.commit_fields(vec![(key, o, t)], edit, SendUpdates::None, cx);
+    }
+
+    /// A field edit for a Teams location/description change; its undo is the
+    /// original of each field it touches.
+    fn teams_edit(&self, raw: &Value, changes: Value) -> FieldEdit {
+        let undo = changes
+            .as_object()
+            .map(|o| {
+                o.keys()
+                    .map(|k| (k.clone(), raw.get(k).cloned().unwrap_or(Value::Null)))
+                    .collect()
+            })
+            .map(Value::Object)
+            .unwrap_or(Value::Null);
+        FieldEdit {
+            changes,
+            undo,
+            shown: Shown::Fields {
+                summary: None,
+                color_id: None,
+            },
+            series_rule: false,
+            asks_notify: false,
+            detail: None,
+        }
+    }
+
+    /// The start and end instants of `o`'s time for a Teams meeting (an
+    /// all-day event spans its days in the view zone).
+    fn call_times(&self, o: &Occurrence) -> Option<(jiff::Timestamp, jiff::Timestamp)> {
+        match &o.time {
+            EventTime::Timed { start, end, .. } => Some((*start, *end)),
+            EventTime::AllDay { start, end } => {
+                let midnight = |d: jiff::civil::Date| {
+                    d.at(0, 0, 0, 0)
+                        .to_zoned(self.zone.clone())
+                        .ok()
+                        .map(|z| z.timestamp())
+                };
+                Some((midnight(*start)?, midnight(*end)?))
+            }
+        }
     }
 
     /// The account's answer goes to its own copy (the one it is invited

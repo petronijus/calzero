@@ -22,6 +22,12 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 - Settings is a window of sections (General, Calendars, Notifications,
   Conferencing, Accounts, Shortcuts, About): `Tab` or `1`–`7` between
   them, `G S`, `G C`, `G N`, `G M` and the command menu straight to one.
+- Microsoft Teams meetings: connect a Microsoft 365 account in Settings ›
+  Conferencing, set the default call to Teams, and `E J` creates a Teams
+  meeting (Microsoft Graph) and puts its join link in the event — Join and
+  the location button then open it. Google Meet stays the other choice.
+  The Microsoft refresh token lives only in the keyring; the build needs
+  the `calzero Microsoft Entra app` ids in 1Password.
 - Settings › Calendars: every account's calendars, each with whether it
   shows, its colour, the default calendar and its **default reminders**,
   typed as an event's (`10m, 1h email`, `none`) and saved at Google.

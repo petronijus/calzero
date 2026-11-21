@@ -27,7 +27,7 @@ use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
 use super::calendar::CalendarView;
-use super::data::{AccountOps, BoxFuture, Command, Library, PendingSignIn};
+use super::data::{AccountOps, BoxFuture, Command, Library, MsOps, PendingConnect, PendingSignIn};
 
 const ME: &str = "me@example.com";
 
@@ -139,6 +139,63 @@ impl AccountOps for FakeAccounts {
                 Ok(())
             }
         })
+    }
+}
+
+/// Microsoft conferencing that reaches nothing: it connects a fixed account
+/// and hands back a fixed Teams join link, recording what it was asked.
+struct FakeMs {
+    account: String,
+    join_url: String,
+    configured: bool,
+    meetings: RefCell<Vec<(String, String)>>,
+    disconnects: RefCell<Vec<String>>,
+}
+
+impl Default for FakeMs {
+    fn default() -> Self {
+        Self {
+            account: "pat@example.com".into(),
+            join_url: "https://teams.microsoft.com/l/meetup-join/xyz".into(),
+            configured: true,
+            meetings: RefCell::new(Vec::new()),
+            disconnects: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl MsOps for FakeMs {
+    fn configured(&self) -> bool {
+        self.configured
+    }
+
+    fn start_connect(
+        &self,
+        _again: Option<String>,
+        _cancel: Receiver<()>,
+    ) -> Result<PendingConnect, String> {
+        let account = self.account.clone();
+        Ok(PendingConnect {
+            url: "https://login.example/consent".into(),
+            finish: Box::pin(async move { Ok(account) }),
+        })
+    }
+
+    fn disconnect(&self, account: String) -> BoxFuture<Result<(), String>> {
+        self.disconnects.borrow_mut().push(account);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn create_meeting(
+        &self,
+        account: String,
+        subject: String,
+        _start: Timestamp,
+        _end: Timestamp,
+    ) -> BoxFuture<Result<String, String>> {
+        self.meetings.borrow_mut().push((account, subject));
+        let url = self.join_url.clone();
+        Box::pin(async move { Ok(url) })
     }
 }
 
@@ -3864,9 +3921,9 @@ fn a_new_meeting_starts_late_and_ends_early_as_set(cx: &mut TestAppContext) {
 fn a_meeting_on_a_personal_calendar_gets_no_call_when_set_to_work_only(cx: &mut TestAppContext) {
     let mut h = open(cx);
     let _asks = lookups(&mut h);
-    // Ctrl+, row 5: Google Meet, every calendar -> work accounts only.
-    // Conferencing (4): Google Meet.
-    h.keys("ctrl-, 4 right escape");
+    // Conferencing (4): the second row is Google Meet auto-add; one step
+    // forward takes it from every calendar to work accounts only.
+    h.keys("ctrl-, 4 down right escape");
     assert_eq!(
         h.read(|v| v.prefs.auto_meet),
         calzero::view::prefs::AutoMeet::WorkOnly
@@ -4303,6 +4360,88 @@ fn a_suggested_address_goes_in_and_is_the_only_thing_saved(cx: &mut TestAppConte
     );
     assert!(h.commands.try_recv().is_err(), "saved once");
     assert!(h.read(|v| v.panel.as_ref().unwrap().places.list.is_none()));
+}
+
+#[gpui::test]
+fn e_j_with_teams_creates_a_meeting_and_puts_its_link_in(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let ms = Rc::new(FakeMs::default());
+    let ops: Rc<dyn MsOps> = ms.clone();
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| {
+            v.prefs.call_provider = calzero::view::prefs::CallProvider::Teams;
+            v.set_microsoft(ops, Some("pat@example.com".into()));
+        })
+    });
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("enter");
+    h.keys("e j");
+    let w = next_write(&mut h);
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch")
+    };
+    assert_eq!(
+        changes,
+        &json!({"location": "https://teams.microsoft.com/l/meetup-join/xyz"}),
+        "the Teams join link goes into the free location"
+    );
+    assert_eq!(ms.meetings.borrow().len(), 1, "one meeting made");
+    assert_eq!(ms.meetings.borrow()[0].0, "pat@example.com");
+}
+
+#[gpui::test]
+fn e_j_with_teams_but_no_account_asks_to_connect(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| {
+            v.prefs.call_provider = calzero::view::prefs::CallProvider::Teams;
+        })
+    });
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("enter");
+    h.keys("e j");
+    h.cx.run_until_parked();
+    assert!(h.commands.try_recv().is_err(), "nothing is sent to Google");
+    assert!(
+        h.read(|v| v
+            .status
+            .write_errors
+            .get("event")
+            .is_some_and(|m| m.contains("Microsoft"))),
+        "a notice points to Settings › Conferencing"
+    );
+}
+
+#[gpui::test]
+fn connecting_microsoft_in_settings_remembers_the_account(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let ms = Rc::new(FakeMs::default());
+    let ops: Rc<dyn MsOps> = ms.clone();
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.set_microsoft(ops, None)));
+    // Settings → Conferencing (4): rows are the default call, Google Meet
+    // auto-add, then the Microsoft account. Enter on the third connects it.
+    h.keys("ctrl-, 4 down down enter");
+    h.cx.run_until_parked();
+    assert_eq!(
+        h.read(|v| v.microsoft.clone()),
+        Some("pat@example.com".into())
+    );
+    assert_eq!(
+        h.setting("conferencing.microsoft_account").as_deref(),
+        Some("pat@example.com"),
+        "and it is stored for next time"
+    );
+    // Enter again disconnects it.
+    h.keys("enter");
+    h.cx.run_until_parked();
+    assert_eq!(h.read(|v| v.microsoft.clone()), None);
+    assert_eq!(ms.disconnects.borrow().len(), 1);
+    assert_eq!(
+        h.setting("conferencing.microsoft_account").as_deref(),
+        Some("")
+    );
 }
 
 #[gpui::test]

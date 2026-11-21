@@ -17,6 +17,11 @@ pub const KEY_DEFAULT_MINUTES: &str = "event.default_minutes";
 pub const KEY_START_LATE: &str = "event.meeting_start_late";
 pub const KEY_END_EARLY: &str = "event.meeting_end_early";
 pub const KEY_AUTO_MEET: &str = "event.auto_meet";
+pub const KEY_CALL_PROVIDER: &str = "event.call_provider";
+/// The connected Microsoft account's address (for Teams conferencing). Not
+/// a preference of [`Prefs`] — it is connection state the window holds — but
+/// its key lives here with the others. The refresh token is in the keyring.
+pub const KEY_MS_ACCOUNT: &str = "conferencing.microsoft_account";
 pub const KEY_PANEL_DOCKED: &str = "view.panel_docked";
 pub const KEY_MOTION: &str = "view.motion";
 pub const KEY_REMINDERS: &str = "notify.reminders";
@@ -64,6 +69,34 @@ impl AutoMeet {
             "work" => AutoMeet::WorkOnly,
             "off" => AutoMeet::Off,
             _ => AutoMeet::Every,
+        }
+    }
+}
+
+/// The video-call provider a meeting gets when a call is added (`E J`):
+/// Google Meet (Google's own, on a calendar that allows it) or Microsoft
+/// Teams (through a connected Microsoft 365 account).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CallProvider {
+    #[default]
+    Meet,
+    Teams,
+}
+
+impl CallProvider {
+    pub const ALL: [CallProvider; 2] = [CallProvider::Meet, CallProvider::Teams];
+
+    fn as_setting(self) -> &'static str {
+        match self {
+            CallProvider::Meet => "meet",
+            CallProvider::Teams => "teams",
+        }
+    }
+
+    fn from_setting(s: &str) -> Self {
+        match s {
+            "teams" => CallProvider::Teams,
+            _ => CallProvider::Meet,
         }
     }
 }
@@ -247,6 +280,8 @@ pub struct Prefs {
     /// ... and ends this many minutes before its slot's end.
     pub end_early: i64,
     pub auto_meet: AutoMeet,
+    /// Which provider a call added by hand (`E J`) uses.
+    pub call_provider: CallProvider,
     /// The event panel sits at the right of the window, the days beside
     /// it; else it floats as a card next to the event, over the days.
     pub panel_docked: bool,
@@ -279,6 +314,7 @@ impl Default for Prefs {
             start_late: 0,
             end_early: 0,
             auto_meet: AutoMeet::Every,
+            call_provider: CallProvider::Meet,
             panel_docked: false,
             motion: true,
             reminders: true,
@@ -325,6 +361,9 @@ impl Prefs {
             auto_meet: get(KEY_AUTO_MEET)
                 .map(|s| AutoMeet::from_setting(&s))
                 .unwrap_or_default(),
+            call_provider: get(KEY_CALL_PROVIDER)
+                .map(|s| CallProvider::from_setting(&s))
+                .unwrap_or_default(),
             panel_docked: get(KEY_PANEL_DOCKED).as_deref() == Some("1"),
             motion: get(KEY_MOTION).as_deref() != Some("0"),
             reminders: get(KEY_REMINDERS).as_deref() != Some("0"),
@@ -364,6 +403,11 @@ impl Prefs {
             start_late: pick(now.start_late, before.start_late, stored.start_late),
             end_early: pick(now.end_early, before.end_early, stored.end_early),
             auto_meet: pick(now.auto_meet, before.auto_meet, stored.auto_meet),
+            call_provider: pick(
+                now.call_provider,
+                before.call_provider,
+                stored.call_provider,
+            ),
             panel_docked: pick(now.panel_docked, before.panel_docked, stored.panel_docked),
             motion: pick(now.motion, before.motion, stored.motion),
             reminders: pick(now.reminders, before.reminders, stored.reminders),
@@ -420,6 +464,10 @@ impl Prefs {
             (KEY_START_LATE, self.start_late.to_string()),
             (KEY_END_EARLY, self.end_early.to_string()),
             (KEY_AUTO_MEET, self.auto_meet.as_setting().to_owned()),
+            (
+                KEY_CALL_PROVIDER,
+                self.call_provider.as_setting().to_owned(),
+            ),
             (
                 KEY_PANEL_DOCKED,
                 if self.panel_docked { "1" } else { "0" }.to_owned(),
@@ -517,6 +565,7 @@ mod tests {
             start_late: 5,
             end_early: 10,
             auto_meet: AutoMeet::WorkOnly,
+            call_provider: CallProvider::Teams,
             panel_docked: true,
             motion: false,
             reminders: false,

@@ -6,7 +6,9 @@
 use jiff::civil::Weekday;
 
 use super::clock::Clock;
-use super::prefs::{AutoMeet, DEFAULT_LENGTHS, MeetingAlert, Prefs, SNOOZES, TRIMS, Theme};
+use super::prefs::{
+    AutoMeet, CallProvider, DEFAULT_LENGTHS, MeetingAlert, Prefs, SNOOZES, TRIMS, Theme,
+};
 
 /// A section, in the list on the left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -99,7 +101,7 @@ impl Section {
                 Row::Snooze,
                 Row::Invites,
             ],
-            Section::Conferencing => &[Row::AutoMeet],
+            Section::Conferencing => &[Row::CallProvider, Row::AutoMeet, Row::MicrosoftAccount],
             Section::Accounts => &[Row::OpenAccounts],
             Section::Shortcuts => &[Row::OpenShortcuts],
             Section::About => &[Row::OpenAbout],
@@ -124,7 +126,9 @@ pub enum Row {
     AlertSound,
     Snooze,
     Invites,
+    CallProvider,
     AutoMeet,
+    MicrosoftAccount,
     OpenAccounts,
     OpenShortcuts,
     OpenAbout,
@@ -153,6 +157,8 @@ pub enum Link {
     Accounts,
     Shortcuts,
     About,
+    /// Connect or disconnect the Microsoft account used for Teams.
+    Microsoft,
 }
 
 impl Row {
@@ -172,7 +178,9 @@ impl Row {
             Row::AlertSound => "Its sound",
             Row::Snooze => "Snooze for",
             Row::Invites => "Invitations",
+            Row::CallProvider => "Default call",
             Row::AutoMeet => "Google Meet",
+            Row::MicrosoftAccount => "Microsoft account",
             Row::OpenAccounts => "Accounts",
             Row::OpenShortcuts => "Keyboard shortcuts",
             Row::OpenAbout => "Version and build",
@@ -224,12 +232,20 @@ impl Row {
                 "Shown, to answer Yes / No / Maybe",
                 "Not shown",
             ),
+            Row::CallProvider => match p.call_provider {
+                CallProvider::Meet => "Google Meet",
+                CallProvider::Teams => "Microsoft Teams",
+            }
+            .into(),
             Row::AutoMeet => match p.auto_meet {
                 AutoMeet::Every => "Added to every new meeting",
                 AutoMeet::WorkOnly => "Added on work accounts",
                 AutoMeet::Off => "Added by hand (E J)",
             }
             .into(),
+            // The connected account, when there is one, is filled in by the
+            // window (it knows what is connected); this is the fallback.
+            Row::MicrosoftAccount => "Not connected · Enter to connect".into(),
             Row::OpenAccounts => "Add, sign in again, sign out · Enter (A)".into(),
             Row::OpenShortcuts => "Every key, by what it does · Enter (?)".into(),
             Row::OpenAbout => "Enter (Ctrl+Shift+I)".into(),
@@ -247,7 +263,13 @@ impl Row {
             Row::StartLate | Row::EndEarly => {
                 Some("A new event with guests is trimmed so meetings don't run back to back.")
             }
+            Row::CallProvider => {
+                Some("Which call E J adds to a meeting. Teams needs a Microsoft account below.")
+            }
             Row::AutoMeet => Some("A new event gets Google Meet when its first guest is added."),
+            Row::MicrosoftAccount => {
+                Some("A Microsoft 365 account, so E J can create Microsoft Teams meetings.")
+            }
             _ => None,
         }
     }
@@ -322,10 +344,15 @@ impl Row {
                 p.invite_notifications = !p.invite_notifications;
                 Effect::Stored
             }
+            Row::CallProvider => {
+                p.call_provider = cycle(&CallProvider::ALL, p.call_provider, forward, 0);
+                Effect::Stored
+            }
             Row::AutoMeet => {
                 p.auto_meet = cycle(&AutoMeet::ALL, p.auto_meet, forward, 0);
                 Effect::Stored
             }
+            Row::MicrosoftAccount => Effect::Open(Link::Microsoft),
             Row::OpenAccounts => Effect::Open(Link::Accounts),
             Row::OpenShortcuts => Effect::Open(Link::Shortcuts),
             Row::OpenAbout => Effect::Open(Link::About),
@@ -394,6 +421,21 @@ mod tests {
         assert_eq!(
             Row::OpenAccounts.change(&mut p, true),
             Effect::Open(Link::Accounts)
+        );
+        assert_eq!(p, before, "a link changes nothing");
+    }
+
+    #[test]
+    fn the_call_provider_switches_and_the_microsoft_row_opens_the_connect_flow() {
+        let mut p = Prefs::default();
+        assert_eq!(Row::CallProvider.value(&p), "Google Meet");
+        assert_eq!(Row::CallProvider.change(&mut p, true), Effect::Stored);
+        assert_eq!(p.call_provider, CallProvider::Teams);
+        assert_eq!(Row::CallProvider.value(&p), "Microsoft Teams");
+        let before = p;
+        assert_eq!(
+            Row::MicrosoftAccount.change(&mut p, true),
+            Effect::Open(Link::Microsoft)
         );
         assert_eq!(p, before, "a link changes nothing");
     }

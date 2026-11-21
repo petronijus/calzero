@@ -30,7 +30,8 @@ use jiff::tz::TimeZone;
 use super::ask::{Ask, Scope};
 use super::create::{Adjust, CreateDrag, DAY, Draft, Pending};
 use super::data::{
-    self, AccountOps, CalendarChange, Command, GoogleAccounts, Library, Poller, Snapshot,
+    self, AccountOps, CalendarChange, Command, GoogleAccounts, Library, MicrosoftConferencing,
+    MsOps, Poller, Snapshot,
 };
 use super::drag::EventDrag;
 use super::edit::{Change, Deleting, UndoStep};
@@ -122,6 +123,20 @@ pub struct CalendarView {
     pub(super) sign_in_seq: u64,
     pub(super) signing_out: Option<Task<()>>,
     pub(super) account_ops: Rc<dyn AccountOps>,
+    /// Connecting a Microsoft account and making Teams meetings with it.
+    pub(super) ms_ops: Rc<dyn MsOps>,
+    /// The connected Microsoft account (Teams conferencing), if any.
+    pub(super) microsoft: Option<String>,
+    /// A connect or disconnect is in flight (no second one meanwhile).
+    pub(super) ms_busy: bool,
+    /// Held while a connection waits for the browser; dropping it ends the
+    /// wait (the settings dialog closed).
+    pub(super) ms_connect_cancel: Option<async_channel::Sender<()>>,
+    /// The connection attempt the dialog still cares about.
+    pub(super) ms_connect_seq: u64,
+    /// An event a Teams meeting is being created for (`E J`), so a second
+    /// press does not make a second meeting.
+    pub(super) teams_pending: Option<EventKey>,
     /// The new event being named, while its panel is open.
     pub(super) draft: Option<Draft>,
     /// New events sent to Google and not answered yet, drawn faded.
@@ -323,6 +338,14 @@ impl CalendarView {
         this
     }
 
+    /// The UI tests' Microsoft conferencing: their own ops, and whether an
+    /// account is already connected.
+    #[cfg(test)]
+    pub fn set_microsoft(&mut self, ops: Rc<dyn MsOps>, connected: Option<String>) {
+        self.ms_ops = ops;
+        self.microsoft = connected;
+    }
+
     fn build(
         zone: TimeZone,
         fixed_now: Option<Timestamp>,
@@ -400,6 +423,12 @@ impl CalendarView {
             sign_in_seq: 0,
             signing_out: None,
             account_ops: Rc::new(GoogleAccounts),
+            ms_ops: Rc::new(MicrosoftConferencing),
+            microsoft: None,
+            ms_busy: false,
+            ms_connect_cancel: None,
+            ms_connect_seq: 0,
+            teams_pending: None,
             draft: None,
             pending: Vec::new(),
             next_request: 0,
@@ -506,6 +535,12 @@ impl CalendarView {
             let accounts = opened.accounts;
             let ok = this.update(cx, |v, cx| {
                 v.library = Some(opened.library);
+                // The Microsoft account connected last time, unless the user
+                // already connected or disconnected one while the store
+                // opened (then `microsoft` or `ms_busy` is set, and wins).
+                if v.microsoft.is_none() && !v.ms_busy {
+                    v.microsoft = opened.microsoft;
+                }
                 // What the user changed while the store opened wins; the
                 // rest is as stored.
                 v.prefs = Prefs::overlay(opened.prefs, Prefs::default(), v.prefs);

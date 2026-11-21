@@ -788,17 +788,26 @@ only links to in Google (a calendar's default reminders) is edited here.
     is e-mailed; a stale etag really gets 412 on
     `users/me/calendarList/{id}` (else the conflict check lives only in
     the unit test); `none` clears the defaults.
-- [ ] **Conferencing**: providers (Google Meet per Google account, Microsoft
-  Teams, custom links: a name and a URL), the default per account and per
-  calendar, and whether a new meeting gets it at once (today's Google Meet
-  switch); `E J` offers every provider.
-- [ ] **Microsoft Teams through Microsoft Graph**: a Microsoft 365 work
-  account signed in (PKCE + loopback, as Google; refresh token in the
-  keyring); a meeting's Teams provider creates a new online meeting
-  (`POST /me/onlineMeetings`) and puts its join link into the event (the
-  location and a Teams block in the description, as Teams does), so `E G`,
-  Join and the notifications find it. Needs an app registration in the
-  Microsoft 365 tenant (to set up together, ids into 1Password).
+- [x] **Conferencing** (done 2026-11-21): a default-call provider (Google
+  Meet or Microsoft Teams) in Settings › Conferencing, with Google Meet's
+  auto-add kept; `E J` uses the chosen provider. The Microsoft account is
+  connected or disconnected from the same section.
+  - [ ] Still open: custom-link providers (a name and a URL), and a
+    default per account and per calendar; a provider picker on `E J`
+    instead of one default.
+- [x] **Microsoft Teams through Microsoft Graph** (done 2026-11-21): a
+  Microsoft 365 account connected with PKCE + loopback (the shared
+  `oauth` core, as Google), the refresh token in the keyring
+  (`secrets::store_microsoft`); `E J` with the Teams provider creates a
+  meeting (`POST /me/onlineMeetings`, `ms::graph`) and puts its join link
+  into the event's location (or description, keeping a physical location),
+  so `E G`, Join and the notifications find it. The Entra app is
+  registered in the Acme tenant (ids in 1Password,
+  `calzero Microsoft Entra app`).
+  - [ ] Manual run: connect a real account, `E J` on a timed event, confirm
+    a Teams link is created and joinable, and that removing it clears the
+    field. No guest is e-mailed (the location/description patch sends
+    `sendUpdates=none`).
 
 ## Performance review (2026-11-18)
 
