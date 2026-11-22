@@ -75,8 +75,9 @@ pub fn render(
     let periods = [view.period.prev(), view.period, view.period.next()];
     let panning = view.pan.is_moving() || view.pan.offset() != 0.0;
     let days: Vec<Date> = periods.iter().flat_map(|q| q.days()).collect();
-    let strip_left = -(period_px + view.pan.offset());
-    let strip_w = col_w * days.len() as f32;
+    // On whole pixels, like the column edges (`column_edge`).
+    let strip_left = (-(period_px + view.pan.offset())).round();
+    let strip_w = column_edge(col_w, days.len());
     let shown = view.drawn_items();
     let items: &[Occurrence] = &shown;
     let min_span = (style::MIN_BLOCK_PX / hour_px * 60.0).ceil() as i64;
@@ -132,9 +133,9 @@ pub fn render(
             strip_left,
             strip_w,
             div()
-                .flex()
+                .relative()
                 .h_full()
-                .children(days.iter().map(|&d| day_header(&c, d))),
+                .children(days.iter().enumerate().map(|(i, &d)| day_header(&c, i, d))),
         ));
 
     let lane = div()
@@ -163,13 +164,13 @@ pub fn render(
             div()
                 .relative()
                 .size_full()
-                .children(days.iter().map(|&d| {
+                .children(days.iter().enumerate().map(|(i, &d)| {
                     div()
                         .absolute()
                         .top_0()
                         .bottom_0()
-                        .left(px(column_left(&days, d, col_w)))
-                        .w(px(col_w))
+                        .left(px(column_edge(col_w, i)))
+                        .w(px(column_edge(col_w, i + 1) - column_edge(col_w, i)))
                         .border_l_1()
                         .border_color(p.border)
                         .when(style::is_weekend(d), |e| e.bg(p.weekend))
@@ -198,7 +199,7 @@ pub fn render(
                         .absolute()
                         .top(px(2.0 + lane_lines as f32 * style::ROW_PX))
                         .left(px(column_left(&days, *d, col_w) + 2.0))
-                        .w(px(col_w - 4.0))
+                        .w(px(column_width(&days, *d, col_w) - 4.0))
                         .h(px(style::ROW_PX - 2.0))
                         .px_1()
                         .overflow_hidden()
@@ -246,7 +247,7 @@ pub fn render(
                                 .block_mouse_except_scroll()
                                 .absolute()
                                 .top(px(2.0 + shown_rows as f32 * style::ROW_PX))
-                                .left(px(i as f32 * col_w + 6.0))
+                                .left(px(column_edge(col_w, i) + 6.0))
                                 .h(px(style::ROW_PX - 2.0))
                                 .text_size(px(11.0))
                                 .text_color(p.muted)
@@ -265,35 +266,31 @@ pub fn render(
 
     let grid_h = 24.0 * hour_px;
     let gutter = super::zones::gutter(c.view, super::zones::reference_day(c.view), hour_px, grid_h);
-    let body =
-        div()
-            .id("time-grid")
-            .debug_selector(|| "time-grid".to_owned())
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&view.scroll)
-            .child(
-                div().flex().h(px(grid_h)).child(gutter).child(strip(
-                    strip_left,
-                    strip_w,
-                    div().flex().h(px(grid_h)).children(
-                        days.iter()
-                            .zip(&columns)
-                            .zip(&ghosts)
-                            .map(|((&d, col), ghosts)| {
-                                // The neighbouring periods' events only while
-                                // they can be seen: a pan redraws before it
-                                // moves them in.
-                                if panning || view.period.contains(d) {
-                                    day_column(&c, d, col, ghosts, cx)
-                                } else {
-                                    day_column(&c, d, &[], &[], cx)
-                                }
-                            }),
-                    ),
-                )),
-            );
+    let body = div()
+        .id("time-grid")
+        .debug_selector(|| "time-grid".to_owned())
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&view.scroll)
+        .child(div().flex().h(px(grid_h)).child(gutter).child(strip(
+            strip_left,
+            strip_w,
+            div().relative().h(px(grid_h)).children(
+                days.iter().zip(&columns).zip(&ghosts).enumerate().map(
+                    |(i, ((&d, col), ghosts))| {
+                        // The neighbouring periods' events only while
+                        // they can be seen: a pan redraws before it
+                        // moves them in.
+                        if panning || view.period.contains(d) {
+                            day_column(&c, i, d, col, ghosts, cx)
+                        } else {
+                            day_column(&c, i, d, &[], &[], cx)
+                        }
+                    },
+                ),
+            ),
+        )));
 
     div()
         .flex_1()
@@ -365,12 +362,32 @@ fn strip(left: f32, width: f32, content: Div) -> Div {
         .child(content.absolute().top_0().left(px(left)).w(px(width)))
 }
 
-fn column_left(days: &[Date], d: Date, col_w: f32) -> f32 {
-    let i = days.iter().position(|&x| x == d).unwrap_or(0);
-    i as f32 * col_w
+/// Where strip column `i` starts, on whole pixels. Every row (the day
+/// headers, the all-day lane, the hours) cuts its columns at these same
+/// edges, so their lines meet: `period_px / n` is rarely a whole number, and
+/// laid out once as flex children (each width rounded) and once at `i ×
+/// col_w`, the header's lines stood one to two pixels off the grid's.
+fn column_edge(col_w: f32, i: usize) -> f32 {
+    (i as f32 * col_w).round()
 }
 
-fn day_header(c: &Ctx, d: Date) -> Div {
+fn column_left(days: &[Date], d: Date, col_w: f32) -> f32 {
+    let i = days.iter().position(|&x| x == d).unwrap_or(0);
+    column_edge(col_w, i)
+}
+
+fn column_width(days: &[Date], d: Date, col_w: f32) -> f32 {
+    let i = days.iter().position(|&x| x == d).unwrap_or(0);
+    column_edge(col_w, i + 1) - column_edge(col_w, i)
+}
+
+impl Ctx<'_> {
+    fn edge(&self, i: usize) -> f32 {
+        column_edge(self.col_w, i)
+    }
+}
+
+fn day_header(c: &Ctx, i: usize, d: Date) -> Div {
     let today = d == c.view.today;
     let number = div()
         .px(px(6.0))
@@ -378,8 +395,11 @@ fn day_header(c: &Ctx, d: Date) -> Div {
         .when(today, |e| e.bg(c.p.today).text_color(gpui_kit::white()))
         .child(d.day().to_string());
     div()
-        .w(px(c.col_w))
-        .h_full()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(c.edge(i)))
+        .w(px(c.edge(i + 1) - c.edge(i)))
         .flex()
         .items_center()
         .justify_center()
@@ -398,6 +418,7 @@ fn day_header(c: &Ctx, d: Date) -> Div {
 
 fn day_column(
     c: &Ctx,
+    i: usize,
     d: Date,
     blocks: &[TimedBlock],
     ghosts: &[Ghost],
@@ -436,9 +457,13 @@ fn day_column(
             cx.listener(move |v, e: &MouseDownEvent, w, cx| v.grid_press(d, e, w, cx)),
         )
         .on_mouse_move(cx.listener(|v, _: &MouseMoveEvent, _, cx| v.event_hover(None, cx)))
-        .flex_none()
-        .w(px(c.col_w))
-        .h_full()
+        // Absolute at its edge, after `relative` above: positioned either
+        // way for the blocks inside, which sit by fractions of its width.
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(c.edge(i)))
+        .w(px(c.edge(i + 1) - c.edge(i)))
         .border_l_1()
         .border_color(c.p.border)
         .when(style::is_weekend(d), |e| e.bg(c.p.weekend));
@@ -661,8 +686,8 @@ fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence, cx: &mut Context<CalendarView>
 
 fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence, cx: &mut Context<CalendarView>) -> Div {
     let accent = style::accent(&c.view.snapshot, c.p, o);
-    let left = b.first as f32 * c.col_w + 2.0;
-    let width = (b.end - b.first) as f32 * c.col_w - 4.0;
+    let left = c.edge(b.first) + 2.0;
+    let width = c.edge(b.end) - c.edge(b.first) - 4.0;
     let (outer, selected) = selectable(div(), c, o, cx);
     outer
         .absolute()
