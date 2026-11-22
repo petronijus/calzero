@@ -81,6 +81,10 @@ poll-spike seconds="120":
 write-spike email calendar second:
     tools/dev/with-oauth.sh cargo run --locked --example write_spike -- {{email}} {{calendar}} {{second}}
 
+# A test calendar's default reminders at Google: set, stale-etag 412, none clears, restored (phase 6 spike)
+reminders-spike email calendar:
+    tools/dev/with-oauth.sh cargo run --locked --example reminders_spike -- {{email}} {{calendar}}
+
 # ── desktop ──────────────────────────────────────────────────────────────
 
 # Build the Arch package from this checkout, OAuth clients from 1Password (packaging/arch); version from the last release tag

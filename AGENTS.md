@@ -56,6 +56,7 @@ design, not a spec to copy).
 | `just sync-spike [e-mail…]` | sync signed-in accounts into the local store (phase 1 spike) |
 | `just poll-spike [seconds]` | run the poller against the signed-in accounts (phase 1 spike) |
 | `just write-spike <e-mail> <calendar> <second calendar>` | insert, patch, move, etag conflicts and delete on two test calendars (phase 2 spike) |
+| `just reminders-spike <e-mail> <calendar>` | a test calendar's default reminders at Google: set, stale-etag 412, none clears, put back (phase 6 spike) |
 | `just package` | build the Arch package (`tools/dev/package.sh`, OAuth clients from 1Password); version from the last release tag |
 | `just install` | `sudo pacman -U` the newest package built |
 | `just release <version>` | cut a release: bump, changelog, `just ci`, commit, tag, package; pushes nothing |
