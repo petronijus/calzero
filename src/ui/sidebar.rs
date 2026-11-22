@@ -112,8 +112,10 @@ fn mini_month(view: &CalendarView, p: &Palette, cx: &mut Context<CalendarView>) 
             .unwrap_or_default()
             .into_iter()
             .map(|d| {
+                // Each column takes a seventh of the sidebar, so the week
+                // spans its whole width and Sunday sits under the `›`.
                 div()
-                    .w(px(DAY_CELL_PX))
+                    .flex_1()
                     .text_center()
                     .text_size(px(10.0))
                     .text_color(p.muted)
@@ -132,7 +134,7 @@ fn mini_month(view: &CalendarView, p: &Palette, cx: &mut Context<CalendarView>) 
             .children(week.into_iter().enumerate().map(|(i, d)| {
                 let today = d == view.today;
                 let shown = in_view(d);
-                div()
+                let day = div()
                     .id(("mini-day", w * 7 + i))
                     .w(px(DAY_CELL_PX))
                     .h(px(24.0))
@@ -151,7 +153,10 @@ fn mini_month(view: &CalendarView, p: &Palette, cx: &mut Context<CalendarView>) 
                     .when(today, |e| e.bg(p.today).text_color(gpui_kit::white()))
                     .hover(|e| e.bg(p.hover))
                     .on_click(cx.listener(move |v, _, _, cx| v.go_to_day(d, cx)))
-                    .child(d.day().to_string())
+                    .child(d.day().to_string());
+                // The day keeps its round shape, centred in a column as
+                // wide as its weekday's above.
+                div().flex_1().flex().justify_center().child(day)
             }))
     });
     div()
