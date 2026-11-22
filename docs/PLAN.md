@@ -804,10 +804,18 @@ only links to in Google (a calendar's default reminders) is edited here.
   so `E G`, Join and the notifications find it. The Entra app is
   registered in the Acme tenant (ids in 1Password,
   `calzero Microsoft Entra app`).
-  - [ ] Manual run: connect a real account, `E J` on a timed event, confirm
-    a Teams link is created and joinable, and that removing it clears the
-    field. No guest is e-mailed (the location/description patch sends
-    `sendUpdates=none`).
+  - [ ] **Admin consent in the Acme tenant**: its user-consent policy
+    blocks users from consenting to the app ("Approval required"), although
+    none of the three scopes needs admin consent by itself. A Cloud
+    Application Administrator or Global Administrator grants it once:
+    Entra › Enterprise applications › calendar › Permissions › Grant admin
+    consent. Found 2026-11-22 by driving the consent URL; the redirect is
+    `http://localhost:<port>` (the registration refuses `127.0.0.1`,
+    AADSTS900971).
+  - [ ] Manual run (after the consent): connect a real account, `E J` on a
+    timed event, confirm a Teams link is created and joinable, and that
+    removing it clears the field. No guest is e-mailed (the
+    location/description patch sends `sendUpdates=none`).
 
 ## Performance review (2026-11-18)
 

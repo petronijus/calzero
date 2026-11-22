@@ -200,6 +200,10 @@ impl From<oauth::WaitError> for Error {
 pub struct SignIn {
     app: MsApp,
     loopback: Loopback,
+    /// `http://localhost:<port>`: what the app registration matches (see
+    /// [`Loopback::localhost_redirect_uri`]); the consent URL and the code
+    /// exchange carry the same.
+    redirect_uri: String,
     url: String,
 }
 
@@ -208,14 +212,20 @@ impl SignIn {
     /// pre-selects an account when connecting an existing one again.
     pub fn start(app: MsApp, login_hint: Option<&str>) -> Result<Self, Error> {
         let loopback = Loopback::bind()?;
+        let redirect_uri = loopback.localhost_redirect_uri();
         let url = authorization_url(
             &app,
-            loopback.redirect_uri(),
+            &redirect_uri,
             loopback.challenge(),
             loopback.state(),
             login_hint,
         );
-        Ok(Self { app, loopback, url })
+        Ok(Self {
+            app,
+            loopback,
+            redirect_uri,
+            url,
+        })
     }
 
     /// The URL to open in the user's browser.
@@ -231,7 +241,7 @@ impl SignIn {
             &self.app,
             &code,
             self.loopback.verifier(),
-            self.loopback.redirect_uri(),
+            &self.redirect_uri,
         )
         .await
     }
@@ -488,6 +498,24 @@ mod tests {
         assert_eq!(params["prompt"], "select_account");
         assert!(params["scope"].contains("OnlineMeetings.ReadWrite"));
         assert!(params["scope"].contains("offline_access"));
+    }
+
+    #[test]
+    fn a_sign_in_redirects_to_localhost_as_the_registration_matches() {
+        let sign_in = SignIn::start(test_app(), None).unwrap();
+        let params: HashMap<String, String> =
+            form_urlencoded::parse(sign_in.url().split_once('?').unwrap().1.as_bytes())
+                .into_owned()
+                .collect();
+        let redirect = &params["redirect_uri"];
+        assert!(
+            redirect.starts_with("http://localhost:"),
+            "not 127.0.0.1, which the registration refuses: {redirect}"
+        );
+        assert_eq!(
+            redirect, &sign_in.redirect_uri,
+            "the exchange carries the same"
+        );
     }
 
     #[test]

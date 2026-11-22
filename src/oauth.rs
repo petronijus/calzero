@@ -29,6 +29,7 @@ const MAX_REQUEST_BYTES: usize = 16 * 1024;
 /// redirect to this attempt.
 pub(crate) struct Loopback {
     listener: Async<TcpListener>,
+    port: u16,
     redirect_uri: String,
     verifier: String,
     challenge: String,
@@ -47,6 +48,7 @@ impl Loopback {
         let state = random_url_token()?;
         Ok(Self {
             listener,
+            port,
             redirect_uri,
             verifier,
             challenge,
@@ -54,9 +56,19 @@ impl Loopback {
         })
     }
 
-    /// The redirect URI the consent URL and the code exchange must carry.
+    /// The redirect URI with the IP literal (RFC 8252 §7.3), as Google
+    /// takes it; the consent URL and the code exchange must carry the same.
     pub(crate) fn redirect_uri(&self) -> &str {
         &self.redirect_uri
+    }
+
+    /// The same port named `localhost`, for a provider that matches the
+    /// registered redirect by host: Microsoft's identity platform takes
+    /// `http://localhost` (any port) for a registration of `http://localhost`
+    /// but refuses `http://127.0.0.1:<port>` with AADSTS900971 (seen
+    /// 2026-11-22). The browser reaches the same IPv4 listener.
+    pub(crate) fn localhost_redirect_uri(&self) -> String {
+        format!("http://localhost:{}", self.port)
     }
 
     /// The PKCE code verifier, sent with the code exchange.
@@ -370,6 +382,38 @@ mod tests {
             "{}",
             pages[2]
         );
+    }
+
+    #[test]
+    fn the_listener_is_reached_by_the_localhost_name_too() {
+        let loopback = Loopback::bind().unwrap();
+        let port = port_of(&loopback);
+        assert_eq!(
+            loopback.localhost_redirect_uri(),
+            format!("http://localhost:{port}")
+        );
+        let target = format!("/?state={}&code=via-localhost", loopback.state());
+        // As a browser would: the name resolves to every loopback address
+        // and the first one that answers is used.
+        let page = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(("localhost", port)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            write!(
+                stream,
+                "GET {target} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+            )
+            .unwrap();
+            let mut page = String::new();
+            stream.read_to_string(&mut page).unwrap();
+            page
+        });
+        assert_eq!(
+            block_on(loopback.wait_for_code(Duration::from_secs(10))).unwrap(),
+            "via-localhost"
+        );
+        assert!(page.join().unwrap().contains("Signed in"));
     }
 
     #[test]
