@@ -35,8 +35,20 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
   alert (off, at the start, 1–10 minutes before), its chime, the snooze
   length, and notifications of new invitations with Yes / No / Maybe.
 
+### Changed
+
+- The event card, dialogs, menus, the command menu, search and quick add
+  stand off the calendar: a surface a step lighter than the days, a rim
+  and a shadow that shows on the dark theme. They used to be the very
+  colour of the grid (GPUI has no backdrop blur, so elevation does it).
+
 ### Fixed
 
+- The lines between the days in the day headers and the all-day lane met
+  the hours' lines one or two pixels off; all three rows now cut their
+  columns at the same whole pixels.
+- The mini month left an empty strip at the sidebar's right edge; its
+  week now spans the sidebar.
 - A click into a field of the event card (or of a dialog) did not let
   you type there: the card took the keyboard back from the field.
 - A location, description or reminders change saved with `Enter` went to

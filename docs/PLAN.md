@@ -126,9 +126,10 @@ possible. Requirements: the analysis in
   `X-Mapy-Api-Key` header. 1Password: "calzero Mapy.com API", field
   `credential`, compiled in by `tools/dev/with-oauth.sh`. Opening a
   location stays a plain Google Maps link (`E G`), no API.
-  - [ ] Create the Mapy.com key (developer.mapy.com, Basic tariff, paid
-    consumption off), store it in 1Password as above, and check the
-    suggestions live in a packaged build.
+  - [x] Create the Mapy.com key (done 2026-11-22): project "calzero"
+    (id 23981), Basic tariff, paid consumption off, no payment method;
+    the key is in 1Password as above. Checked live: `suggest` answers 200
+    with places for "Rudolfinum", and the packaged build carries the key.
 
 ## Phase 0 — feasibility (next)
 
@@ -784,10 +785,12 @@ only links to in Google (a calendar's default reminders) is edited here.
   shown or hidden, default calendar, and its **default reminders**, written
   to Google with `calendarList.patch` (`If-Match`, only on the user's
   change) — what events with "default" reminders get.
-  - [ ] Manual run on a test calendar: a change goes through and nobody
-    is e-mailed; a stale etag really gets 412 on
-    `users/me/calendarList/{id}` (else the conflict check lives only in
-    the unit test); `none` clears the defaults.
+  - [x] Manual run on a test calendar (done 2026-11-22, `just
+    reminders-spike` on "chronos test"): a change with the current etag
+    goes through; one with the etag from before it gets 412 from
+    `users/me/calendarList/{id}`; `none` clears the defaults; the calendar
+    ends as it started. A list entry is the account's own, so nobody is
+    e-mailed.
 - [x] **Conferencing** (done 2026-11-21): a default-call provider (Google
   Meet or Microsoft Teams) in Settings › Conferencing, with Google Meet's
   auto-add kept; `E J` uses the chosen provider. The Microsoft account is
