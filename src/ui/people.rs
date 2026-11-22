@@ -1432,7 +1432,7 @@ pub fn render_side(view: &CalendarView, cx: &mut Context<CalendarView>) -> Optio
         .occlude()
         .border_l_1()
         .border_color(p.border)
-        .bg(p.background)
+        .bg(p.surface)
         .text_size(px(12.0))
         .child(div().text_size(px(14.0)).child(title))
         .child(div().text_color(p.muted).child(keys))

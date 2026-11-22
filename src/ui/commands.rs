@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::calendar::CalendarView;
-use super::style::palette;
+use super::style::{self, palette};
 use super::*;
 
 /// The key context around the menu's field.
@@ -717,11 +717,11 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .bg(p.background)
+                    .bg(p.surface)
                     .border_1()
-                    .border_color(p.border)
+                    .border_color(p.edge)
                     .rounded(px(8.0))
-                    .shadow_lg()
+                    .shadow(style::raised_shadow(&p))
                     .text_size(px(12.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(Input::new(&m.input))

@@ -88,6 +88,17 @@ pub struct Palette {
     pub hover: Hsla,
     /// Events of a calendar with no colour.
     pub fallback_event: Hsla,
+    /// The fill of anything raised over the days: the event card, dialogs,
+    /// menus, the command menu. A step off the window's `background`, so
+    /// it reads as its own sheet and not as more of the grid.
+    pub surface: Hsla,
+    /// The outline of a raised surface: a light rim on the dark theme, a
+    /// dark hairline on the light one.
+    pub edge: Hsla,
+    /// The tight shadow under a raised surface's edge.
+    pub shadow_near: Hsla,
+    /// The wide, soft shadow that lifts it off the days.
+    pub shadow_far: Hsla,
 }
 
 pub fn palette() -> Palette {
@@ -106,6 +117,10 @@ pub fn palette() -> Palette {
             selection: hsla(0.6, 0.6, 0.5, 0.2),
             hover: hsla(0.0, 0.0, 0.0, 0.05),
             fallback_event: hsla(0.6, 0.5, 0.5, 1.0),
+            surface: hsla(0.0, 0.0, 1.0, 1.0),
+            edge: hsla(0.0, 0.0, 0.0, 0.14),
+            shadow_near: hsla(0.0, 0.0, 0.0, 0.12),
+            shadow_far: hsla(0.0, 0.0, 0.0, 0.18),
         };
     }
     Palette {
@@ -122,7 +137,33 @@ pub fn palette() -> Palette {
         selection: hsla(0.6, 0.4, 0.5, 0.25),
         hover: hsla(0.0, 0.0, 1.0, 0.06),
         fallback_event: hsla(0.6, 0.5, 0.55, 1.0),
+        surface: hsla(0.0, 0.0, 0.155, 1.0),
+        edge: hsla(0.0, 0.0, 1.0, 0.17),
+        shadow_near: hsla(0.0, 0.0, 0.0, 0.5),
+        shadow_far: hsla(0.0, 0.0, 0.0, 0.6),
     }
+}
+
+/// A surface raised over the days (the event card, a dialog, a menu): its
+/// own fill, a rim and a two-layer shadow. A plain `shadow_lg` is black at
+/// a tenth, which a dark window does not show at all, so the card used to
+/// melt into the grid. GPUI has no backdrop blur; elevation does the work.
+pub fn raised<E: Styled>(element: E, p: &Palette) -> E {
+    element
+        .bg(p.surface)
+        .border_1()
+        .border_color(p.edge)
+        .shadow(raised_shadow(p))
+}
+
+/// The shadow of a raised surface, as [`raised`] draws it.
+pub fn raised_shadow(p: &Palette) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.0), px(2.0), p.shadow_near).blur_radius(px(6.0)),
+        BoxShadow::new(px(0.0), px(16.0), p.shadow_far)
+            .blur_radius(px(40.0))
+            .spread_radius(px(-4.0)),
+    ]
 }
 
 /// A calendar colour as GPUI's.

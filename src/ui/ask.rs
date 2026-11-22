@@ -941,10 +941,11 @@ impl CalendarView {
             .flex()
             .flex_col()
             .gap_2()
-            .bg(p.background)
+            .bg(p.surface)
             .border_1()
-            .border_color(p.border)
+            .border_color(p.edge)
             .rounded(px(8.0))
+            .shadow(super::style::raised_shadow(&p))
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)

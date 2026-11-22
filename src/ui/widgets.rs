@@ -113,14 +113,10 @@ pub fn modal(focus: &FocusHandle, context: &'static str, cx: &mut Context<Calend
 
 /// A dialog's panel.
 pub fn panel(p: &Palette) -> Div {
-    div()
+    style::raised(div(), p)
         .w(px(520.0))
         .p_3()
         .rounded(px(8.0))
-        .border_1()
-        .border_color(p.border)
-        .bg(p.background)
-        .shadow_lg()
         .flex()
         .flex_col()
         .gap_2()

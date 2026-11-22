@@ -1542,16 +1542,17 @@ pub fn render(
                 .right_0()
                 .bottom_0()
                 .border_l_1()
+                .border_color(p.border)
+                .bg(p.surface)
         })
-        // Floating: a card beside the event, over the days.
+        // Floating: a card beside the event, raised over the days.
         .when(!docked, |e| {
             let (left, top, max_h) = card;
-            e.left(px(left))
+            style::raised(e, &p)
+                .left(px(left))
                 .top(px(top))
                 .h(px(max_h))
                 .rounded(px(10.0))
-                .border_1()
-                .shadow_lg()
         })
         .w(px(PANEL_PX))
         .px_3()
@@ -1560,8 +1561,6 @@ pub fn render(
         .flex_col()
         .gap_3()
         .overflow_y_scroll()
-        .bg(p.background)
-        .border_color(p.border)
         .occlude()
         .text_size(px(12.0))
         .on_mouse_down(

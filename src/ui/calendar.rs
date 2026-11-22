@@ -1377,9 +1377,9 @@ impl CalendarView {
                         .p_2()
                         .rounded(px(8.0))
                         .border_1()
-                        .border_color(if error { p.warning } else { p.border })
-                        .bg(p.background)
-                        .shadow_lg()
+                        .border_color(if error { p.warning } else { p.edge })
+                        .bg(p.surface)
+                        .shadow(style::raised_shadow(&p))
                         .child(Input::new(state))
                         .when(error, |e| {
                             e.child(
