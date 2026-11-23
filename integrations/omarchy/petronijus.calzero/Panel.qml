@@ -6,7 +6,7 @@ import qs.Commons
 import qs.Ui
 
 // calzero in the Omarchy bar: the meeting on now, or the next one, as a
-// line of text ("10:00 Sync · in 12 min"); urgent when it starts within a
+// line of text ("in 12 min · Sync"); urgent when it starts within a
 // quarter of an hour. The panel lists the coming meetings with their call
 // and, for an invitation not answered yet, Yes/No/Maybe.
 //
