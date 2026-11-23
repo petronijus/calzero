@@ -46,3 +46,12 @@ gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] 
 # `just sweep` removes stale artifacts.
 [profile.dev.package."*"]
 debug = "line-tables-only"
+
+# What is installed (`just package`): the whole program optimised as one,
+# without its symbol table. Slow to build (minutes), a tenth less CPU a frame
+# and a fifth smaller than `release`.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
