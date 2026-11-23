@@ -192,6 +192,11 @@ pub fn open() -> Result<Opened, store::Error> {
     })
 }
 
+/// Gives back the room deleted events left in the store. Blocking.
+pub fn compact() -> Result<bool, store::Error> {
+    Store::compact(&Store::default_path()?)
+}
+
 /// The store for reading only, from a process beside the app (the bar's
 /// `calzero --next`): no migration, no second connection.
 pub fn open_read_only() -> Result<(Library, Prefs, Zones), store::Error> {

@@ -5771,7 +5771,8 @@ fn notch(h: &mut Harness<'_>, x: f32, y: f32) {
 fn hours_by_frame(h: &mut Harness<'_>) -> Vec<f32> {
     (0..40)
         .map(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            h.cx.executor()
+                .advance_clock(std::time::Duration::from_millis(10));
             let view = h.view.clone();
             h.cx.update(|window, cx| {
                 super::wheel::frame(&view, window, cx);
@@ -6144,4 +6145,56 @@ fn a_known_kind_of_event_has_its_illustration_unless_turned_off(cx: &mut TestApp
     h.cx.update(|_, cx| h.view.update(cx, |v, _| v.prefs.art = true));
     open_it(&mut h, "team-standup");
     assert!(h.cx.debug_bounds("event-art").is_none());
+}
+
+#[gpui::test]
+fn a_kept_sidebar_is_drawn_anew_only_for_what_changes_and_takes_clicks(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let dot = h.cx.debug_bounds("calendar-dot-1").expect("dot").center();
+    // Frames that change nothing in it, and how often it was drawn.
+    let frames = |h: &mut Harness<'_>| {
+        for _ in 0..4 {
+            h.cx.update(|_, cx| h.view.update(cx, |_, cx| cx.notify()));
+            h.cx.run_until_parked();
+        }
+        h.cx.update(|_, cx| h.view.read(cx).sidebar_view.read(cx).drawn)
+    };
+    frames(&mut h);
+    let kept = frames(&mut h);
+    assert_eq!(frames(&mut h), kept, "not drawn again");
+    // The first key after the mouse draws everything (GPUI's hover).
+    h.keys("down");
+    let kept = frames(&mut h);
+    h.keys("down up");
+    assert_eq!(frames(&mut h), kept, "the hours scrolled beside it");
+    // A press in it works as in one drawn.
+    h.cx.simulate_click(dot, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    let key = h.read(|v| v.snapshot.rows[1].key);
+    assert_eq!(h.read(|v| v.palette_open), Some(key));
+    let mut before = frames(&mut h);
+    assert!(before > kept, "its colours show");
+    for change in 0..6 {
+        h.cx.update(|w, cx| {
+            h.view.update(cx, |v, cx| match change {
+                0 => v.toggle_calendar_shown(key, cx),
+                1 => v.set_calendar_color(key, Some("#f83a22".into()), cx),
+                2 => v.go_to_day(date(2027, 1, 5), cx),
+                3 => {
+                    v.mini_month = Some(date(2027, 3, 1));
+                    cx.notify();
+                }
+                4 => {
+                    v.prefs.theme = calzero::view::prefs::Theme::Light;
+                    cx.notify();
+                }
+                _ => w.focus(&v.list_focus.clone(), cx),
+            })
+        });
+        h.cx.run_until_parked();
+        let after = frames(&mut h);
+        assert!(after > before, "change {change}");
+        assert_eq!(frames(&mut h), after, "and kept again");
+        before = after;
+    }
 }

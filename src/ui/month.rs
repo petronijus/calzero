@@ -60,7 +60,9 @@ pub fn render(
             // pan can show them.
             let panning = view.pan.is_moving() || view.pan.offset() != 0.0;
             let events: &[Occurrence] = if panning || i == 1 { items } else { &[] };
-            month_block(view, events, &p, m, month_h, col_w, cx)
+            // Where the month starts in what is seen.
+            let top = (i as f32 - 1.0) * month_h - view.pan.offset();
+            month_block(view, events, &p, m, month_h, top, col_w, cx)
         }));
 
     div()
@@ -96,20 +98,28 @@ fn notches(cx: &mut Context<CalendarView>) -> impl IntoElement {
     .inset_0()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn month_block(
     view: &CalendarView,
     items: &[Occurrence],
     p: &Palette,
     month: &Period,
     h: f32,
+    top: f32,
     col_w: f32,
     cx: &mut Context<CalendarView>,
 ) -> Div {
     let weeks = month.weeks();
     let row_h = h / weeks.len().max(1) as f32;
     let mut rows = Vec::with_capacity(weeks.len());
-    for week in &weeks {
-        rows.push(week_row(view, items, p, month, week, row_h, col_w, cx));
+    for (i, week) in weeks.iter().enumerate() {
+        let y = top + i as f32 * row_h;
+        // A week out of sight takes its room and nothing more.
+        rows.push(if y + row_h > 0.0 && y < h {
+            week_row(view, items, p, month, week, row_h, col_w, cx)
+        } else {
+            div().h(px(row_h))
+        });
     }
     div().h(px(h)).flex().flex_col().children(rows)
 }
@@ -247,6 +257,8 @@ fn timed_line(
         EventTime::Timed { start, .. } => style::time(&start.to_zoned(view.zone.clone())),
         EventTime::AllDay { .. } => String::new(),
     };
+    let quiet = time.len();
+    let text = format!("{time} {}", style::title(o));
     let id = o.id.clone();
     super::select::event_handlers(div(), o, cx)
         .debug_selector(move || format!("month-event-{id}"))
@@ -264,7 +276,14 @@ fn timed_line(
         .text_size(px(11.0))
         .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
         .when(o.declined, |e| e.opacity(0.45).line_through())
+        .whitespace_nowrap()
         .child(div().flex_none().size(px(6.0)).rounded_full().bg(accent))
-        .child(div().flex_none().text_color(p.muted).child(time))
-        .child(div().child(style::title(o)))
+        // The time and the title as one element: a month has hundreds.
+        .child(StyledText::new(text).with_highlights([(
+            0..quiet,
+            HighlightStyle {
+                color: Some(p.muted),
+                ..Default::default()
+            },
+        )]))
 }

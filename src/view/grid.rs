@@ -200,15 +200,27 @@ pub fn bars(
     zone: &TimeZone,
     include: impl Fn(&Occurrence) -> bool,
 ) -> (Vec<Bar>, usize) {
-    let (Some(&first_day), Some(&last_day)) = (days.first(), days.last()) else {
-        return (Vec::new(), 0);
-    };
-    let mut out: Vec<Bar> = items
+    let covering = items
         .iter()
         .enumerate()
         .filter(|(_, o)| include(o))
-        .filter_map(|(i, o)| {
+        .map(|(i, o)| {
             let (first, end) = covered_days(&o.time, zone);
+            (i, first, end)
+        })
+        .collect();
+    bars_of(covering, days)
+}
+
+/// Bars over `days` for the events with the days they cover (first
+/// inclusive, end exclusive).
+fn bars_of(covering: Vec<(usize, Date, Date)>, days: &[Date]) -> (Vec<Bar>, usize) {
+    let (Some(&first_day), Some(&last_day)) = (days.first(), days.last()) else {
+        return (Vec::new(), 0);
+    };
+    let mut out: Vec<Bar> = covering
+        .into_iter()
+        .filter_map(|(i, first, end)| {
             let first_col = days.partition_point(|d| *d < first);
             let end_col = days.partition_point(|d| *d < end);
             if first_col >= end_col {
@@ -244,26 +256,43 @@ pub fn bars(
 
 /// One week row of the month view; `week` is its seven days.
 pub fn month_week(items: &[Occurrence], week: &[Date], zone: &TimeZone) -> MonthWeek {
-    let single_day = |o: &Occurrence| {
-        matches!(o.time, EventTime::Timed { .. }) && {
-            let (first, end) = covered_days(&o.time, zone);
-            (end - first).get_days() <= 1
-        }
-    };
-    let (bars, bar_rows) = bars(items, week, zone, |o| !single_day(o));
     let mut timed: Vec<Vec<usize>> = vec![Vec::new(); week.len()];
+    let (Some(&first_day), Some(&last_day)) = (week.first(), week.last()) else {
+        return MonthWeek {
+            bars: Vec::new(),
+            bar_rows: 0,
+            timed,
+        };
+    };
+    // The week's own events by instants first: a month's others need no
+    // wall clock.
+    let (from, to) = (
+        start_of_day(first_day, zone),
+        start_of_day(last_day.tomorrow().unwrap_or(last_day), zone),
+    );
+    let mut covering = Vec::new();
     for (i, o) in items.iter().enumerate() {
-        if !single_day(o) {
+        let near = match &o.time {
+            EventTime::Timed { start, end, .. } => *start < to && *end.max(start) >= from,
+            EventTime::AllDay { start, end } => {
+                *start <= last_day && (*end > first_day || *start >= first_day)
+            }
+        };
+        if !near {
             continue;
         }
-        let (first, _) = covered_days(&o.time, zone);
-        if let Some(col) = week.iter().position(|&d| d == first) {
+        let (first, end) = covered_days(&o.time, zone);
+        let single = matches!(o.time, EventTime::Timed { .. }) && (end - first).get_days() <= 1;
+        if !single {
+            covering.push((i, first, end));
+        } else if let Some(col) = week.iter().position(|&d| d == first) {
             timed[col].push(i);
         }
     }
     for day in &mut timed {
         day.sort_by_key(|&i| (items[i].start(zone), i));
     }
+    let (bars, bar_rows) = bars_of(covering, week);
     MonthWeek {
         bars,
         bar_rows,

@@ -44,6 +44,8 @@ use super::zones::{Picker, PickerMode};
 use super::*;
 use calzero::view::settings::Section as SettingsSection;
 
+/// How long after the start the store is compacted, if it is worth it.
+const COMPACT_AFTER: Duration = Duration::from_secs(90);
 /// How often the clock (now line, today) is re-read.
 const CLOCK_TICK: Duration = Duration::from_secs(30);
 /// How long the time grid keeps trying to reach its first scroll position.
@@ -110,6 +112,9 @@ pub struct CalendarView {
     pub(super) selected_calendar: Option<CalendarKey>,
     /// The calendar whose colour swatches are open.
     pub(super) palette_open: Option<CalendarKey>,
+    pub(super) sidebar_view: Entity<super::sidebar::SidebarView>,
+    /// What the sidebar drew in the last frame.
+    pub(super) sidebar_was: Option<super::sidebar::Shown>,
     /// The sidebar's small motions and the calendar being dragged.
     pub(super) list_motion: super::sidebar::ListMotion,
     /// The row under the mouse, which shows its tools.
@@ -440,6 +445,11 @@ impl CalendarView {
             mini_month: None,
             selected_calendar: None,
             palette_open: None,
+            sidebar_view: {
+                let owner = cx.weak_entity();
+                cx.new(|_| super::sidebar::SidebarView::new(owner))
+            },
+            sidebar_was: None,
             list_motion: Default::default(),
             hovered_calendar: None,
             calendar_rows: Default::default(),
@@ -600,6 +610,18 @@ impl CalendarView {
             });
             if ok.is_err() {
                 return;
+            }
+            // Once a start, when the first rush is over; not in a benchmark.
+            if this.update(cx, |v, _| v.bench.is_none()).unwrap_or(false) {
+                let timer = cx.background_executor().timer(COMPACT_AFTER);
+                cx.background_executor()
+                    .spawn(async move {
+                        timer.await;
+                        if let Err(e) = data::compact() {
+                            eprintln!("calzero: the store was not compacted: {e}");
+                        }
+                    })
+                    .detach();
             }
             let (unpolled, added) = adding.await;
             let _ = this.update(cx, |v, cx| {
@@ -813,7 +835,7 @@ impl CalendarView {
             0.0
         };
         self.set_period(target, cx);
-        self.pan.slide(from, Instant::now());
+        self.pan.slide(from, cx.background_executor().now());
         cx.notify();
     }
 
@@ -826,7 +848,7 @@ impl CalendarView {
                 self.last_hour_px
             };
             if self.animates(cx) {
-                self.hours_glide.push(by, Instant::now());
+                self.hours_glide.push(by, cx.background_executor().now());
             } else {
                 self.scroll_hours(by);
             }
@@ -1209,15 +1231,21 @@ impl CalendarView {
                 }
                 // A positive delta moves the content toward later; the
                 // pan's positive is toward later periods.
-                self.pan
-                    .scroll(-along, self.period_px(window), Instant::now())
+                self.pan.scroll(
+                    -along,
+                    self.period_px(window),
+                    cx.background_executor().now(),
+                )
             }
             ScrollDelta::Lines(l) => {
                 let along = if time_grid { l.x } else { l.y };
                 if along == 0.0 {
                     return;
                 }
-                let notches = self.wheel.notches.add(along, Instant::now());
+                let notches = self
+                    .wheel
+                    .notches
+                    .add(along, cx.background_executor().now());
                 if notches != 0 {
                     let p = self.period.shift(-notches);
                     self.travel_to(p, cx);
@@ -1577,14 +1605,14 @@ impl CalendarView {
         self.step_sidebar(window, cx);
         let period_px = self.period_px(window);
         self.last_period_px = period_px;
-        let steps = self.pan.tick(period_px, Instant::now());
+        let steps = self.pan.tick(period_px, cx.background_executor().now());
         if steps != 0 {
             self.step(steps, cx);
         }
         if self.pan.is_moving() {
             window.request_animation_frame();
         }
-        self.step_hours(window);
+        self.step_hours(window, cx);
         let p = palette();
         let body = if self.agenda {
             super::agenda::render(self, cx).into_any_element()
@@ -1603,7 +1631,7 @@ impl CalendarView {
                 .w(px(self.sidebar_px()))
                 .h_full()
                 .overflow_hidden()
-                .child(super::sidebar::render(self, window, cx))
+                .child(self.sidebar(window, cx))
                 .into_any_element()
         });
         let go_to = self.present(

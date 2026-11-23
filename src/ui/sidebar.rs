@@ -243,6 +243,99 @@ impl CalendarView {
     }
 }
 
+/// The sidebar as a view of its own, so that a frame that changes nothing in
+/// it (the hours scroll, an event is dragged, a card opens) draws it again
+/// from what GPUI kept of the last one: no layout, no painting. What it
+/// shows is all in [`Shown`]; whatever it draws that is not there would
+/// go stale.
+pub struct SidebarView {
+    owner: WeakEntity<CalendarView>,
+    /// How often it was drawn anew.
+    pub drawn: usize,
+}
+
+impl SidebarView {
+    pub fn new(owner: WeakEntity<CalendarView>) -> Self {
+        Self { owner, drawn: 0 }
+    }
+}
+
+impl Render for SidebarView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drawn += 1;
+        self.owner
+            .update(cx, |v, cx| render(v, window, cx).into_any_element())
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
+/// Everything the sidebar draws from.
+#[derive(PartialEq)]
+pub struct Shown {
+    period: Period,
+    month: Option<Date>,
+    today: Date,
+    theme: calzero::view::prefs::Theme,
+    rows: Vec<CalendarRow>,
+    /// The accounts to sign in again.
+    signed_out: Vec<String>,
+    /// The people's names and photos.
+    faces: Vec<(Option<String>, Option<std::path::PathBuf>)>,
+    focused: bool,
+    selected: Option<CalendarKey>,
+    hovered: Option<CalendarKey>,
+    palette: Option<CalendarKey>,
+    confirm: Option<CalendarKey>,
+}
+
+impl CalendarView {
+    /// The sidebar, kept from the last frame when nothing in it changed.
+    pub(super) fn sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let shown = Shown {
+            period: self.period,
+            month: self.mini_month,
+            today: self.today,
+            theme: self.prefs.theme,
+            rows: self.snapshot.rows.clone(),
+            signed_out: self
+                .status
+                .accounts
+                .iter()
+                .filter(|(_, s)| matches!(s, AccountState::NeedsSignIn))
+                .map(|(a, _)| a.clone())
+                .collect(),
+            faces: self
+                .snapshot
+                .rows
+                .iter()
+                .filter_map(|r| self.people.faces.known.get(r.person.as_deref()?))
+                .map(|f| (f.name.clone(), f.photo.clone()))
+                .collect(),
+            focused: self.list_focus.is_focused(window),
+            selected: self.selected_calendar,
+            hovered: self.hovered_calendar,
+            palette: self.palette_open,
+            confirm: self.confirm_unpin,
+        };
+        let same = self.sidebar_was.as_ref() == Some(&shown);
+        let still = same
+            && self.sidebar_px() >= style::SIDEBAR_PX
+            && self.list_motion.dragged.is_none()
+            && !self.list_moves(cx);
+        self.sidebar_was = Some(shown);
+        let view = AnyView::from(self.sidebar_view.clone());
+        if still {
+            let style = StyleRefinement::default()
+                .w(px(style::SIDEBAR_PX))
+                .h_full()
+                .flex_none();
+            view.cached(style).into_any_element()
+        } else {
+            view.into_any_element()
+        }
+    }
+}
+
 const DAY_CELL_PX: f32 = 28.0;
 
 pub fn render(

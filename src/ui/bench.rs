@@ -1,5 +1,5 @@
 //! A rendering benchmark of the real window on the real store:
-//! `CALZERO_BENCH=week,month,days3,card,scroll calzero` (any of them, in
+//! `CALZERO_BENCH=week,month,days3,card,scroll,pan,monthpan calzero` (any of them, in
 //! order; `CALZERO_BENCH_SECONDS`, default 6, per scenario).
 //!
 //! Each scenario sets the view up, lets it settle for a second, then has
@@ -31,6 +31,9 @@ enum Scenario {
     Card,
     /// The week, its grid scrolled up and down every frame.
     Scroll,
+    /// The week and the month on their way to the neighbour, every frame.
+    Pan,
+    MonthPan,
 }
 
 impl Scenario {
@@ -41,6 +44,8 @@ impl Scenario {
             "days3" => Scenario::Days3,
             "card" => Scenario::Card,
             "scroll" => Scenario::Scroll,
+            "pan" => Scenario::Pan,
+            "monthpan" => Scenario::MonthPan,
             _ => return None,
         })
     }
@@ -70,7 +75,7 @@ impl Bench {
         let todo: Vec<Scenario> = list.split(',').filter_map(Scenario::parse).collect();
         if todo.is_empty() {
             eprintln!(
-                "calzero bench: no known scenario in `{list}` (week, month, days3, card, scroll)"
+                "calzero bench: no known scenario in `{list}` (week, month, days3, card, scroll, pan, monthpan)"
             );
             return None;
         }
@@ -157,6 +162,12 @@ impl CalendarView {
             let y = -(600.0 + 300.0 * (t * 3.0).sin());
             self.scroll.set_offset(point(px(0.0), px(y)));
         }
+        if matches!(run.scenario, Scenario::Pan | Scenario::MonthPan) {
+            // To and fro between the period and the next, at all stages.
+            let t = now.duration_since(run.started).as_secs_f32();
+            let from = -self.last_period_px * (0.5 + 0.49 * (t * 3.0).sin());
+            self.pan.slide(from, now);
+        }
         match run.measuring {
             None if now.duration_since(run.started) >= Duration::from_secs(1) => {
                 run.measuring = Some((now, cpu_ms()));
@@ -190,7 +201,7 @@ impl CalendarView {
     fn bench_setup(&mut self, scenario: Scenario, window: &mut Window, cx: &mut Context<Self>) {
         self.panel = None;
         let kind = match scenario {
-            Scenario::Month => ViewKind::Month,
+            Scenario::Month | Scenario::MonthPan => ViewKind::Month,
             Scenario::Days3 => ViewKind::Days(3),
             _ => ViewKind::Week,
         };

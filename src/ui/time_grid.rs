@@ -76,11 +76,20 @@ pub fn render(
     }
 
     let periods = [view.period.prev(), view.period, view.period.next()];
-    let panning = view.pan.is_moving() || view.pan.offset() != 0.0;
     let days: Vec<Date> = periods.iter().flat_map(|q| q.days()).collect();
     // On whole pixels, like the column edges (`column_edge`).
     let strip_left = (-(period_px + view.pan.offset())).round();
     let strip_w = column_edge(col_w, days.len());
+    // Only the columns in sight are built: the period's, and while it pans
+    // the neighbour's as far as it shows.
+    let in_sight = |first: usize, end: usize| {
+        strip_left + column_edge(col_w, end) > 0.0
+            && strip_left + column_edge(col_w, first) < period_px
+    };
+    let seen: Vec<bool> = (0..days.len()).map(|i| in_sight(i, i + 1)).collect();
+    view.column_bounds
+        .borrow_mut()
+        .retain(|d, _| days.iter().zip(&seen).any(|(day, s)| *s && day == d));
     let shown = view.drawn_items();
     let items: &[Occurrence] = &shown;
     let min_span = (style::MIN_BLOCK_PX / hour_px * 60.0).ceil() as i64;
@@ -88,9 +97,14 @@ pub fn render(
     // over it, indented (as the old app does); sooner, they share the
     // width.
     let readable = ((style::LINE_PX + 4.0) / hour_px * 60.0).ceil() as i64;
+    let seen_days: Vec<Date> = days
+        .iter()
+        .zip(&seen)
+        .filter_map(|(d, s)| s.then_some(*d))
+        .collect();
     let columns = nested_columns(
         items,
-        &days,
+        &seen_days,
         &view.zone,
         min_span,
         readable,
@@ -156,10 +170,12 @@ pub fn render(
         .child(strip(
             strip_left,
             strip_w,
-            div()
-                .relative()
-                .h_full()
-                .children(days.iter().enumerate().map(|(i, &d)| day_header(&c, i, d))),
+            div().relative().h_full().children(
+                days.iter()
+                    .enumerate()
+                    .filter(|(i, _)| seen[*i])
+                    .map(|(i, &d)| day_header(&c, i, d)),
+            ),
         ));
 
     let pointer = cx.entity().downgrade();
@@ -235,27 +251,32 @@ pub fn render(
             div()
                 .relative()
                 .size_full()
-                .children(days.iter().enumerate().map(|(i, &d)| {
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(px(column_edge(col_w, i)))
-                        .w(px(column_edge(col_w, i + 1) - column_edge(col_w, i)))
-                        .border_l_1()
-                        .border_color(p.border)
-                        .when(style::is_weekend(d), |e| e.bg(p.weekend))
-                        .debug_selector(|| format!("lane-{d}"))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |v, _, _, cx| v.lane_press(d, cx)),
-                        )
-                        .on_mouse_move(cx.listener(move |v, e: &MouseMoveEvent, _, cx| {
-                            if e.pressed_button == Some(MouseButton::Left) {
-                                v.lane_drag(d, cx)
-                            }
-                        }))
-                }))
+                .children(
+                    days.iter()
+                        .enumerate()
+                        .filter(|(i, _)| seen[*i])
+                        .map(|(i, &d)| {
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left(px(column_edge(col_w, i)))
+                                .w(px(column_edge(col_w, i + 1) - column_edge(col_w, i)))
+                                .border_l_1()
+                                .border_color(p.border)
+                                .when(style::is_weekend(d), |e| e.bg(p.weekend))
+                                .debug_selector(|| format!("lane-{d}"))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |v, _, _, cx| v.lane_press(d, cx)),
+                                )
+                                .on_mouse_move(cx.listener(move |v, e: &MouseMoveEvent, _, cx| {
+                                    if e.pressed_button == Some(MouseButton::Left) {
+                                        v.lane_drag(d, cx)
+                                    }
+                                }))
+                        }),
+                )
                 .children(lane_ghosts.iter().map(|(d, list)| {
                     let LaneGhost { calendar, title } = &list[list.len() - 1];
                     let accent = style::color(
@@ -290,7 +311,11 @@ pub fn render(
                 .children({
                     let mut bars = Vec::new();
                     for part in &parts {
-                        for b in part.bars.iter().filter(|b| b.row < part.shown_rows) {
+                        for b in part
+                            .bars
+                            .iter()
+                            .filter(|b| b.row < part.shown_rows && in_sight(b.first, b.end))
+                        {
                             bars.push(lane_bar(&c, b, &items[b.item], cx));
                         }
                     }
@@ -303,7 +328,7 @@ pub fn render(
                             part.more
                                 .iter()
                                 .enumerate()
-                                .filter(|(_, n)| **n > 0)
+                                .filter(|(i, n)| **n > 0 && seen[part.first_column + i])
                                 .map(|(i, &n)| (part.first_column + i, n, part.shown_rows))
                         })
                         // Peeked into, the "+N" the mouse rests on stays
@@ -375,24 +400,20 @@ pub fn render(
         .min_h_0()
         .overflow_y_scroll()
         .track_scroll(&view.scroll)
-        .child(div().flex().h(px(grid_h)).child(gutter).child(strip(
-            strip_left,
-            strip_w,
-            div().relative().h(px(grid_h)).children(
-                days.iter().zip(&columns).zip(&ghosts).enumerate().map(
-                    |(i, ((&d, col), ghosts))| {
-                        // The neighbouring periods' events only while
-                        // they can be seen: a pan redraws before it
-                        // moves them in.
-                        if panning || view.period.contains(d) {
-                            day_column(&c, i, d, col, ghosts, cx)
-                        } else {
-                            day_column(&c, i, d, &[], &[], cx)
-                        }
-                    },
+        .child(
+            div().flex().h(px(grid_h)).child(gutter).child(strip(
+                strip_left,
+                strip_w,
+                div().relative().h(px(grid_h)).children(
+                    days.iter()
+                        .zip(&ghosts)
+                        .enumerate()
+                        .filter(|(i, _)| seen[*i])
+                        .zip(&columns)
+                        .map(|((i, (&d, ghosts)), col)| day_column(&c, i, d, col, ghosts, cx)),
                 ),
-            ),
-        )));
+            )),
+        );
 
     // A wheel or fingers going sideways page the days and leave the hours.
     body.style().restrict_scroll_to_axis = Some(true);
@@ -767,16 +788,10 @@ fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence, cx: &mut Context<CalendarView>
                 .line_height(px(style::LINE_PX))
                 .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
                 .when(o.declined, |e| e.line_through())
-                .when(two_lines, |e| {
-                    e.child(div().font_weight(FontWeight::MEDIUM).child(style::title(o)))
-                        .child(div().text_color(quiet).child(time_range(c, o)))
-                })
-                .when(!two_lines, |e| {
-                    e.flex()
-                        .gap_1()
-                        .child(div().font_weight(FontWeight::MEDIUM).child(style::title(o)))
-                        .child(div().text_color(quiet).child(time_range(c, o)))
-                }),
+                // One line of text, or as many as fit: one element for the
+                // title and the time, as every block is laid out each frame.
+                .when(!two_lines, |e| e.whitespace_nowrap())
+                .child(block_text(c, o, two_lines, quiet)),
         )
         // Its edges move its start and end; the body moves it.
         .when(height >= 12.0 && !b.from_previous_day, |e| {
@@ -785,6 +800,31 @@ fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence, cx: &mut Context<CalendarView>
         .when(height >= 12.0 && !b.into_next_day, |e| {
             e.child(edge(o, Grip::End, cx).bottom_0())
         })
+}
+
+/// A block's title and, quieter, its time: under it or beside it.
+fn block_text(c: &Ctx, o: &Occurrence, two_lines: bool, quiet: Hsla) -> StyledText {
+    let mut text = style::title(o);
+    let title = text.len();
+    text.push_str(if two_lines { "\n" } else { "  " });
+    text.push_str(&time_range(c, o));
+    let end = text.len();
+    StyledText::new(text).with_highlights([
+        (
+            0..title,
+            HighlightStyle {
+                font_weight: Some(FontWeight::MEDIUM),
+                ..Default::default()
+            },
+        ),
+        (
+            title..end,
+            HighlightStyle {
+                color: Some(quiet),
+                ..Default::default()
+            },
+        ),
+    ])
 }
 
 fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence, cx: &mut Context<CalendarView>) -> Div {

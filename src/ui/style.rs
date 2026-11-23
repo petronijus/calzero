@@ -230,7 +230,8 @@ pub fn look(p: &Palette, accent: Hsla, o: &Occurrence, selected: bool) -> Look {
         fill: accent,
         edge: if selected { p.foreground } else { accent },
         text,
-        quiet: Hsla { a: 0.72, ..text },
+        // Solid: a highlight of a text blends a see-through colour away.
+        quiet: over(accent, Hsla { a: 0.72, ..text }),
     }
 }
 

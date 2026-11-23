@@ -6,8 +6,6 @@
 //! does a notch where the view pages (sideways over the days, the month),
 //! which the pan animates, and everything with motion off.
 
-use std::time::Instant;
-
 use calzero::view::glide::{Glide, Notches};
 use gpui_kit::*;
 
@@ -76,8 +74,8 @@ pub fn listener(view: &Entity<CalendarView>) -> impl IntoElement {
 /// One frame of the glide: scrolls what is under the mouse and asks for the
 /// next frame while there is more.
 pub(super) fn frame(view: &Entity<CalendarView>, window: &mut Window, cx: &mut App) {
-    let event = view.update(cx, |v, _| {
-        let event = v.glide_event(window);
+    let event = view.update(cx, |v, cx| {
+        let event = v.glide_event(window, cx);
         v.wheel.sending = event.is_some();
         event
     });
@@ -114,7 +112,9 @@ impl CalendarView {
             return false;
         }
         let running = self.wheel.glide.is_moving();
-        self.wheel.glide.push(l.y * f32::from(line), Instant::now());
+        self.wheel
+            .glide
+            .push(l.y * f32::from(line), cx.background_executor().now());
         self.wheel.last = Some(e.clone());
         if !running {
             self.glide_next_frame(window, cx);
@@ -132,7 +132,7 @@ impl CalendarView {
     }
 
     /// This frame's share of the glide as a scroll under the mouse.
-    fn glide_event(&mut self, window: &Window) -> Option<ScrollEvent> {
+    fn glide_event(&mut self, window: &Window, cx: &App) -> Option<ScrollEvent> {
         let last = self.wheel.last.as_ref()?;
         let at = window.mouse_position();
         let strayed = (at - last.position).magnitude() > f64::from(STRAY_PX);
@@ -143,7 +143,7 @@ impl CalendarView {
         let y = self
             .wheel
             .glide
-            .step(1.0 / window.scale_factor(), Instant::now());
+            .step(1.0 / window.scale_factor(), cx.background_executor().now());
         (y != 0.0).then(|| ScrollEvent {
             position: at,
             delta: ScrollDelta::Pixels(point(px(0.0), px(y))),
@@ -152,13 +152,13 @@ impl CalendarView {
     }
 
     /// Scrolls the hours by this frame's share of what the arrows asked.
-    pub(super) fn step_hours(&mut self, window: &Window) {
+    pub(super) fn step_hours(&mut self, window: &Window, cx: &App) {
         if !self.hours_glide.is_moving() {
             return;
         }
         let by = self
             .hours_glide
-            .step(1.0 / window.scale_factor(), Instant::now());
+            .step(1.0 / window.scale_factor(), cx.background_executor().now());
         self.scroll_hours(by);
         if self.hours_glide.is_moving() {
             window.request_animation_frame();
