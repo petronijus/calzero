@@ -16,6 +16,29 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
   days in from their side, as a touchpad swipe does (a quarter second;
   off with Settings › Animations). The period changes at once, so the
   keyboard never waits for it.
+- New colours: Google's calendar and event colours show as more refined
+  counterparts of the same hue, and events are solid blocks with text in
+  ink of their own hue. A selected one has a rim, a declined one a faint
+  tint, one not answered yet a dashed outline.
+- Working hours (Settings › General): the hours outside them are shaded in
+  the grid, 9 to 18 from Monday to Friday by default; the times Meet with
+  suggests keep to them.
+- The calendar list is quieter: faded names, a dot of the calendar's colour
+  instead of a box. The dot opens the colours (it hid the calendar before;
+  the eye does), and three dots (or a right click, `O`) open a menu with
+  everything a calendar can have done to it, its settings included (`S`).
+- Calendars are dragged into another order within their account (`Alt+↑`/
+  `Alt+↓` still move them); rows make room as they go, and a calendar's
+  colours unfold and fold.
+- The event card's Join is a button as the others, no longer bright blue.
+- The all-day lane's "+N" takes a click on its whole width (beside the few
+  pixels of its text the click made a new event), and "less" in the gutter
+  closes what it opened. The mouse resting on "+N" opens the lane over the
+  hours for as long as it stays there.
+- The mouse wheel scrolls smoothly everywhere (the hours, lists, dialogs),
+  and so do `↑`/`↓` over the hours; a notch sideways slides the week in as
+  the keys do, a notch over the month the month, and no longer moves the
+  hours a little too. Off with Settings › Animations.
 - A new event opens as a whole form: typed times and days, repeat, guests
   with suggestions, Google Meet or Microsoft Teams, location with address
   suggestions, description, Google Drive files, calendar, colour, busy,

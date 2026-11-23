@@ -113,7 +113,7 @@ src/view/      views' logic without a window: periods (hidden days), occurrences
                edits (the copy a change goes to, times, series cuts) and the
                event panel's fields, the agenda list, 12/24-hour clock,
                the command list, quick-add parsing and event search, motion (durations,
-               placement and exit progress of overlays), the settings' sections
+               placement and exit progress of overlays), smooth scrolling (glide.rs), the settings' sections
                and rows (settings.rs)
 src/main.rs    entry point; starts the GPUI app in src/ui/
 src/ui/        the window: data loading off the UI thread, poller, keymap,
@@ -127,6 +127,7 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                notify.rs (reminders, the meeting alert, new invitations on the
                desktop),
                draft.rs (the form of a new event),
+               wheel.rs (the mouse wheel glides),
                about.rs (About dialog, `Ctrl+Shift+I`), places.rs (address
                suggestions under the location field), quickadd.rs, search.rs, settings.rs (`Ctrl+,`), motion.rs
                (overlays fade and slide in and out), export.rs

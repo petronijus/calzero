@@ -293,8 +293,9 @@ The two things that can sink the project are checked before anything else.
   list, arrows or `J`/`K`, `Space` show/hide, `C` next colour, `Shift+C`
   Google's colour, `Enter` default, `Alt+↑`/`↓` move within the account,
   `Esc`/`Tab` back (a read-only calendar cannot be the default; quick
-  changes are shown at once and stored in order); the mouse toggles with the swatch and opens the
-  palette on the name. The account's own answer to each event is stored
+  changes are shown at once and stored in order); the mouse toggles
+  with the eye, the dot opens the colours, and the three dots (right click,
+  `O`) the rest (since 2026-11-23; a swatch and the name before). The account's own answer to each event is stored
   (`self_response`, filled from the stored JSON by the migration);
   declined events show struck through, or not at all with
   `Shift+Ctrl+D`; a merge prefers a copy the account did not decline.
@@ -886,8 +887,9 @@ series, 16 calendars), release build:
   in `src/ui/motion.rs`.
 - [x] Animate the sidebar toggle: it slides open and closed with the other
   animations (2026-11-20).
-- [ ] Animate the period change (week/day/month, next/previous) — measure
-  frame cost first.
+- [x] Animate the period change (week/day/month, next/previous; the keys,
+  the wheel, and smooth wheel scrolling 2026-11-23,
+  `src/ui/wheel.rs`, `view::glide`).
 - [x] Versioning and About (2026-11-20): semantic versions with
   `Cargo.toml` as the one source, a tag and a `CHANGELOG.md` section per
   release (`just release`, [`docs/development.md`](development.md#releasing)),
