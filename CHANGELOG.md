@@ -16,6 +16,10 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
   days in from their side, as a touchpad swipe does (a quarter second;
   off with Settings › Animations). The period changes at once, so the
   keyboard never waits for it.
+- Settings › Notifications › Next meeting in the bar: the bar names the
+  next meeting only when it starts within 30 minutes to 8 hours (2 hours
+  by default) or always; tomorrow morning's meeting no longer sits there
+  all night. The bar's panel lists the meetings ahead either way.
 
 - An event's location opens in Google Maps: `E G`, the command menu, or
   the button beside the address in the event card; a video call or a web

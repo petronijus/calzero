@@ -7,7 +7,7 @@ use jiff::civil::Weekday;
 
 use super::clock::Clock;
 use super::prefs::{
-    AutoMeet, CallProvider, DEFAULT_LENGTHS, MeetingAlert, Prefs, SNOOZES, TRIMS, Theme,
+    AutoMeet, BarAhead, CallProvider, DEFAULT_LENGTHS, MeetingAlert, Prefs, SNOOZES, TRIMS, Theme,
 };
 
 /// A section, in the list on the left.
@@ -100,6 +100,7 @@ impl Section {
                 Row::AlertSound,
                 Row::Snooze,
                 Row::Invites,
+                Row::BarAhead,
             ],
             Section::Conferencing => &[Row::CallProvider, Row::AutoMeet, Row::MicrosoftAccount],
             Section::Accounts => &[Row::OpenAccounts],
@@ -126,6 +127,7 @@ pub enum Row {
     AlertSound,
     Snooze,
     Invites,
+    BarAhead,
     CallProvider,
     AutoMeet,
     MicrosoftAccount,
@@ -178,6 +180,7 @@ impl Row {
             Row::AlertSound => "Its sound",
             Row::Snooze => "Snooze for",
             Row::Invites => "Invitations",
+            Row::BarAhead => "Next meeting in the bar",
             Row::CallProvider => "Default call",
             Row::AutoMeet => "Google Meet",
             Row::MicrosoftAccount => "Microsoft account",
@@ -232,6 +235,12 @@ impl Row {
                 "Shown, to answer Yes / No / Maybe",
                 "Not shown",
             ),
+            Row::BarAhead => match p.bar_ahead {
+                BarAhead::Within(m) if m < 60 => format!("When it starts within {m} minutes"),
+                BarAhead::Within(60) => "When it starts within an hour".into(),
+                BarAhead::Within(m) => format!("When it starts within {} hours", m / 60),
+                BarAhead::Always => "Always (the next 18 hours)".into(),
+            },
             Row::CallProvider => match p.call_provider {
                 CallProvider::Meet => "Google Meet",
                 CallProvider::Teams => "Microsoft Teams",
@@ -260,6 +269,10 @@ impl Row {
                  E-mail reminders are Google's to send.",
             ),
             Row::MeetingAlert => Some("Only meetings with a video call get it."),
+            Row::BarAhead => Some(
+                "Beside the calendar icon in the Omarchy bar; its panel lists the meetings \
+                 ahead either way.",
+            ),
             Row::StartLate | Row::EndEarly => {
                 Some("A new event with guests is trimmed so meetings don't run back to back.")
             }
@@ -340,6 +353,10 @@ impl Row {
                 p.snooze_minutes = cycle(&SNOOZES, p.snooze_minutes, forward, 1);
                 Effect::Stored
             }
+            Row::BarAhead => {
+                p.bar_ahead = cycle(&BarAhead::ALL, p.bar_ahead, forward, 2);
+                Effect::Stored
+            }
             Row::Invites => {
                 p.invite_notifications = !p.invite_notifications;
                 Effect::Stored
@@ -399,6 +416,20 @@ mod tests {
         assert_eq!(Row::MeetingAlert.value(&p), "At the start, with Join");
         Row::MeetingAlert.change(&mut p, false);
         assert_eq!(Row::MeetingAlert.value(&p), "No notification");
+
+        assert_eq!(Row::BarAhead.value(&p), "When it starts within 2 hours");
+        for value in [
+            "When it starts within 4 hours",
+            "When it starts within 8 hours",
+            "Always (the next 18 hours)",
+        ] {
+            Row::BarAhead.change(&mut p, true);
+            assert_eq!(Row::BarAhead.value(&p), value);
+        }
+        Row::BarAhead.change(&mut p, true);
+        assert_eq!(Row::BarAhead.value(&p), "When it starts within 30 minutes");
+        Row::BarAhead.change(&mut p, true);
+        assert_eq!(Row::BarAhead.value(&p), "When it starts within an hour");
 
         Row::Snooze.change(&mut p, true);
         assert_eq!(p.snooze_minutes, 10);

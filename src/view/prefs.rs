@@ -29,6 +29,7 @@ pub const KEY_MEETING_ALERT: &str = "notify.meeting_alert";
 pub const KEY_ALERT_SOUND: &str = "notify.sound";
 pub const KEY_SNOOZE: &str = "notify.snooze_minutes";
 pub const KEY_INVITES: &str = "notify.invites";
+pub const KEY_BAR_AHEAD: &str = "notify.bar_ahead";
 
 /// Which new meetings (events with guests) get a Google Meet call by
 /// themselves, where their calendar allows one.
@@ -143,6 +144,56 @@ impl MeetingAlert {
         match self {
             MeetingAlert::Off => "off".into(),
             MeetingAlert::Before(m) => m.to_string(),
+        }
+    }
+
+    fn from_setting(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|a| a.as_setting() == s)
+            .unwrap_or_default()
+    }
+}
+
+/// How soon the next meeting must start for the bar (`calzero --next`) to
+/// name it; the bar's panel lists the meetings ahead either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarAhead {
+    /// When it starts within this many minutes (or is on now).
+    Within(i64),
+    /// Whatever comes next, as far as the bar looks.
+    Always,
+}
+
+impl Default for BarAhead {
+    fn default() -> Self {
+        BarAhead::Within(120)
+    }
+}
+
+impl BarAhead {
+    pub const ALL: [BarAhead; 6] = [
+        BarAhead::Within(30),
+        BarAhead::Within(60),
+        BarAhead::Within(120),
+        BarAhead::Within(240),
+        BarAhead::Within(480),
+        BarAhead::Always,
+    ];
+
+    /// The minutes within which the bar names the next meeting, or `None`
+    /// for always.
+    pub fn minutes(self) -> Option<i64> {
+        match self {
+            BarAhead::Within(m) => Some(m),
+            BarAhead::Always => None,
+        }
+    }
+
+    fn as_setting(self) -> String {
+        match self {
+            BarAhead::Within(m) => m.to_string(),
+            BarAhead::Always => "always".into(),
         }
     }
 
@@ -298,6 +349,8 @@ pub struct Prefs {
     pub snooze_minutes: i64,
     /// A new invitation shows on the desktop, to answer there.
     pub invite_notifications: bool,
+    /// How soon the next meeting must be for the bar to name it.
+    pub bar_ahead: BarAhead,
 }
 
 impl Default for Prefs {
@@ -322,6 +375,7 @@ impl Default for Prefs {
             alert_sound: false,
             snooze_minutes: 5,
             invite_notifications: true,
+            bar_ahead: BarAhead::default(),
         }
     }
 }
@@ -376,6 +430,9 @@ impl Prefs {
                 .filter(|m| SNOOZES.contains(m))
                 .unwrap_or(5),
             invite_notifications: get(KEY_INVITES).as_deref() != Some("0"),
+            bar_ahead: get(KEY_BAR_AHEAD)
+                .map(|s| BarAhead::from_setting(&s))
+                .unwrap_or_default(),
         }
     }
 
@@ -427,6 +484,7 @@ impl Prefs {
                 before.invite_notifications,
                 stored.invite_notifications,
             ),
+            bar_ahead: pick(now.bar_ahead, before.bar_ahead, stored.bar_ahead),
         }
     }
 
@@ -487,6 +545,7 @@ impl Prefs {
                 KEY_INVITES,
                 if self.invite_notifications { "1" } else { "0" }.to_owned(),
             ),
+            (KEY_BAR_AHEAD, self.bar_ahead.as_setting()),
         ]
     }
 }
@@ -573,6 +632,7 @@ mod tests {
             alert_sound: true,
             snooze_minutes: 15,
             invite_notifications: false,
+            bar_ahead: BarAhead::Always,
             ..Prefs::default()
         };
         p.hidden_days.toggle_weekends();

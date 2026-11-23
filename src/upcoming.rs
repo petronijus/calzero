@@ -63,14 +63,24 @@ pub fn to_join(meetings: &[Meeting], now: Timestamp, soon: Span) -> Option<&Meet
 
 /// The bar's view of `meetings` (sorted as [`next`] sorts them) as JSON:
 /// `text` for the bar ("10:00 Sync · in 12 min", "Sync · until 10:30",
-/// empty with nothing ahead), `tooltip`, `class` (`now`, `soon` within 15
-/// minutes, `later`, `none`), `join` (the call of [`to_join`]), and
-/// `meetings`, each with its title, time, calendar, call, whether it
-/// waits for an answer, and the keys to answer it with.
-pub fn bar_json(meetings: &[Meeting], now: Timestamp, zone: &TimeZone, clock: Clock) -> Value {
+/// empty with nothing ahead, or when the next one starts further off than
+/// `within` minutes — `None`: however far), `tooltip`, `class` (`now`,
+/// `soon` within 15 minutes, `later`, `none` with no text), `join` (the
+/// call of [`to_join`]), and `meetings`, each with its title, time,
+/// calendar, call, whether it waits for an answer, and the keys to answer
+/// it with; the tooltip and the list hold every meeting ahead regardless.
+pub fn bar_json(
+    meetings: &[Meeting],
+    now: Timestamp,
+    zone: &TimeZone,
+    clock: Clock,
+    within: Option<i64>,
+) -> Value {
     let at = |t: Timestamp| clock.of(&t.to_zoned(zone.clone()));
     let minutes = |a: Timestamp, b: Timestamp| (b.as_second() - a.as_second()).div_euclid(60);
-    let first = meetings.first();
+    let first = meetings
+        .first()
+        .filter(|m| within.is_none_or(|w| minutes(now, m.start) < w));
     let (text, class) = match first {
         None => (String::new(), "none"),
         Some(m) if m.start <= now => (format!("{} · until {}", title(m), at(m.end)), "now"),
@@ -298,7 +308,13 @@ mod tests {
             Some("https://meet.google.com/abc"),
         );
         let now = ts("2026-11-17T15:00:00Z");
-        let v = bar_json(std::slice::from_ref(&soon), now, &zone, Clock::H24);
+        let v = bar_json(
+            std::slice::from_ref(&soon),
+            now,
+            &zone,
+            Clock::H24,
+            Some(120),
+        );
         assert_eq!(v["text"], "16:10 Sync · in 10 min");
         assert_eq!(v["class"], "soon");
         assert_eq!(v["join"], "https://meet.google.com/abc");
@@ -310,17 +326,77 @@ mod tests {
             "2026-11-17T15:30:00Z",
             None,
         );
-        let v = bar_json(&[on, soon], now, &zone, Clock::H12);
+        let v = bar_json(&[on, soon.clone()], now, &zone, Clock::H12, Some(120));
         assert_eq!(v["text"], "Review · until 4:30 pm");
         assert_eq!(v["class"], "now");
         // The on-now one has no call: the next one within 15 minutes does.
         assert_eq!(v["join"], "https://meet.google.com/abc");
 
-        let v = bar_json(&[], now, &zone, Clock::H24);
+        let v = bar_json(&[], now, &zone, Clock::H24, None);
         assert_eq!(
             (v["text"].as_str(), v["class"].as_str()),
             (Some(""), Some("none"))
         );
+
+        // Tomorrow morning's meeting at night: the bar says nothing until
+        // it is within the window, the panel still lists it.
+        let tomorrow = meeting(
+            "Standup",
+            "2026-11-18T08:00:00Z",
+            "2026-11-18T08:15:00Z",
+            None,
+        );
+        let night = ts("2026-11-17T23:55:00Z");
+        let v = bar_json(
+            std::slice::from_ref(&tomorrow),
+            night,
+            &zone,
+            Clock::H24,
+            Some(120),
+        );
+        assert_eq!(
+            (v["text"].as_str(), v["class"].as_str()),
+            (Some(""), Some("none"))
+        );
+        assert_eq!(v["meetings"][0]["title"], "Standup");
+        assert_eq!(v["tooltip"], "09:00–09:15 Standup");
+        let v = bar_json(
+            std::slice::from_ref(&tomorrow),
+            night,
+            &zone,
+            Clock::H24,
+            None,
+        );
+        assert_eq!(v["text"], "09:00 Standup · in 8 h 5 min");
+        // Two hours ahead is out, a minute less is in.
+        let v = bar_json(
+            std::slice::from_ref(&soon),
+            ts("2026-11-17T13:10:00Z"),
+            &zone,
+            Clock::H24,
+            Some(120),
+        );
+        assert_eq!(v["text"], "");
+        let v = bar_json(
+            &[soon],
+            ts("2026-11-17T13:11:00Z"),
+            &zone,
+            Clock::H24,
+            Some(120),
+        );
+        assert_eq!(v["text"], "16:10 Sync · in 1 h 59 min");
+        // One on now always shows, whatever the window.
+        let v = bar_json(&[on_again()], now, &zone, Clock::H24, Some(30));
+        assert_eq!(v["class"], "now");
+    }
+
+    fn on_again() -> Meeting {
+        meeting(
+            "Review",
+            "2026-11-17T14:30:00Z",
+            "2026-11-17T15:30:00Z",
+            None,
+        )
     }
 
     #[test]

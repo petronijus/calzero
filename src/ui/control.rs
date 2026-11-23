@@ -287,7 +287,7 @@ fn meetings() -> Result<
     (
         Vec<Meeting>,
         jiff::tz::TimeZone,
-        calzero::view::clock::Clock,
+        calzero::view::prefs::Prefs,
     ),
     String,
 > {
@@ -341,16 +341,22 @@ fn meetings() -> Result<
             })
         })
         .collect();
-    Ok((list, zone, prefs.clock))
+    Ok((list, zone, prefs))
 }
 
 /// `calzero --next`: the bar's JSON on standard output.
 pub fn print_next() -> i32 {
     match meetings() {
-        Ok((list, zone, clock)) => {
+        Ok((list, zone, prefs)) => {
             println!(
                 "{}",
-                upcoming::bar_json(&list, Timestamp::now(), &zone, clock)
+                upcoming::bar_json(
+                    &list,
+                    Timestamp::now(),
+                    &zone,
+                    prefs.clock,
+                    prefs.bar_ahead.minutes(),
+                )
             );
             0
         }
