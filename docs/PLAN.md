@@ -301,8 +301,8 @@ The two things that can sink the project are checked before anything else.
   `Shift+Ctrl+E` hides the weekend: a week shows five columns, N days
   count shown days only, the month drops the columns. Hiding any other
   weekday waits for the command menu (phase 4).
-- [x] Navigation: `T` today, `J`/`K` next/previous period (done with the
-  views), arrows, `.` go to date with free-text dates; sidebar (`` ` ``)
+- [x] Navigation: `T` today, `Shift+→`/`Shift+←` next/previous period (`J`/`K`
+  until 2026-11-23; done with the views), arrows, `.` go to date with free-text dates; sidebar (`` ` ``)
   with mini month. 2026-11-16: `←`/`→` move a few days by a day (a week
   or a month by a period), `↑`/`↓` scroll an hour (a month by a month);
   `.` opens a field that reads `5 Nov`, `Nov 5`, `5.11.`, `2026-11-05`,
@@ -410,6 +410,13 @@ The two things that can sink the project are checked before anything else.
   drag by mouse; Google got the right `dateTime` + `timeZone`, exclusive
   all-day ends and no attendees. Pressing on an existing event does
   nothing yet; that press belongs to selection and drag to move.
+- [x] The form of a new event (2026-11-23): the draft's panel became a
+  form with every field the event card has (typed times and days, repeat,
+  guests, Meet or Teams, location, description, Drive files, calendar,
+  colour, busy, visibility, reminders); `src/ui/draft.rs`, `view::create::typed`
+  and `with_extras`. Live run: `just write-spike`, step 5, calendar
+  "chronos test". Teams is covered by tests only (no live run before the
+  Acme admin consents).
 - [x] Feel of creating (2026-11-16, after the live run): a sent event is
   drawn at once as Google will have it, laid out with the others (no
   faded "saving…"); a drag follows the mouse to the nearest 15-minute
@@ -583,7 +590,8 @@ The two things that can sink the project are checked before anything else.
     "Google Meet", on every calendar (the default), on work (Workspace)
     accounts only, or by hand (`E J`).
   - The toolbar has buttons for what the keys do, as the old app's
-    header: Today (`T`), the previous and next period (`K`/`J`), the views
+    header: Today (`T`), the previous and next period (`←`/`→`; `Shift`
+    with them over a few days, `J`/`K` until 2026-11-23), the views
     (Day, 3 days, Week, Month, and the number of days shown when it is
     another), Settings (`Ctrl+,`) and the command menu (`Ctrl+K`).
   - The mouse wheel scrolls the grid over an event too (its block takes

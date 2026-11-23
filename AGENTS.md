@@ -126,6 +126,7 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                commands.rs (command menu and shortcuts overlay),
                notify.rs (reminders, the meeting alert, new invitations on the
                desktop),
+               draft.rs (the form of a new event),
                about.rs (About dialog, `Ctrl+Shift+I`), places.rs (address
                suggestions under the location field), quickadd.rs, search.rs, settings.rs (`Ctrl+,`), motion.rs
                (overlays fade and slide in and out), export.rs

@@ -16,6 +16,26 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
   days in from their side, as a touchpad swipe does (a quarter second;
   off with Settings › Animations). The period changes at once, so the
   keyboard never waits for it.
+- A new event opens as a whole form: typed times and days, repeat, guests
+  with suggestions, Google Meet or Microsoft Teams, location with address
+  suggestions, description, Google Drive files, calendar, colour, busy,
+  visibility and reminders. `C`, a
+  title and `Enter` still make one at once; `Tab` goes through the fields,
+  `Ctrl+Enter` creates from any of them, and dropping the question about
+  invitations brings the form back as it was.
+  `Alt+L` brings back the last one dropped, or not taken by Google. A
+  Teams meeting is made once the event is really created; when Microsoft
+  makes none, no event is.
+- The floating event card has the keyboard until it closes, a click on an
+  event included. Its keys are plain letters there (`Y`, `N`, `M` answer,
+  `T` title, `L` location, `I` e-mails the guests, …; the `E` chords stay),
+  shown on the card and on its Yes, No and Maybe; `Delete`, `Ctrl+D`,
+  `Ctrl+Z`, copying and `Alt`+arrows act on its event.
+- `J` and `K` no longer change the period: `←`/`→` do, and
+  `Shift+←`/`Shift+→` go a whole block where the arrows go a day (2 to 9
+  days). In lists `J`/`K` still step.
+- The bar says how long it is until the next meeting ("in 12 min · Sync")
+  instead of its time, before the title, which the bar may cut.
 - Settings › Notifications › Next meeting in the bar: the bar names the
   next meeting only when it starts within 30 minutes to 8 hours (2 hours
   by default) or always; tomorrow morning's meeting no longer sits there
