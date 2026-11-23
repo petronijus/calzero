@@ -28,6 +28,7 @@ pub const KEY_WORK_SHOWN: &str = "view.work_hours";
 pub const KEY_WORK_START: &str = "view.work_start";
 pub const KEY_WORK_END: &str = "view.work_end";
 pub const KEY_WORK_DAYS: &str = "view.work_days";
+pub const KEY_ART: &str = "view.illustrations";
 pub const KEY_REMINDERS: &str = "notify.reminders";
 pub const KEY_MEETING_ALERT: &str = "notify.meeting_alert";
 pub const KEY_ALERT_SOUND: &str = "notify.sound";
@@ -412,6 +413,8 @@ pub struct Prefs {
     pub work_start: i64,
     pub work_end: i64,
     pub work_days: WorkDays,
+    /// An illustration over the card of an event of a known kind.
+    pub art: bool,
     /// The event panel sits at the right of the window, the days beside
     /// it; else it floats as a card next to the event, over the days.
     pub panel_docked: bool,
@@ -451,6 +454,7 @@ impl Default for Prefs {
             work_start: 540,
             work_end: 1080,
             work_days: WorkDays::default(),
+            art: true,
             panel_docked: false,
             motion: true,
             reminders: true,
@@ -507,6 +511,7 @@ impl Prefs {
             work_days: get(KEY_WORK_DAYS)
                 .map(|s| WorkDays::from_setting(&s))
                 .unwrap_or_default(),
+            art: get(KEY_ART).as_deref() != Some("0"),
             panel_docked: get(KEY_PANEL_DOCKED).as_deref() == Some("1"),
             motion: get(KEY_MOTION).as_deref() != Some("0"),
             reminders: get(KEY_REMINDERS).as_deref() != Some("0"),
@@ -558,6 +563,7 @@ impl Prefs {
             work_start: pick(now.work_start, before.work_start, stored.work_start),
             work_end: pick(now.work_end, before.work_end, stored.work_end),
             work_days: pick(now.work_days, before.work_days, stored.work_days),
+            art: pick(now.art, before.art, stored.art),
             panel_docked: pick(now.panel_docked, before.panel_docked, stored.panel_docked),
             motion: pick(now.motion, before.motion, stored.motion),
             reminders: pick(now.reminders, before.reminders, stored.reminders),
@@ -639,6 +645,7 @@ impl Prefs {
             (KEY_WORK_START, self.work_start.to_string()),
             (KEY_WORK_END, self.work_end.to_string()),
             (KEY_WORK_DAYS, self.work_days.as_setting().to_owned()),
+            (KEY_ART, if self.art { "1" } else { "0" }.to_owned()),
             (
                 KEY_PANEL_DOCKED,
                 if self.panel_docked { "1" } else { "0" }.to_owned(),
@@ -770,6 +777,7 @@ mod tests {
             work_start: 480,
             work_end: 990,
             work_days: WorkDays::SunThu,
+            art: false,
             panel_docked: true,
             motion: false,
             reminders: false,

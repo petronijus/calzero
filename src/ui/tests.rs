@@ -4830,9 +4830,9 @@ fn a_new_meeting_starts_late_and_ends_early_as_set(cx: &mut TestAppContext) {
     let mut h = open(cx);
     let _asks = lookups(&mut h);
     // Ctrl+, : rows 3 and 4 are the meeting trims.
-    // Above General's four rows of working hours: meetings end early,
+    // Above General's working hours and illustrations: meetings end early,
     // start late.
-    h.keys("ctrl-, up up up up up right up right escape");
+    h.keys("ctrl-, up up up up up up right up right escape");
     assert_eq!(h.read(|v| (v.prefs.start_late, v.prefs.end_early)), (5, 5));
     let span = |h: &mut Harness| {
         h.read(|v| {
@@ -6107,4 +6107,41 @@ fn the_calendar_menu_gives_the_keyboard_back_to_a_field(cx: &mut TestAppContext)
     h.keys("escape");
     assert!(h.read(|v| v.menu.is_none()));
     assert!(h.cx.update(|w, cx| w.focused(cx)) == before);
+}
+
+#[gpui::test]
+fn a_known_kind_of_event_has_its_illustration_unless_turned_off(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    h.store_put(
+        cal,
+        json!({
+            "id": "trip", "status": "confirmed", "etag": "\"1\"",
+            "summary": "Flight to London",
+            "start": { "dateTime": "2026-11-18T13:00:00+01:00" },
+            "end": { "dateTime": "2026-11-18T15:00:00+01:00" },
+        }),
+    );
+    h.reload();
+    let open_it = |h: &mut Harness<'_>, id: &str| {
+        let key = h.read(|v| {
+            let o = v.snapshot.occurrences.items.iter().find(|o| o.id == id);
+            calzero::view::selection::EventKey::of(o.expect("there"))
+        });
+        h.cx.update(|w, cx| h.view.update(cx, |v, cx| v.open_panel(key, w, cx)));
+        h.cx.run_until_parked();
+    };
+    open_it(&mut h, "trip");
+    assert!(h.cx.debug_bounds("event-art").is_some());
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.prefs.art = false;
+            cx.notify();
+        })
+    });
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("event-art").is_none());
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.prefs.art = true));
+    open_it(&mut h, "team-standup");
+    assert!(h.cx.debug_bounds("event-art").is_none());
 }

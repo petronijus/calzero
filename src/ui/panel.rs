@@ -41,6 +41,8 @@ use super::{
 
 /// The panel's width.
 pub const PANEL_PX: f32 = 380.0;
+/// The height of an event's illustration.
+const ART_PX: f32 = 124.0;
 
 /// A field of the panel, as the chords name them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1651,6 +1653,35 @@ pub fn render(
     let docked = view.prefs.panel_docked;
     let card = view.card_box(window);
     let editable = panel.target.is_ok();
+    let picture = view
+        .prefs
+        .art
+        .then(|| {
+            let kind = panel
+                .raw
+                .as_ref()
+                .and_then(|r| r.get("eventType"))
+                .and_then(Value::as_str);
+            calzero::view::art::of(&panel.title.read(cx).value(), kind)
+        })
+        .flatten()
+        .and_then(super::art::picture);
+    let controls = div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(div().text_color(p.faint).text_size(px(10.0)).child("Esc"))
+        .child(icon_button(
+            &p,
+            if docked {
+                "panel-right-close"
+            } else {
+                "panel-right"
+            },
+            cx,
+            |v, w, cx| v.toggle_panel_dock(w, cx),
+        ))
+        .child(icon_button(&p, "x", cx, |v, w, cx| v.close_panel(w, cx)));
     let mut col = div()
         .id("event-panel")
         .debug_selector(|| "event-panel-card".to_owned())
@@ -1717,28 +1748,18 @@ pub fn render(
                 }
             }),
         )
-        // The header: what it is, docked or floating, close.
-        .child(
-            div()
+        // The header: docked or floating, close; over the illustration of an
+        // event of a known kind, else beside what it is.
+        .child(match picture {
+            Some(image) => illustrated(image, docked, controls, &p),
+            None => div()
                 .flex()
                 .items_center()
-                .gap_1()
                 .pt_2()
                 .child(div().text_color(p.muted).child("Event"))
                 .child(div().flex_1())
-                .child(div().text_color(p.faint).text_size(px(10.0)).child("Esc"))
-                .child(icon_button(
-                    &p,
-                    if docked {
-                        "panel-right-close"
-                    } else {
-                        "panel-right"
-                    },
-                    cx,
-                    |v, w, cx| v.toggle_panel_dock(w, cx),
-                ))
-                .child(icon_button(&p, "x", cx, |v, w, cx| v.close_panel(w, cx))),
-        )
+                .child(controls),
+        })
         .when_some(read_only, |e, why| {
             e.child(
                 div()
@@ -2334,6 +2355,56 @@ fn icon_button(
                 cx.stop_propagation();
                 on_click(v, w, cx);
             }),
+        )
+}
+
+/// The card's header with the event's illustration across it, fading into
+/// the card, and the `controls` in its corner.
+fn illustrated(image: std::sync::Arc<Image>, docked: bool, controls: Div, p: &Palette) -> Div {
+    let clear = Hsla {
+        a: 0.0,
+        ..p.surface
+    };
+    // The card's rim is a pixel wide.
+    let corner = px(if docked { 0.0 } else { 9.0 });
+    div()
+        .debug_selector(|| "event-art".to_owned())
+        .flex_none()
+        .relative()
+        .mx(px(-12.0))
+        .h(px(ART_PX))
+        .child(
+            img(image)
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .rounded_tl(corner)
+                .rounded_tr(corner),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                // A pixel over: the picture may end between two.
+                .bottom(px(-1.0))
+                .h(px(37.0))
+                .bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(clear, 0.0),
+                    linear_color_stop(p.surface, 1.0),
+                )),
+        )
+        .child(
+            controls
+                .absolute()
+                .top(px(8.0))
+                .right(px(10.0))
+                .pl_2()
+                .rounded(px(6.0))
+                .bg(Hsla {
+                    a: 0.8,
+                    ..p.surface
+                }),
         )
 }
 

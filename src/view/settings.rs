@@ -97,6 +97,7 @@ impl Section {
                 Row::WorkStart,
                 Row::WorkEnd,
                 Row::WorkDays,
+                Row::Art,
             ],
             Section::Calendars => &[],
             Section::Notifications => &[
@@ -127,6 +128,7 @@ pub enum Row {
     WorkStart,
     WorkEnd,
     WorkDays,
+    Art,
     Motion,
     DefaultLength,
     StartLate,
@@ -184,6 +186,7 @@ impl Row {
             Row::WorkStart => "Work starts at",
             Row::WorkEnd => "Work ends at",
             Row::WorkDays => "Working days",
+            Row::Art => "Illustrations",
             Row::Motion => "Animations",
             Row::DefaultLength => "New events last",
             Row::StartLate => "Meetings start",
@@ -233,6 +236,7 @@ impl Row {
                 .clock
                 .time((p.work_end / 60) as i8, (p.work_end % 60) as i8),
             Row::WorkDays => p.work_days.label().into(),
+            Row::Art => on_off(p.art, "Over events of a known kind", "Off"),
             Row::Motion => on_off(p.motion, "On", "Off"),
             Row::DefaultLength => format!("{} minutes", p.default_minutes),
             Row::StartLate => match p.start_late {
@@ -357,6 +361,10 @@ impl Row {
             }
             Row::WorkDays => {
                 p.work_days = cycle(&WorkDays::ALL, p.work_days, forward, 0);
+                Effect::Stored
+            }
+            Row::Art => {
+                p.art = !p.art;
                 Effect::Stored
             }
             Row::Motion => {
