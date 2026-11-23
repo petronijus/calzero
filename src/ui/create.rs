@@ -1147,12 +1147,13 @@ pub fn ghost_block(view: &CalendarView, g: &Ghost, hour_px: f32, p: &Palette) ->
         .rounded(px(4.0))
         .border_1()
         .border_color(accent)
-        .bg(style::block_fill(accent))
+        .bg(accent)
+        .text_color(style::ink(accent))
         .opacity(0.9)
         .line_height(px(style::LINE_PX))
         .when(!two_lines, |e| e.flex().gap_1())
         .child(div().font_weight(FontWeight::MEDIUM).child(title))
-        .child(div().text_color(p.muted).child(g.when.clone()))
+        .child(div().opacity(0.75).child(g.when.clone()))
 }
 
 /// Teams was asked for with no Microsoft account connected.

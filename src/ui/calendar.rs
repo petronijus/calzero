@@ -11,7 +11,7 @@ use calzero::sync::PassOutcome;
 use calzero::sync::poller::Update;
 use calzero::sync::schedule::{AccountState, Activity, PollConfig, Target};
 use calzero::view::accounts::AccountsDialog;
-use calzero::view::color::next_in_palette;
+use calzero::view::color::{next_in_palette, previous_in_palette};
 use calzero::view::density::Lane;
 use calzero::view::goto;
 use calzero::view::list::{move_within_account, step_selection};
@@ -89,6 +89,10 @@ pub struct CalendarView {
     pub(super) snapshot: Rc<Snapshot>,
     /// The time grid's vertical scroll.
     pub(super) scroll: ScrollHandle,
+    pub(super) lane_peek: super::time_grid::LanePeek,
+    /// What the arrows still have to scroll the hours.
+    pub(super) hours_glide: calzero::view::glide::Glide,
+    pub(super) wheel: super::wheel::Wheel,
     /// Since when the time grid wants to scroll to the morning (or to two
     /// hours before now): re-applied while the window settles, for at most
     /// [`SCROLL_SETTLE`].
@@ -106,6 +110,12 @@ pub struct CalendarView {
     pub(super) selected_calendar: Option<CalendarKey>,
     /// The calendar whose colour swatches are open.
     pub(super) palette_open: Option<CalendarKey>,
+    /// The sidebar's small motions and the calendar being dragged.
+    pub(super) list_motion: super::sidebar::ListMotion,
+    /// The row under the mouse, which shows its tools.
+    pub(super) hovered_calendar: Option<CalendarKey>,
+    /// Where each row's name was last drawn: its menu opens below it.
+    pub(super) calendar_rows: std::collections::HashMap<CalendarKey, Point<Pixels>>,
     /// The "go to date" field, while it is open.
     pub(super) go_to: Option<Entity<InputState>>,
     /// The text that named no date; the field says so while it still
@@ -421,12 +431,18 @@ impl CalendarView {
             prefs_touched: false,
             snapshot: Rc::new(Snapshot::default()),
             scroll: ScrollHandle::new(),
+            lane_peek: Default::default(),
+            hours_glide: Default::default(),
+            wheel: Default::default(),
             scroll_pending: Some(Instant::now()),
             last_hour_px: 0.0,
             last_period_px: 0.0,
             mini_month: None,
             selected_calendar: None,
             palette_open: None,
+            list_motion: Default::default(),
+            hovered_calendar: None,
+            calendar_rows: Default::default(),
             go_to: None,
             go_to_failed: None,
             go_to_return: None,
@@ -709,6 +725,7 @@ impl CalendarView {
 
     pub(super) fn set_period(&mut self, period: Period, cx: &mut Context<Self>) {
         self.pan.reset();
+        self.lane_peek_end();
         if period != self.period {
             self.period = period;
             self.mini_month = None;
@@ -720,6 +737,7 @@ impl CalendarView {
     /// Moves by `steps` periods, as a pan or a key does.
     pub(super) fn step(&mut self, steps: i32, cx: &mut Context<Self>) {
         if steps != 0 {
+            self.lane_peek_end();
             self.period = self.period.shift(steps);
             self.mini_month = None;
             self.reload(cx);
@@ -761,6 +779,7 @@ impl CalendarView {
         self.tick_clock(cx);
         let p = self.period.today(self.today);
         self.scroll_pending = Some(Instant::now());
+        self.hours_glide.stop();
         self.travel_to(p, cx);
     }
 
@@ -786,7 +805,10 @@ impl CalendarView {
     /// Without motion, or in the agenda, it simply changes.
     pub(super) fn travel_to(&mut self, target: Period, cx: &mut Context<Self>) {
         let from = if self.animates(cx) && !self.agenda {
-            calzero::view::pan::slide_from(&self.period, &target, self.last_period_px)
+            // A slide still running goes on from where it is.
+            let w = self.last_period_px;
+            let from = calzero::view::pan::slide_from(&self.period, &target, w);
+            (from + self.pan.offset()).clamp(-w, w)
         } else {
             0.0
         };
@@ -798,20 +820,21 @@ impl CalendarView {
     /// Up and down: an hour in the time grid, a month in the month view.
     fn move_vertically(&mut self, down: bool, cx: &mut Context<Self>) {
         if self.period.kind().is_time_grid() {
-            let offset = self.scroll.offset();
             let by = if down {
                 -self.last_hour_px
             } else {
                 self.last_hour_px
             };
-            let max = f32::from(self.scroll.max_offset().y).abs();
-            let y = (f32::from(offset.y) + by).clamp(-max, 0.0);
-            self.scroll.set_offset(point(offset.x, px(y)));
+            if self.animates(cx) {
+                self.hours_glide.push(by, Instant::now());
+            } else {
+                self.scroll_hours(by);
+            }
             self.scroll_pending = None;
             cx.notify();
         } else {
             let p = self.period.nudge(down);
-            self.set_period(p, cx);
+            self.travel_to(p, cx);
         }
     }
 
@@ -839,13 +862,22 @@ impl CalendarView {
 
     /// The lane's label or a collapsed count, clicked: as Shift+Ctrl+A.
     pub(super) fn cycle_lane_by_mouse(&mut self, cx: &mut Context<Self>) {
+        self.lane_peek_end();
         self.prefs.density.cycle_lane();
         self.prefs_changed(cx);
     }
 
     /// "+N" in the all-day lane: show every row.
     pub(super) fn expand_lane(&mut self, cx: &mut Context<Self>) {
+        self.lane_peek_end();
         self.prefs.density.lane = Lane::Expanded;
+        self.prefs_changed(cx);
+    }
+
+    /// "less": the lane as high as it usually gets.
+    pub(super) fn cap_lane(&mut self, cx: &mut Context<Self>) {
+        self.lane_peek_end();
+        self.prefs.density.lane = Lane::Capped;
         self.prefs_changed(cx);
     }
 
@@ -968,6 +1000,29 @@ impl CalendarView {
         self.change_calendar(CalendarChange::Color(key, color), cx);
     }
 
+    /// The chosen calendar's next (or previous) colour of the palette.
+    fn step_color(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let row = self
+            .selected_row_key()
+            .and_then(|k| self.snapshot.rows.iter().find(|r| r.key == k));
+        if let Some(row) = row {
+            let current = row.color_override.as_deref();
+            let to = if forward {
+                next_in_palette(current)
+            } else {
+                previous_in_palette(current)
+            };
+            let key = row.key;
+            self.set_calendar_color(key, Some(to.to_owned()), cx);
+        }
+    }
+
+    /// A calendar's colour choices under its row, or away again.
+    pub(super) fn toggle_palette(&mut self, key: CalendarKey, cx: &mut Context<Self>) {
+        self.confirm_unpin = None;
+        self.set_palette((self.palette_open != Some(key)).then_some(key), cx);
+    }
+
     fn selected_row_key(&self) -> Option<CalendarKey> {
         self.selected_calendar
             .filter(|k| self.snapshot.rows.iter().any(|r| r.key == *k))
@@ -991,6 +1046,8 @@ impl CalendarView {
             .map(|r| (r.key, r.account.clone()))
             .collect();
         if let Some(order) = move_within_account(&rows, key, up) {
+            self.set_palette(None, cx);
+            self.rows_move(&order, cx);
             self.change_calendar(CalendarChange::Order(order), cx);
         }
     }
@@ -1127,13 +1184,18 @@ impl CalendarView {
     }
 
     /// Feeds a scroll event to the pan: sideways in the time grid, up and
-    /// down in the month. A wheel notch steps a whole period.
+    /// down in the month. A wheel notch steps a whole period, which slides in
+    /// as with a key.
     pub(super) fn on_scroll(
         &mut self,
         event: &ScrollEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.wheel.is_sending() {
+            // Of the wheel's own glide, up and down: the hours' alone.
+            return;
+        }
         let time_grid = self.period.kind().is_time_grid();
         let steps = match event.delta {
             ScrollDelta::Pixels(d) => {
@@ -1155,8 +1217,12 @@ impl CalendarView {
                 if along == 0.0 {
                     return;
                 }
-                self.pan.reset();
-                if along > 0.0 { -1 } else { 1 }
+                let notches = self.wheel.notches.add(along, Instant::now());
+                if notches != 0 {
+                    let p = self.period.shift(-notches);
+                    self.travel_to(p, cx);
+                }
+                0
             }
         };
         self.step(steps, cx);
@@ -1518,6 +1584,7 @@ impl CalendarView {
         if self.pan.is_moving() {
             window.request_animation_frame();
         }
+        self.step_hours(window);
         let p = palette();
         let body = if self.agenda {
             super::agenda::render(self, cx).into_any_element()
@@ -1714,7 +1781,7 @@ impl CalendarView {
             .on_action(cx.listener(|v, _: &ToggleSidebar, w, cx| v.toggle_sidebar(w, cx)))
             .on_action(cx.listener(|v, _: &FocusCalendarList, w, cx| v.focus_list(w, cx)))
             .on_action(cx.listener(|v, _: &FocusGrid, w, cx| {
-                v.palette_open = None;
+                v.set_palette(None, cx);
                 v.confirm_unpin = None;
                 w.focus(&v.focus, cx);
                 cx.notify();
@@ -1916,6 +1983,7 @@ impl CalendarView {
             .on_action(cx.listener(|v, _: &OpenAbout, w, cx| v.open_about(w, cx)))
             .on_action(cx.listener(|v, _: &CloseAbout, w, cx| v.close_about(w, cx)))
             .on_action(cx.listener(|v, _: &ToggleAgenda, _, cx| {
+                v.lane_peek_end();
                 v.agenda = !v.agenda;
                 cx.notify();
             }))
@@ -1966,6 +2034,7 @@ impl CalendarView {
             }))
             .on_action(cx.listener(|v, _: &DraftRemoveGuest, _, cx| v.draft_remove_guest(None, cx)))
             .on_action(cx.listener(|v, _: &DraftRemoveLink, _, cx| v.draft_remove_link(None, cx)))
+            .capture_key_down(cx.listener(|v, _, _, _| v.wheel.stop()))
             .capture_key_up(cx.listener(|v, _, _, _| v.last_chord = None))
             .on_action(cx.listener(|v, _: &super::Quit, _, cx| v.quit(cx)))
             .on_action(cx.listener(|v, _: &DraftBringBack, w, cx| v.draft_bring_back(w, cx)))
@@ -2017,16 +2086,8 @@ impl CalendarView {
                     v.toggle_calendar_shown(key, cx);
                 }
             }))
-            .on_action(cx.listener(|v, _: &NextCalendarColor, _, cx| {
-                if let Some(row) = v
-                    .selected_row_key()
-                    .and_then(|k| v.snapshot.rows.iter().find(|r| r.key == k))
-                {
-                    let next = next_in_palette(row.color_override.as_deref()).to_owned();
-                    let key = row.key;
-                    v.set_calendar_color(key, Some(next), cx);
-                }
-            }))
+            .on_action(cx.listener(|v, _: &NextCalendarColor, _, cx| v.step_color(true, cx)))
+            .on_action(cx.listener(|v, _: &PreviousCalendarColor, _, cx| v.step_color(false, cx)))
             .on_action(cx.listener(|v, _: &ResetCalendarColor, _, cx| {
                 if let Some(key) = v.selected_row_key() {
                     v.set_calendar_color(key, None, cx);
@@ -2041,6 +2102,23 @@ impl CalendarView {
                     .map(|r| r.key);
                 if let Some(key) = writable {
                     v.change_calendar(CalendarChange::Default(key), cx);
+                }
+            }))
+            .on_action(cx.listener(|v, _: &CalendarMenu, w, cx| {
+                if let Some(key) = v.selected_row_key() {
+                    let at = v.calendar_rows.get(&key).copied();
+                    let at = at.unwrap_or_else(|| point(px(40.0), px(200.0)));
+                    v.open_calendar_menu(key, at, w, cx);
+                }
+            }))
+            .on_action(cx.listener(|v, _: &CalendarColors, _, cx| {
+                if let Some(key) = v.selected_row_key() {
+                    v.toggle_palette(key, cx);
+                }
+            }))
+            .on_action(cx.listener(|v, _: &CalendarSettings, w, cx| {
+                if let Some(key) = v.selected_row_key() {
+                    v.open_calendar_settings(key, w, cx);
                 }
             }))
             .on_action(cx.listener(|v, _: &MoveCalendarUp, _, cx| v.move_calendar(true, cx)))
@@ -2096,5 +2174,6 @@ impl CalendarView {
             .children(inbox)
             .children(ask)
             .children(commands_menu)
+            .child(super::wheel::listener(&cx.entity()))
     }
 }

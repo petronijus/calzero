@@ -903,29 +903,82 @@ fn del_in_the_list_takes_someone_elses_calendar_out_on_the_second_press(cx: &mut
     assert!(h.commands.try_recv().is_err(), "an own calendar stays");
 }
 
+fn leaked(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+/// The row of calendar `key` in the list.
+fn row_of(h: &mut Harness, key: CalendarKey) -> usize {
+    h.read(|v| v.snapshot.rows.iter().position(|r| r.key == key))
+        .expect("a row")
+}
+
+/// Takes the open menu's entry `label`.
+fn take_entry(h: &mut Harness, label: &str) {
+    let i = h.read(|v| {
+        v.menu
+            .as_ref()
+            .and_then(|m| m.entries.iter().position(|(l, ..)| *l == label))
+    });
+    let i = i.unwrap_or_else(|| panic!("no entry {label}"));
+    h.cx.update(|w, cx| h.view.update(cx, |v, cx| v.menu_take(Some(i), w, cx)));
+    h.cx.run_until_parked();
+}
+
 #[gpui::test]
-fn the_bin_on_a_row_asks_then_removes(cx: &mut TestAppContext) {
+fn a_rows_three_dots_open_its_menu_where_a_removal_asks_first(cx: &mut TestAppContext) {
     let mut h = open(cx);
     let keys = with_friend(&mut h);
-    let row = h
-        .read(|v| v.snapshot.rows.iter().position(|r| r.key == keys[2]))
-        .expect("the friend's row");
-    let bin: &'static str = Box::leak(format!("calendar-bin-{row}").into_boxed_str());
-    // The bin shows while the pointer is over the row.
-    let bounds = h.cx.debug_bounds(bin).expect("the bin is laid out");
+    let row = row_of(&mut h, keys[2]);
+    let more = leaked(format!("calendar-more-{row}"));
+    assert!(h.cx.debug_bounds(more).is_none(), "only under the mouse");
+    let over = leaked(format!("calendar-row-{row}"));
+    let bounds = h.cx.debug_bounds(over).expect("the row");
     h.cx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
     h.cx.run_until_parked();
-    click(&mut h, bin);
+    click(&mut h, more);
+    take_entry(&mut h, "Remove from list…");
     assert_eq!(h.read(|v| v.confirm_unpin), Some(keys[2]));
     assert!(h.commands.try_recv().is_err(), "asked first");
-    click(&mut h, bin);
+    // Through the menu again: asked anew, never sent.
+    click(&mut h, leaked(format!("calendar-row-{row}")));
+    h.keys("tab o");
+    take_entry(&mut h, "Remove from list…");
+    assert!(h.commands.try_recv().is_err(), "asked again");
+    click(&mut h, leaked(format!("calendar-remove-{row}")));
     assert!(matches!(h.commands.try_recv(), Ok(Command::List(_))));
-    // The account's own calendars have no bin.
-    let own = h
-        .read(|v| v.snapshot.rows.iter().position(|r| r.key == keys[1]))
-        .expect("the team row");
-    let own: &'static str = Box::leak(format!("calendar-bin-{own}").into_boxed_str());
-    assert!(h.cx.debug_bounds(own).is_none());
+    // The account's own calendars cannot leave.
+    h.keys("k o");
+    assert!(h.read(|v| {
+        let m = v.menu.as_ref().expect("the menu");
+        m.entries.iter().all(|(l, ..)| !l.starts_with("Remove"))
+    }));
+    h.keys("escape");
+    assert!(h.read(|v| v.menu.is_none()));
+}
+
+#[gpui::test]
+fn the_dot_opens_the_colours_and_hides_nothing(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let key = h.read(|v| v.snapshot.rows[1].key);
+    let shown = h.read(|v| v.snapshot.rows[1].shown);
+    click(&mut h, "calendar-dot-1");
+    assert_eq!(h.read(|v| v.palette_open), Some(key));
+    assert_eq!(h.read(|v| v.snapshot.rows[1].shown), shown);
+    click(&mut h, "calendar-dot-1");
+    assert_eq!(h.read(|v| v.palette_open), None);
+    // The name opens no colours; the menu hides and opens the settings.
+    click(&mut h, "calendar-row-1");
+    assert_eq!(h.read(|v| v.palette_open), None);
+    h.keys("tab o");
+    take_entry(&mut h, if shown { "Hide" } else { "Show" });
+    assert_eq!(h.read(|v| v.snapshot.rows[1].shown), !shown);
+    h.keys("o");
+    take_entry(&mut h, "Calendar settings…");
+    assert_eq!(
+        h.read(|v| v.settings.as_ref().and_then(|s| s.calendar)),
+        Some(key)
+    );
 }
 
 #[gpui::test]
@@ -4777,8 +4830,9 @@ fn a_new_meeting_starts_late_and_ends_early_as_set(cx: &mut TestAppContext) {
     let mut h = open(cx);
     let _asks = lookups(&mut h);
     // Ctrl+, : rows 3 and 4 are the meeting trims.
-    // General's last two rows: meetings end early, start late.
-    h.keys("ctrl-, up right up right escape");
+    // Above General's four rows of working hours: meetings end early,
+    // start late.
+    h.keys("ctrl-, up up up up up right up right escape");
     assert_eq!(h.read(|v| (v.prefs.start_late, v.prefs.end_early)), (5, 5));
     let span = |h: &mut Harness| {
         h.read(|v| {
@@ -5697,4 +5751,360 @@ fn the_dialog_says_what_google_answered_about_default_reminders(cx: &mut TestApp
     let said = message(&mut h).unwrap();
     assert!(said.contains("settings changed at Google"), "{said}");
     assert!(!said.contains("event"), "{said}");
+}
+
+/// A wheel's notches (positive: up, or left) over the middle of the window.
+fn notch(h: &mut Harness<'_>, x: f32, y: f32) {
+    let at = gpui::point(gpui::px(900.0), gpui::px(500.0));
+    h.cx.simulate_event(gpui::MouseMoveEvent {
+        position: at,
+        ..Default::default()
+    });
+    h.cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Lines(gpui::point(3.0 * x, 3.0 * y)),
+        ..Default::default()
+    });
+}
+
+/// Lets frames pass until the hours rest; where they were in each.
+fn hours_by_frame(h: &mut Harness<'_>) -> Vec<f32> {
+    (0..40)
+        .map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let view = h.view.clone();
+            h.cx.update(|window, cx| {
+                super::wheel::frame(&view, window, cx);
+                window.refresh();
+            });
+            h.cx.run_until_parked();
+            h.read(|v| f32::from(v.scroll.offset().y))
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn a_notch_of_the_wheel_scrolls_the_hours_smoothly(cx: &mut TestAppContext) {
+    let mut h = open_moving(cx);
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| v.scroll_pending = None);
+    });
+    let before = h.read(|v| f32::from(v.scroll.offset().y));
+    notch(&mut h, 0.0, -1.0);
+    assert_eq!(
+        h.read(|v| f32::from(v.scroll.offset().y)),
+        before,
+        "no jump"
+    );
+    let seen = hours_by_frame(&mut h);
+    let end = *seen.last().expect("frames");
+    assert!(end < before - 30.0, "{before} {seen:?}");
+    let between = seen.iter().filter(|y| **y < before && **y > end).count();
+    assert!(between >= 4, "{seen:?}");
+    assert!(seen.windows(2).all(|w| w[1] <= w[0]), "{seen:?}");
+    assert_eq!(h.read(|v| v.period.start()), date(2026, 11, 16));
+    // An arrow glides too.
+    h.keys("up");
+    let seen = hours_by_frame(&mut h);
+    let hour = h.read(|v| v.last_hour_px);
+    let moved = seen.last().expect("frames") - end;
+    assert!((moved - hour).abs() < 1.0, "{moved} of {hour}");
+}
+
+#[gpui::test]
+fn a_notch_sideways_slides_a_week_in(cx: &mut TestAppContext) {
+    let mut h = open_moving(cx);
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| v.scroll_pending = None);
+    });
+    let hours = h.read(|v| f32::from(v.scroll.offset().y));
+    notch(&mut h, 1.0, 0.0);
+    notch(&mut h, -1.0, 0.0);
+    notch(&mut h, -1.0, 0.0);
+    assert_eq!(h.read(|v| f32::from(v.scroll.offset().y)), hours);
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.pan.reset()));
+    notch(&mut h, 1.0, 0.0);
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.pan.reset()));
+    notch(&mut h, -1.0, 0.0);
+    assert_eq!(h.read(|v| v.period.start()), date(2026, 11, 23));
+    let w = h.read(|v| v.last_period_px);
+    let at = h.read(|v| v.pan.offset());
+    assert!(at < -w / 4.0, "the old week is still there: {at} of {w}");
+    // One back on the way: from where it is, nothing jumps.
+    notch(&mut h, 1.0, 0.0);
+    assert_eq!(h.read(|v| v.period.start()), date(2026, 11, 16));
+    let back = h.read(|v| v.pan.offset());
+    assert!(back >= 0.0 && back < w, "{back}");
+    hours_by_frame(&mut h);
+    assert_eq!(h.read(|v| v.pan.offset()), 0.0);
+    assert_eq!(h.read(|v| v.period.start()), date(2026, 11, 16));
+}
+
+#[gpui::test]
+fn a_notch_over_the_month_is_a_month_and_over_a_dialog_scrolls_it(cx: &mut TestAppContext) {
+    let mut h = open_moving(cx);
+    h.keys("m");
+    notch(&mut h, 0.0, -1.0);
+    assert_eq!(h.read(|v| v.period.start().month()), 12);
+    assert!(h.read(|v| v.pan.offset()) != 0.0, "it slides");
+    hours_by_frame(&mut h);
+    h.keys("ctrl-,");
+    hours_by_frame(&mut h);
+    notch(&mut h, 0.0, -1.0);
+    hours_by_frame(&mut h);
+    assert_eq!(h.read(|v| v.period.start().month()), 12);
+}
+
+#[gpui::test]
+fn without_motion_a_notch_jumps(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| v.scroll_pending = None);
+    });
+    let before = h.read(|v| f32::from(v.scroll.offset().y));
+    notch(&mut h, 0.0, -1.0);
+    assert!(h.read(|v| f32::from(v.scroll.offset().y)) < before);
+    notch(&mut h, -1.0, 0.0);
+    assert_eq!(h.read(|v| v.period.start()), date(2026, 11, 23));
+    assert_eq!(h.read(|v| v.pan.offset()), 0.0);
+}
+
+/// Drags row `from` of the list to `to` and lets it go there.
+fn drag_row(h: &mut Harness<'_>, from: usize, to: gpui::Point<gpui::Pixels>) {
+    let left = gpui::MouseButton::Left;
+    let none = gpui::Modifiers::none();
+    let row = leaked(format!("calendar-row-{from}"));
+    let at = h.cx.debug_bounds(row).expect("the row").center();
+    h.cx.simulate_mouse_down(at, left, none);
+    for part in [0.5, 1.0, 1.0] {
+        let p = at + (to - at).map(|d| d * part);
+        h.cx.simulate_mouse_move(p, Some(left), none);
+        h.cx.run_until_parked();
+    }
+    h.cx.simulate_mouse_up(to, left, none);
+    h.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn calendars_are_dragged_into_another_order(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    with_friend(&mut h);
+    let keys = |h: &mut Harness<'_>| -> Vec<CalendarKey> {
+        h.read(|v| v.snapshot.rows.iter().map(|r| r.key).collect())
+    };
+    let before = keys(&mut h);
+    let account = h.read(|v| v.snapshot.rows[0].account.clone());
+    let n = h.read(|v| {
+        v.snapshot
+            .rows
+            .iter()
+            .take_while(|r| r.account == account)
+            .count()
+    });
+    assert!(n >= 2);
+    let last = leaked(format!("calendar-row-{}", n - 1));
+    let to = h.cx.debug_bounds(last).expect("the row").center();
+    drag_row(&mut h, 0, to);
+    let mut want = before.clone();
+    want[..n].rotate_left(1);
+    assert_eq!(keys(&mut h), want);
+    h.reload();
+    assert_eq!(keys(&mut h), want, "stored");
+    assert!(h.commands.try_recv().is_err(), "nothing goes to Google");
+    // Let go over the grid: as it was.
+    let grid = h.cx.debug_bounds("time-grid").expect("grid").center();
+    drag_row(&mut h, 0, grid);
+    h.cx.update(|w, _| w.refresh());
+    h.cx.run_until_parked();
+    assert_eq!(keys(&mut h), want);
+}
+
+#[gpui::test]
+fn the_colours_unfold_and_fold(cx: &mut TestAppContext) {
+    let mut h = open_moving(cx);
+    let height = |h: &mut Harness<'_>| {
+        let a = h.cx.debug_bounds("calendar-row-0").expect("row");
+        let b = h.cx.debug_bounds("calendar-row-1").expect("row");
+        f32::from(b.top() - a.bottom())
+    };
+    let ms = std::time::Duration::from_millis;
+    let closed = height(&mut h);
+    click(&mut h, "calendar-dot-0");
+    h.wait(ms(40));
+    let part = height(&mut h);
+    h.wait(ms(200));
+    let open = height(&mut h);
+    assert!(closed < part && part < open, "{closed} {part} {open}");
+    click(&mut h, "calendar-dot-0");
+    h.wait(ms(40));
+    assert!(height(&mut h) < open);
+    h.wait(ms(200));
+    assert_eq!(height(&mut h), closed);
+}
+
+#[gpui::test]
+fn more_in_the_all_day_lane_opens_it_wherever_it_is_clicked(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    for i in 0..6 {
+        h.store_put(
+            cal,
+            json!({
+                "id": format!("day{i}"), "status": "confirmed", "etag": "\"1\"",
+                "summary": format!("Day {i}"),
+                "start": { "date": "2026-11-18" }, "end": { "date": "2026-11-19" },
+            }),
+        );
+    }
+    h.reload();
+    let ms = std::time::Duration::from_millis;
+    let grid_top = |h: &mut Harness<'_>| h.cx.debug_bounds("time-grid").expect("grid").top();
+    let top = grid_top(&mut h);
+    // The mouse resting on it opens the lane over the hours; away, it
+    // folds; only passing by, nothing.
+    let none = gpui::Modifiers::none();
+    let over = h.cx.debug_bounds("all-day-more-9").expect("+N").center();
+    let away = gpui::point(over.x, over.y + gpui::px(400.0));
+    h.cx.simulate_mouse_move(over, None, none);
+    h.cx.simulate_mouse_move(away, None, none);
+    h.wait(ms(300));
+    assert!(h.cx.debug_bounds("all-day-more-9").is_some(), "passing by");
+    h.cx.simulate_mouse_move(over, None, none);
+    h.wait(ms(150));
+    assert!(h.cx.debug_bounds("all-day-more-9").is_none(), "open");
+    assert_eq!(grid_top(&mut h), top, "the hours stay");
+    h.cx.simulate_mouse_move(
+        over + gpui::point(gpui::px(0.0), gpui::px(20.0)),
+        None,
+        none,
+    );
+    h.wait(ms(400));
+    assert!(
+        h.cx.debug_bounds("all-day-more-9").is_none(),
+        "still over it"
+    );
+    h.cx.simulate_mouse_move(away, None, none);
+    h.wait(ms(300));
+    assert!(h.cx.debug_bounds("all-day-more-9").is_some(), "folded");
+    // The Wednesday of the strip's middle week.
+    let more = "all-day-more-9";
+    let b = h.cx.debug_bounds(more).expect("+N");
+    let right = gpui::point(b.right() - gpui::px(8.0), b.center().y);
+    h.cx.simulate_click(right, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.draft.is_none()), "no new event");
+    assert!(h.cx.debug_bounds(more).is_none(), "all are shown");
+    click(&mut h, "all-day-less");
+    assert!(h.cx.debug_bounds(more).is_some());
+    assert!(h.read(|v| v.draft.is_none()));
+}
+
+/// Six all-day events on Wednesday and the middle of its "+N".
+fn crowded_lane(h: &mut Harness<'_>) -> gpui::Point<gpui::Pixels> {
+    let cal = h.keys[0];
+    for i in 0..6 {
+        h.store_put(
+            cal,
+            json!({
+                "id": format!("day{i}"), "status": "confirmed", "etag": "\"1\"",
+                "summary": format!("Day {i}"),
+                "start": { "date": "2026-11-18" }, "end": { "date": "2026-11-19" },
+            }),
+        );
+    }
+    h.reload();
+    h.cx.debug_bounds("all-day-more-9").expect("+N").center()
+}
+
+#[gpui::test]
+fn a_click_after_resting_on_more_opens_the_lane_and_no_event(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let at = crowded_lane(&mut h);
+    let (none, left) = (gpui::Modifiers::none(), gpui::MouseButton::Left);
+    let ms = std::time::Duration::from_millis;
+    // Rested, opened, clicked, a pixel off.
+    h.cx.simulate_mouse_move(at, None, none);
+    h.wait(ms(150));
+    assert!(h.cx.debug_bounds("all-day-more-9").is_none(), "open");
+    h.cx.simulate_mouse_down(at, left, none);
+    let near = at + gpui::point(gpui::px(1.0), gpui::px(0.0));
+    h.cx.simulate_mouse_move(near, Some(left), none);
+    h.cx.simulate_mouse_up(near, left, none);
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.panel.is_none() && v.draft.is_none() && v.event_drag.is_none()));
+    assert!(h.read(|v| v.prefs.density.lane == calzero::view::density::Lane::Expanded));
+    click(&mut h, "all-day-less");
+    // Pressed just before it would open.
+    h.cx.simulate_mouse_move(at, None, none);
+    h.wait(ms(60));
+    h.cx.simulate_mouse_down(at, left, none);
+    h.wait(ms(100));
+    h.cx.simulate_mouse_up(at, left, none);
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.prefs.density.lane == calzero::view::density::Lane::Expanded));
+}
+
+#[gpui::test]
+fn a_drag_over_more_opens_nothing_and_a_view_change_ends_the_look(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let at = crowded_lane(&mut h);
+    let (none, left) = (gpui::Modifiers::none(), gpui::MouseButton::Left);
+    let ms = std::time::Duration::from_millis;
+    let grid = at_hour(&mut h, "2026-11-19", 15.0);
+    h.cx.simulate_mouse_down(grid, left, none);
+    h.cx.simulate_mouse_move(at, Some(left), none);
+    h.wait(ms(300));
+    assert!(
+        h.cx.debug_bounds("all-day-more-9").is_some(),
+        "not in a drag"
+    );
+    h.cx.simulate_mouse_up(at, left, none);
+    h.cx.run_until_parked();
+    h.keys("escape escape");
+    let away = gpui::point(at.x, at.y + gpui::px(400.0));
+    h.cx.simulate_mouse_move(away, None, none);
+    h.cx.simulate_mouse_move(at, None, none);
+    h.wait(ms(150));
+    h.keys("m w");
+    assert!(
+        h.cx.debug_bounds("all-day-more-9").is_some(),
+        "over with it"
+    );
+}
+
+#[gpui::test]
+fn a_shaky_press_on_a_rows_eye_still_hides_it(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let shown = h.read(|v| v.snapshot.rows[1].shown);
+    let (none, left) = (gpui::Modifiers::none(), gpui::MouseButton::Left);
+    let row = h.cx.debug_bounds("calendar-row-1").expect("row").center();
+    h.cx.simulate_mouse_move(row, None, none);
+    h.cx.run_until_parked();
+    let eye = h.cx.debug_bounds("calendar-eye-1").expect("eye").center();
+    let near = eye + gpui::point(gpui::px(1.0), gpui::px(0.0));
+    h.cx.simulate_mouse_move(eye, None, none);
+    h.cx.simulate_mouse_down(eye, left, none);
+    h.cx.simulate_mouse_move(near, Some(left), none);
+    h.cx.run_until_parked();
+    h.cx.simulate_mouse_up(near, left, none);
+    h.cx.run_until_parked();
+    assert_eq!(h.read(|v| v.snapshot.rows[1].shown), !shown);
+}
+
+#[gpui::test]
+fn the_calendar_menu_gives_the_keyboard_back_to_a_field(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let _asks = lookups(&mut h);
+    h.keys("f");
+    let before = h.cx.update(|w, cx| w.focused(cx));
+    assert!(before.is_some());
+    let key = h.read(|v| v.snapshot.rows[1].key);
+    let at = gpui::point(gpui::px(40.0), gpui::px(300.0));
+    h.cx.update(|w, cx| {
+        h.view
+            .update(cx, |v, cx| v.open_calendar_menu(key, at, w, cx))
+    });
+    h.keys("escape");
+    assert!(h.read(|v| v.menu.is_none()));
+    assert!(h.cx.update(|w, cx| w.focused(cx)) == before);
 }

@@ -88,6 +88,23 @@ pub fn sidebar_shown(from: f32, opening: bool, elapsed: Duration) -> Option<f32>
     Some(from + (to - from) * eased)
 }
 
+/// How long something in the sidebar takes to open, close or change place.
+pub const UNFOLD: Duration = Duration::from_millis(160);
+
+/// `from` on its way to `to`, quick to start and settling, `elapsed` after
+/// it set off; `None` once it is there.
+pub fn toward(from: f32, to: f32, elapsed: Duration) -> Option<f32> {
+    let progress = elapsed.as_secs_f32() / UNFOLD.as_secs_f32();
+    (progress < 1.0).then(|| from + (to - from) * (1.0 - (1.0 - progress).powi(3)))
+}
+
+/// How big dot `i` of `n` is when the row of them is `shown` (0 to 1): they
+/// come one after another, all there when the row is.
+pub fn dot_shown(i: usize, n: usize, shown: f32) -> f32 {
+    let late = 0.5 * i as f32 / n.max(1) as f32;
+    ((shown - late) / (1.0 - late)).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +136,19 @@ mod tests {
             let half = kind.leaving(kind.exit() / 2).expect("still leaving");
             assert!(half > 0.5, "slow to start: {half}");
             assert!(kind.exit() < kind.enter(), "{kind:?} leaves faster");
+        }
+    }
+
+    #[test]
+    fn things_unfold_and_dots_come_one_after_another() {
+        assert_eq!(toward(-24.0, 0.0, Duration::ZERO), Some(-24.0));
+        assert_eq!(toward(-24.0, 0.0, UNFOLD), None);
+        let half = toward(-24.0, 0.0, UNFOLD / 2).expect("moving");
+        assert!(half > -12.0 && half < 0.0, "{half}");
+        assert!(dot_shown(0, 24, 0.4) > dot_shown(23, 24, 0.4));
+        for i in 0..24 {
+            assert_eq!(dot_shown(i, 24, 0.0), 0.0);
+            assert_eq!(dot_shown(i, 24, 1.0), 1.0);
         }
     }
 

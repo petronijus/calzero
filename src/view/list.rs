@@ -39,6 +39,28 @@ pub fn move_within_account(
     Some(order)
 }
 
+/// The list's order with `key` at place `to` among the calendars of its
+/// own account (past the end: last); `None` when it is not in the list or
+/// already there.
+pub fn place_within_account(
+    rows: &[(CalendarKey, String)],
+    key: CalendarKey,
+    to: usize,
+) -> Option<Vec<CalendarKey>> {
+    let from = rows.iter().position(|(k, _)| *k == key)?;
+    let account = &rows[from].1;
+    let first = rows.iter().position(|(_, a)| a == account)?;
+    let count = rows.iter().filter(|(_, a)| a == account).count();
+    let to = first + to.min(count - 1);
+    if to == from {
+        return None;
+    }
+    let mut order: Vec<CalendarKey> = rows.iter().map(|(k, _)| *k).collect();
+    let moved = order.remove(from);
+    order.insert(to, moved);
+    Some(order)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,6 +78,23 @@ mod tests {
         assert_eq!(step_selection(&rows, Some(k(1)), false), Some(k(1)));
         assert_eq!(step_selection(&rows, Some(k(9)), false), Some(k(1)));
         assert_eq!(step_selection(&[], None, true), None);
+    }
+
+    #[test]
+    fn a_calendar_is_placed_among_its_accounts_own() {
+        let rows = vec![
+            (k(1), "a".to_owned()),
+            (k(2), "b".to_owned()),
+            (k(3), "b".to_owned()),
+            (k(4), "b".to_owned()),
+        ];
+        let at = |key, to| place_within_account(&rows, k(key), to);
+        assert_eq!(at(4, 0), Some(vec![k(1), k(4), k(2), k(3)]));
+        assert_eq!(at(2, 1), Some(vec![k(1), k(3), k(2), k(4)]));
+        assert_eq!(at(2, 99), Some(vec![k(1), k(3), k(4), k(2)]), "the end");
+        assert_eq!(at(3, 1), None, "there already");
+        assert_eq!(at(1, 5), None, "alone in its account");
+        assert_eq!(at(9, 0), None);
     }
 
     #[test]

@@ -33,6 +33,7 @@ mod settings;
 mod sidebar;
 mod style;
 mod time_grid;
+mod wheel;
 mod widgets;
 mod zones;
 
@@ -104,11 +105,15 @@ actions!(
         SelectNextCalendar,
         ToggleCalendar,
         NextCalendarColor,
+        PreviousCalendarColor,
         ResetCalendarColor,
         MakeDefaultCalendar,
         MoveCalendarUp,
         MoveCalendarDown,
         RemoveCalendar,
+        CalendarMenu,
+        CalendarColors,
+        CalendarSettings,
         OpenAccounts,
         AccountsUp,
         AccountsDown,
@@ -356,7 +361,12 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("j", SelectNextCalendar, list),
         KeyBinding::new("space", ToggleCalendar, list),
         KeyBinding::new("c", NextCalendarColor, list),
+        KeyBinding::new("right", NextCalendarColor, list),
+        KeyBinding::new("left", PreviousCalendarColor, list),
         KeyBinding::new("shift-c", ResetCalendarColor, list),
+        KeyBinding::new("alt-c", CalendarColors, list),
+        KeyBinding::new("o", CalendarMenu, list),
+        KeyBinding::new("s", CalendarSettings, list),
         KeyBinding::new("enter", MakeDefaultCalendar, list),
         KeyBinding::new("alt-up", MoveCalendarUp, list),
         KeyBinding::new("alt-down", MoveCalendarDown, list),

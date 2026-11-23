@@ -8,6 +8,7 @@ use jiff::civil::Weekday;
 use super::clock::Clock;
 use super::prefs::{
     AutoMeet, BarAhead, CallProvider, DEFAULT_LENGTHS, MeetingAlert, Prefs, SNOOZES, TRIMS, Theme,
+    WORK_ENDS, WORK_STARTS, WorkDays,
 };
 
 /// A section, in the list on the left.
@@ -92,6 +93,10 @@ impl Section {
                 Row::DefaultLength,
                 Row::StartLate,
                 Row::EndEarly,
+                Row::WorkShown,
+                Row::WorkStart,
+                Row::WorkEnd,
+                Row::WorkDays,
             ],
             Section::Calendars => &[],
             Section::Notifications => &[
@@ -118,6 +123,10 @@ pub enum Row {
     Theme,
     Weekends,
     Declined,
+    WorkShown,
+    WorkStart,
+    WorkEnd,
+    WorkDays,
     Motion,
     DefaultLength,
     StartLate,
@@ -171,6 +180,10 @@ impl Row {
             Row::Theme => "Theme",
             Row::Weekends => "Weekends",
             Row::Declined => "Declined events",
+            Row::WorkShown => "Working hours",
+            Row::WorkStart => "Work starts at",
+            Row::WorkEnd => "Work ends at",
+            Row::WorkDays => "Working days",
             Row::Motion => "Animations",
             Row::DefaultLength => "New events last",
             Row::StartLate => "Meetings start",
@@ -212,6 +225,14 @@ impl Row {
                 "Shown",
             ),
             Row::Declined => on_off(p.show_declined, "Shown", "Hidden"),
+            Row::WorkShown => on_off(p.work_shown, "The rest is shaded", "Not shown"),
+            Row::WorkStart => p
+                .clock
+                .time((p.work_start / 60) as i8, (p.work_start % 60) as i8),
+            Row::WorkEnd => p
+                .clock
+                .time((p.work_end / 60) as i8, (p.work_end % 60) as i8),
+            Row::WorkDays => p.work_days.label().into(),
             Row::Motion => on_off(p.motion, "On", "Off"),
             Row::DefaultLength => format!("{} minutes", p.default_minutes),
             Row::StartLate => match p.start_late {
@@ -268,6 +289,7 @@ impl Row {
                 "Each event's own reminders, else its calendar's default (Calendars). \
                  E-mail reminders are Google's to send.",
             ),
+            Row::WorkDays => Some("Times suggested by Meet with keep to the working hours too."),
             Row::MeetingAlert => Some("Only meetings with a video call get it."),
             Row::BarAhead => Some(
                 "Beside the calendar icon in the Omarchy bar; its panel lists the meetings \
@@ -320,6 +342,22 @@ impl Row {
             Row::Declined => {
                 p.show_declined = !p.show_declined;
                 Effect::Reload
+            }
+            Row::WorkShown => {
+                p.work_shown = !p.work_shown;
+                Effect::Stored
+            }
+            Row::WorkStart => {
+                p.work_start = cycle(&WORK_STARTS, p.work_start, forward, 6);
+                Effect::Stored
+            }
+            Row::WorkEnd => {
+                p.work_end = cycle(&WORK_ENDS, p.work_end, forward, 10);
+                Effect::Stored
+            }
+            Row::WorkDays => {
+                p.work_days = cycle(&WorkDays::ALL, p.work_days, forward, 0);
+                Effect::Stored
             }
             Row::Motion => {
                 p.motion = !p.motion;
@@ -469,6 +507,23 @@ mod tests {
             Effect::Open(Link::Microsoft)
         );
         assert_eq!(p, before, "a link changes nothing");
+    }
+
+    #[test]
+    fn working_hours_read_on_the_clock_and_change_by_half_hours() {
+        let mut p = Prefs::default();
+        assert_eq!(Row::WorkStart.value(&p), "09:00");
+        Row::WorkStart.change(&mut p, false);
+        assert_eq!(p.work_start, 510);
+        p.clock = Clock::H12;
+        assert_eq!(Row::WorkStart.value(&p), "8:30 am");
+        assert_eq!(Row::WorkEnd.value(&p), "6:00 pm");
+        p.work_start = 720;
+        assert_eq!(Row::WorkStart.value(&p), "12:00 pm");
+        Row::WorkDays.change(&mut p, true);
+        assert_eq!(Row::WorkDays.value(&p), "Monday to Saturday");
+        Row::WorkShown.change(&mut p, true);
+        assert_eq!(Row::WorkShown.value(&p), "Not shown");
     }
 
     #[test]

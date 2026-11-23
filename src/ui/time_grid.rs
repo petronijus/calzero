@@ -5,10 +5,13 @@
 //! one, in one strip that the pan shifts sideways (`calzero::view::pan`).
 
 use calzero::event::{EventTime, Status as EventStatus};
+use std::time::{Duration, Instant};
+
 use calzero::view::density::{LANE_ROWS, Lane};
 use calzero::view::grid::{
     Bar, TimedBlock, bars, bars_per_column, in_all_day_lane, lane_fit, nested_columns,
 };
+use calzero::view::motion::toward;
 use calzero::view::occurrence::Occurrence;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -93,15 +96,34 @@ pub fn render(
         readable,
         style::CASCADE_INDENT_PX / col_w.max(1.0),
     );
+    let peek = view.lane_peek_shown(cx);
+    if view.lane_peek_moves(cx) {
+        window.request_animation_frame();
+    }
+    let lane_mode = if peek > 0.0 {
+        Lane::Expanded
+    } else {
+        view.prefs.density.lane
+    };
     // The lane is fitted per period, so a busy neighbour off screen never
     // changes how the shown days look; its height is the shown period's.
     let parts: Vec<LanePart> = periods
         .iter()
         .enumerate()
-        .map(|(k, q)| lane_part(view, items, &q.days(), k * n))
+        .map(|(k, q)| lane_part(view, items, &q.days(), k * n, lane_mode))
         .collect();
     let lane_lines = parts[1].lines;
-    let collapsed = view.prefs.density.lane == Lane::Collapsed;
+    // What the lane takes of the window: peeked into, it opens over the
+    // hours, which stay where they are.
+    let base_lines = if peek > 0.0 {
+        let days = view.period.days();
+        lane_part(view, items, &days, n, view.prefs.density.lane).lines
+    } else {
+        lane_lines
+    };
+    let collapsed = lane_mode == Lane::Collapsed;
+    let view_collapsed = view.prefs.density.lane == Lane::Collapsed;
+    let view_expanded = view.prefs.density.lane == Lane::Expanded;
 
     let gutter_px = view.gutter_px();
     let ghosts: Vec<Vec<Ghost>> = days.iter().map(|&d| view.ghosts_on(d, cx)).collect();
@@ -112,7 +134,9 @@ pub fn render(
         .collect();
     // A new all-day event shows on a line of its own below the bars.
     let ghost_line = usize::from(!lane_ghosts.is_empty());
-    let lane_h = (lane_lines + ghost_line).max(1) as f32 * style::ROW_PX + 4.0;
+    let height = |lines: usize| (lines + ghost_line).max(1) as f32 * style::ROW_PX + 4.0;
+    let base_h = height(base_lines);
+    let lane_h = base_h + (height(lane_lines) - base_h) * peek;
     let c = Ctx {
         view,
         items,
@@ -138,9 +162,41 @@ pub fn render(
                 .children(days.iter().enumerate().map(|(i, &d)| day_header(&c, i, d))),
         ));
 
+    let pointer = cx.entity().downgrade();
+    // Its rows are no mouse targets of one kind, so whether the mouse is
+    // over the lane is asked of its bounds.
+    let over = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let exited = pointer.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    let inside = bounds.contains(&e.position);
+                    pointer.update(cx, |v, cx| v.lane_pointer(inside, cx)).ok();
+                }
+            });
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    exited.update(cx, |v, cx| v.lane_pointer(false, cx)).ok();
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0();
     let lane = div()
+        .absolute()
+        .top(px(style::DAY_HEADER_PX))
+        .left_0()
+        .right_0()
+        .overflow_hidden()
+        .bg(p.background)
+        .when(peek > 0.0, |e| {
+            e.block_mouse_except_scroll()
+                .shadow(style::raised_shadow(&p))
+        })
+        .child(over)
         .flex()
-        .flex_none()
         .h(px(lane_h))
         .border_b_1()
         .border_color(p.border)
@@ -156,7 +212,22 @@ pub fn render(
                 .text_color(p.muted)
                 .cursor_pointer()
                 .on_click(cx.listener(|v, _, _, cx| v.cycle_lane_by_mouse(cx)))
-                .child(if collapsed { "all-day ▸" } else { "all-day" }),
+                .child(if collapsed { "all-day ▸" } else { "all-day" })
+                // What "+N" opened closes again.
+                .when(view_expanded && parts[1].shown_rows > LANE_ROWS, |e| {
+                    e.child(
+                        div()
+                            .id("all-day-less")
+                            .debug_selector(|| "all-day-less".to_owned())
+                            .rounded(px(4.0))
+                            .hover(|e| e.text_color(p.foreground))
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                cx.stop_propagation();
+                                v.cap_lane(cx);
+                            }))
+                            .child("less ▴"),
+                    )
+                }),
         )
         .child(strip(
             strip_left,
@@ -206,7 +277,8 @@ pub fn render(
                         .rounded(px(4.0))
                         .border_1()
                         .border_color(accent)
-                        .bg(style::block_fill(accent))
+                        .bg(accent)
+                        .text_color(style::ink(accent))
                         .opacity(0.9)
                         .line_height(px(style::ROW_PX - 2.0))
                         .child(if title.is_empty() {
@@ -234,26 +306,56 @@ pub fn render(
                                 .filter(|(_, n)| **n > 0)
                                 .map(|(i, &n)| (part.first_column + i, n, part.shown_rows))
                         })
+                        // Peeked into, the "+N" the mouse rests on stays
+                        // under it, unseen: the click still opens the lane
+                        // for good and reaches no bar.
+                        .chain(
+                            view.lane_peek
+                                .at
+                                .filter(|_| peek > 0.0)
+                                .map(|(i, rows)| (i, 0, rows)),
+                        )
                         .map(|(i, n, shown_rows)| {
-                            let label = if collapsed {
+                            let seen = n > 0;
+                            let label = if !seen {
+                                String::new()
+                            } else if collapsed {
                                 format!("{n} all-day")
                             } else {
                                 format!("+{n}")
                             };
                             div()
                                 .id(("all-day-more", i))
-                                .debug_selector(move || format!("all-day-more-{i}"))
+                                .debug_selector(move || {
+                                    let kept = if seen { "" } else { "-kept" };
+                                    format!("all-day-more-{i}{kept}")
+                                })
                                 // Its click shows more, never a new event.
                                 .block_mouse_except_scroll()
                                 .absolute()
                                 .top(px(2.0 + shown_rows as f32 * style::ROW_PX))
-                                .left(px(column_edge(col_w, i) + 6.0))
+                                // As wide as a bar: a click anywhere on the line is on it.
+                                .left(px(column_edge(col_w, i) + 2.0))
+                                .w(px(column_edge(col_w, i + 1) - column_edge(col_w, i) - 4.0))
+                                .px_1()
+                                .rounded(px(4.0))
+                                .when(seen, |e| e.hover(|e| e.bg(p.hover)))
                                 .h(px(style::ROW_PX - 2.0))
                                 .text_size(px(11.0))
                                 .text_color(p.muted)
                                 .cursor_pointer()
+                                .on_hover(cx.listener(move |v, over: &bool, _, cx| {
+                                    if *over && seen {
+                                        v.lane_more_over(i, shown_rows, cx)
+                                    }
+                                }))
+                                .child(left_by_mouse(i, cx))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|v, _, _, _| v.lane_peek_wait_off()),
+                                )
                                 .on_click(cx.listener(move |v, _, _, cx| {
-                                    if collapsed {
+                                    if view_collapsed {
                                         v.cycle_lane_by_mouse(cx)
                                     } else {
                                         v.expand_lane(cx)
@@ -266,7 +368,7 @@ pub fn render(
 
     let grid_h = 24.0 * hour_px;
     let gutter = super::zones::gutter(c.view, super::zones::reference_day(c.view), hour_px, grid_h);
-    let body = div()
+    let mut body = div()
         .id("time-grid")
         .debug_selector(|| "time-grid".to_owned())
         .flex_1()
@@ -292,15 +394,20 @@ pub fn render(
             ),
         )));
 
+    // A wheel or fingers going sideways page the days and leave the hours.
+    body.style().restrict_scroll_to_axis = Some(true);
+
     div()
         .flex_1()
         .flex()
         .flex_col()
         .min_h_0()
         .on_scroll(cx.listener(|v, e: &ScrollEvent, w, cx| v.on_scroll(e, w, cx)))
+        .relative()
         .child(header)
-        .child(lane)
+        .child(div().flex_none().h(px(base_h)))
         .child(body)
+        .child(lane)
 }
 
 /// One period's share of the all-day lane, in strip columns.
@@ -320,9 +427,10 @@ fn lane_part(
     items: &[Occurrence],
     days: &[Date],
     first_column: usize,
+    lane: Lane,
 ) -> LanePart {
     let (mut lane_bars, rows) = bars(items, days, &view.zone, |o| in_all_day_lane(&o.time));
-    let (shown_rows, more, lines) = match view.prefs.density.lane {
+    let (shown_rows, more, lines) = match lane {
         Lane::Collapsed => {
             let counts = bars_per_column(&lane_bars, days.len());
             let any = counts.iter().any(|&n| n > 0);
@@ -426,6 +534,9 @@ fn day_column(
 ) -> Div {
     let bounds = c.view.column_bounds.clone();
     let (hour_px, line) = (c.hour_px, c.p.hour_line);
+    let off_color = c.p.off_hours;
+    let prefs = &c.view.prefs;
+    let off = prefs.off_hours(d);
     let mut col = div()
         .debug_selector(|| format!("day-{d}"))
         .relative()
@@ -438,6 +549,16 @@ fn day_column(
                     bounds.borrow_mut().insert(d, b);
                 },
                 move |b, _, window, _| {
+                    for (from, to) in off {
+                        let y = |m: i64| px(m as f32 * hour_px / 60.0);
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: point(b.origin.x, b.origin.y + y(from)),
+                                size: size(b.size.width, y(to - from)),
+                            },
+                            off_color,
+                        ));
+                    }
                     for hour in 1..24 {
                         window.paint_quad(fill(
                             Bounds {
@@ -466,7 +587,9 @@ fn day_column(
         .w(px(c.edge(i + 1) - c.edge(i)))
         .border_l_1()
         .border_color(c.p.border)
-        .when(style::is_weekend(d), |e| e.bg(c.p.weekend));
+        .when(!prefs.work_shown && style::is_weekend(d), |e| {
+            e.bg(c.p.weekend)
+        });
     // Other people's time, under the user's own events.
     col = col.children(super::people::overlay_blocks(c.view, d, c.hour_px));
     let items = c.items;
@@ -595,26 +718,13 @@ fn edge(o: &Occurrence, grip: Grip, cx: &mut Context<CalendarView>) -> Div {
         )
 }
 
-/// The fill of an event: its calendar's colour, solid when selected.
-fn event_fill(accent: Hsla, selected: bool) -> Hsla {
-    if selected {
-        Hsla { a: 0.85, ..accent }
-    } else {
-        style::block_fill(accent)
-    }
-}
-
 fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence, cx: &mut Context<CalendarView>) -> Div {
     let px_per_min = c.hour_px / 60.0;
     let height = ((b.end - b.start) as f32 * px_per_min).max(style::MIN_BLOCK_PX) - 2.0;
     let accent = style::accent(&c.view.snapshot, c.p, o);
     let (outer, selected) = selectable(div(), c, o, cx);
-    let text = if selected {
-        c.p.background
-    } else {
-        c.p.foreground
-    };
-    let quiet = if selected { c.p.background } else { c.p.muted };
+    let look = style::look(c.p, accent, o, selected);
+    let quiet = look.quiet;
     let two_lines = height >= 2.0 * style::LINE_PX + 2.0;
     // A part of an event that goes on across midnight has square corners
     // where it is cut.
@@ -641,29 +751,22 @@ fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence, cx: &mut Context<CalendarView>
                 .rounded_tr(px(top_r))
                 .rounded_bl(px(bottom_r))
                 .rounded_br(px(bottom_r))
-                .border_l_2()
-                .border_color(accent)
-                .bg(event_fill(accent, selected))
-                // Over another block: a solid fill and a shadow, so the
-                // one underneath does not show through.
+                .border_1()
+                .border_color(look.edge)
+                .bg(look.fill)
+                // Over another block: a rim of the background and a shadow
+                // part the two.
                 .when(b.placement.depth > 0 && !selected, |e| {
-                    e.bg(style::over(c.p.background, event_fill(accent, false)))
-                        .shadow_sm()
+                    e.border_color(c.p.background).shadow_sm()
                 })
+                .when(selected, |e| e.border_2().shadow_sm())
                 .when(style::awaiting(o, selected), |e| {
-                    // No fill, unless it lies over another block.
-                    e.bg(if b.placement.depth > 0 {
-                        c.p.background
-                    } else {
-                        gpui_kit::transparent_black()
-                    })
-                    .border_1()
-                    .border_dashed()
+                    e.border_color(look.edge).border_dashed()
                 })
-                .text_color(text)
+                .text_color(look.text)
                 .line_height(px(style::LINE_PX))
                 .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
-                .when(o.declined, |e| e.opacity(0.45).line_through())
+                .when(o.declined, |e| e.line_through())
                 .when(two_lines, |e| {
                     e.child(div().font_weight(FontWeight::MEDIUM).child(style::title(o)))
                         .child(div().text_color(quiet).child(time_range(c, o)))
@@ -689,6 +792,7 @@ fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence, cx: &mut Context<CalendarView>) ->
     let left = c.edge(b.first) + 2.0;
     let width = c.edge(b.end) - c.edge(b.first) - 4.0;
     let (outer, selected) = selectable(div(), c, o, cx);
+    let look = style::look(c.p, accent, o, selected);
     outer
         .absolute()
         .block_mouse_except_scroll()
@@ -699,18 +803,14 @@ fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence, cx: &mut Context<CalendarView>) ->
         .px_1()
         .overflow_hidden()
         .rounded(px(4.0))
-        .bg(event_fill(accent, selected))
-        .when(selected, |e| e.text_color(c.p.background))
-        .border_l_2()
-        .border_color(accent)
-        .when(style::awaiting(o, selected), |e| {
-            e.bg(gpui_kit::transparent_black())
-                .border_1()
-                .border_dashed()
-        })
-        .line_height(px(style::ROW_PX - 2.0))
+        .bg(look.fill)
+        .text_color(look.text)
+        .border_1()
+        .border_color(look.edge)
+        .when(style::awaiting(o, selected), |e| e.border_dashed())
+        .line_height(px(style::ROW_PX - 4.0))
         .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
-        .when(o.declined, |e| e.opacity(0.45).line_through())
+        .when(o.declined, |e| e.line_through())
         // A bar that began off screen keeps its title in view.
         .child(
             div()
@@ -719,4 +819,142 @@ fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence, cx: &mut Context<CalendarView>) ->
                 ))
                 .child(style::title(o)),
         )
+}
+
+/// How long the mouse rests on "+N" before the lane opens, and away from
+/// the lane before it folds: passing by does neither.
+const PEEK_AFTER: Duration = Duration::from_millis(120);
+const FOLD_AFTER: Duration = Duration::from_millis(220);
+
+/// The all-day lane opened for a look, while the mouse is over it.
+#[derive(Default)]
+pub struct LanePeek {
+    open: bool,
+    /// Since when it opens or folds, and from how far.
+    moved: Option<(Instant, f32)>,
+    /// What the mouse has asked for and waits out: open or fold.
+    asked: Option<(bool, Task<()>)>,
+    /// The "+N" under the mouse: its column of the strip and its row.
+    at: Option<(usize, usize)>,
+}
+
+/// Tells when the mouse goes off the "+N" this is in. GPUI's hover ends on
+/// any move of a press too, which must not.
+fn left_by_mouse(i: usize, cx: &mut Context<CalendarView>) -> impl IntoElement {
+    let view = cx.weak_entity();
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture
+                    && e.pressed_button.is_none()
+                    && !bounds.contains(&e.position)
+                {
+                    view.update(cx, |v, cx| v.lane_more_left(i, cx)).ok();
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+impl CalendarView {
+    /// How far the lane is open for a look, 0 to 1.
+    fn lane_peek_shown(&self, cx: &App) -> f32 {
+        let to = if self.lane_peek.open { 1.0 } else { 0.0 };
+        match self.lane_peek.moved {
+            Some((since, from)) if self.animates(cx) => {
+                let elapsed = cx
+                    .background_executor()
+                    .now()
+                    .saturating_duration_since(since);
+                toward(from, to, elapsed).unwrap_or(to)
+            }
+            _ => to,
+        }
+    }
+
+    fn lane_peek_moves(&self, cx: &App) -> bool {
+        let to = if self.lane_peek.open { 1.0 } else { 0.0 };
+        self.lane_peek_shown(cx) != to
+    }
+
+    /// The mouse came over the "+N" of column `i`, on row `row`. Never in a
+    /// drag: what is dragged would go under the lane.
+    fn lane_more_over(&mut self, i: usize, row: usize, cx: &mut Context<Self>) {
+        if !self.lane_drags() {
+            self.lane_peek.at = Some((i, row));
+            self.lane_peek_ask(true, cx);
+        }
+    }
+
+    /// The mouse is off the "+N" of column `i`.
+    fn lane_more_left(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.lane_peek.at.is_none_or(|(at, _)| at != i) {
+            return;
+        }
+        if !self.lane_peek.open {
+            self.lane_peek.asked = None;
+        }
+        self.lane_peek.at = None;
+        cx.notify();
+    }
+
+    fn lane_drags(&self) -> bool {
+        self.event_drag.is_some() || self.create_drag.is_some() || self.box_drag.is_some()
+    }
+
+    /// A press on "+N": it is a click, not a look.
+    fn lane_peek_wait_off(&mut self) {
+        if !self.lane_peek.open {
+            self.lane_peek.asked = None;
+        }
+    }
+
+    /// The mouse moved, over the lane or not.
+    fn lane_pointer(&mut self, inside: bool, cx: &mut Context<Self>) {
+        if !self.lane_peek.open {
+            return;
+        }
+        if inside {
+            self.lane_peek.asked = None;
+        } else if self.lane_drags() {
+            // Down into the hours with something in hand: they must show.
+            self.lane_peek_end();
+            cx.notify();
+        } else {
+            self.lane_peek_ask(false, cx);
+        }
+    }
+
+    fn lane_peek_ask(&mut self, open: bool, cx: &mut Context<Self>) {
+        let asked = self.lane_peek.asked.as_ref().map(|(o, _)| *o);
+        if asked == Some(open) || self.lane_peek.open == open {
+            return;
+        }
+        let wait = if open { PEEK_AFTER } else { FOLD_AFTER };
+        let timer = cx.background_executor().timer(wait);
+        let task = cx.spawn(async move |this, cx| {
+            timer.await;
+            this.update(cx, |v, cx| {
+                if open && v.lane_drags() {
+                    v.lane_peek_end();
+                    return;
+                }
+                let from = v.lane_peek_shown(cx);
+                v.lane_peek.open = open;
+                v.lane_peek.moved = Some((cx.background_executor().now(), from));
+                v.lane_peek.asked = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.lane_peek.asked = Some((open, task));
+    }
+
+    /// The look is over at once: the lane's own height changes.
+    pub(super) fn lane_peek_end(&mut self) {
+        self.lane_peek = LanePeek::default();
+    }
 }

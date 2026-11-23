@@ -1165,11 +1165,11 @@ impl CalendarView {
             from,
             until,
             minutes: s.minutes,
-            day_start: 9 * 60,
-            day_end: 18 * 60,
+            day_start: self.prefs.work_start,
+            day_end: self.prefs.work_end,
             step,
             zone: self.zone.clone(),
-            weekdays: [true, true, true, true, true, false, false],
+            weekdays: self.prefs.work_days.by_day(),
         };
         s.slots = people::suggest(&busy, &want, MEET_SLOTS);
         s.at = s.at.min(s.slots.len().saturating_sub(1));

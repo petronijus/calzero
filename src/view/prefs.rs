@@ -24,6 +24,10 @@ pub const KEY_CALL_PROVIDER: &str = "event.call_provider";
 pub const KEY_MS_ACCOUNT: &str = "conferencing.microsoft_account";
 pub const KEY_PANEL_DOCKED: &str = "view.panel_docked";
 pub const KEY_MOTION: &str = "view.motion";
+pub const KEY_WORK_SHOWN: &str = "view.work_hours";
+pub const KEY_WORK_START: &str = "view.work_start";
+pub const KEY_WORK_END: &str = "view.work_end";
+pub const KEY_WORK_DAYS: &str = "view.work_days";
 pub const KEY_REMINDERS: &str = "notify.reminders";
 pub const KEY_MEETING_ALERT: &str = "notify.meeting_alert";
 pub const KEY_ALERT_SOUND: &str = "notify.sound";
@@ -205,6 +209,74 @@ impl BarAhead {
     }
 }
 
+/// The days worked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WorkDays {
+    #[default]
+    MonFri,
+    MonSat,
+    SunThu,
+    Every,
+}
+
+impl WorkDays {
+    pub const ALL: [WorkDays; 4] = [
+        WorkDays::MonFri,
+        WorkDays::MonSat,
+        WorkDays::SunThu,
+        WorkDays::Every,
+    ];
+
+    pub fn contains(self, day: Weekday) -> bool {
+        match self {
+            WorkDays::MonFri => !matches!(day, Weekday::Saturday | Weekday::Sunday),
+            WorkDays::MonSat => day != Weekday::Sunday,
+            WorkDays::SunThu => !matches!(day, Weekday::Friday | Weekday::Saturday),
+            WorkDays::Every => true,
+        }
+    }
+
+    /// By the day of the week, Monday first.
+    pub fn by_day(self) -> [bool; 7] {
+        WEEKDAYS.map(|d| self.contains(d))
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WorkDays::MonFri => "Monday to Friday",
+            WorkDays::MonSat => "Monday to Saturday",
+            WorkDays::SunThu => "Sunday to Thursday",
+            WorkDays::Every => "Every day",
+        }
+    }
+
+    fn as_setting(self) -> &'static str {
+        match self {
+            WorkDays::MonFri => "mon-fri",
+            WorkDays::MonSat => "mon-sat",
+            WorkDays::SunThu => "sun-thu",
+            WorkDays::Every => "every",
+        }
+    }
+
+    fn from_setting(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|d| d.as_setting() == s)
+            .unwrap_or_default()
+    }
+}
+
+/// When work can start and end, in minutes of the day: every start comes
+/// before every end.
+pub const WORK_STARTS: [i64; 13] = [
+    360, 390, 420, 450, 480, 510, 540, 570, 600, 630, 660, 690, 720,
+];
+pub const WORK_ENDS: [i64; 19] = [
+    780, 810, 840, 870, 900, 930, 960, 990, 1020, 1050, 1080, 1110, 1140, 1170, 1200, 1230, 1260,
+    1290, 1320,
+];
+
 /// How long a snoozed reminder waits, in minutes.
 pub const SNOOZES: [i64; 6] = [1, 5, 10, 15, 30, 60];
 
@@ -333,6 +405,13 @@ pub struct Prefs {
     pub auto_meet: AutoMeet,
     /// Which provider a call added by hand (`E J`) uses.
     pub call_provider: CallProvider,
+    /// The hours outside work are shaded in the grid.
+    pub work_shown: bool,
+    /// Work, in minutes of the day (of [`WORK_STARTS`], [`WORK_ENDS`]);
+    /// suggested times keep to it too.
+    pub work_start: i64,
+    pub work_end: i64,
+    pub work_days: WorkDays,
     /// The event panel sits at the right of the window, the days beside
     /// it; else it floats as a card next to the event, over the days.
     pub panel_docked: bool,
@@ -368,6 +447,10 @@ impl Default for Prefs {
             end_early: 0,
             auto_meet: AutoMeet::Every,
             call_provider: CallProvider::Meet,
+            work_shown: true,
+            work_start: 540,
+            work_end: 1080,
+            work_days: WorkDays::default(),
             panel_docked: false,
             motion: true,
             reminders: true,
@@ -418,6 +501,12 @@ impl Prefs {
             call_provider: get(KEY_CALL_PROVIDER)
                 .map(|s| CallProvider::from_setting(&s))
                 .unwrap_or_default(),
+            work_shown: get(KEY_WORK_SHOWN).as_deref() != Some("0"),
+            work_start: one_of(get(KEY_WORK_START), &WORK_STARTS, 540),
+            work_end: one_of(get(KEY_WORK_END), &WORK_ENDS, 1080),
+            work_days: get(KEY_WORK_DAYS)
+                .map(|s| WorkDays::from_setting(&s))
+                .unwrap_or_default(),
             panel_docked: get(KEY_PANEL_DOCKED).as_deref() == Some("1"),
             motion: get(KEY_MOTION).as_deref() != Some("0"),
             reminders: get(KEY_REMINDERS).as_deref() != Some("0"),
@@ -465,6 +554,10 @@ impl Prefs {
                 before.call_provider,
                 stored.call_provider,
             ),
+            work_shown: pick(now.work_shown, before.work_shown, stored.work_shown),
+            work_start: pick(now.work_start, before.work_start, stored.work_start),
+            work_end: pick(now.work_end, before.work_end, stored.work_end),
+            work_days: pick(now.work_days, before.work_days, stored.work_days),
             panel_docked: pick(now.panel_docked, before.panel_docked, stored.panel_docked),
             motion: pick(now.motion, before.motion, stored.motion),
             reminders: pick(now.reminders, before.reminders, stored.reminders),
@@ -485,6 +578,19 @@ impl Prefs {
                 stored.invite_notifications,
             ),
             bar_ahead: pick(now.bar_ahead, before.bar_ahead, stored.bar_ahead),
+        }
+    }
+
+    /// The parts of `day` to shade as not worked, in minutes; none when
+    /// that is off.
+    pub fn off_hours(&self, day: Date) -> Vec<(i64, i64)> {
+        const DAY: i64 = 24 * 60;
+        if !self.work_shown {
+            Vec::new()
+        } else if self.work_days.contains(day.weekday()) {
+            vec![(0, self.work_start), (self.work_end, DAY)]
+        } else {
+            vec![(0, DAY)]
         }
     }
 
@@ -527,6 +633,13 @@ impl Prefs {
                 self.call_provider.as_setting().to_owned(),
             ),
             (
+                KEY_WORK_SHOWN,
+                if self.work_shown { "1" } else { "0" }.to_owned(),
+            ),
+            (KEY_WORK_START, self.work_start.to_string()),
+            (KEY_WORK_END, self.work_end.to_string()),
+            (KEY_WORK_DAYS, self.work_days.as_setting().to_owned()),
+            (
                 KEY_PANEL_DOCKED,
                 if self.panel_docked { "1" } else { "0" }.to_owned(),
             ),
@@ -548,6 +661,14 @@ impl Prefs {
             (KEY_BAR_AHEAD, self.bar_ahead.as_setting()),
         ]
     }
+}
+
+/// A stored number, one of `all`; anything else is `fallback`.
+fn one_of(stored: Option<String>, all: &[i64], fallback: i64) -> i64 {
+    stored
+        .and_then(|s| s.parse().ok())
+        .filter(|m| all.contains(m))
+        .unwrap_or(fallback)
 }
 
 /// A stored trim, one of [`TRIMS`]; anything else is none.
@@ -613,6 +734,26 @@ mod tests {
     }
 
     #[test]
+    fn the_hours_outside_work_are_shaded() {
+        let mut p = Prefs::default();
+        let (friday, saturday) = (
+            jiff::civil::date(2026, 11, 20),
+            jiff::civil::date(2026, 11, 21),
+        );
+        assert_eq!(p.off_hours(friday), [(0, 540), (1080, 1440)]);
+        assert_eq!(p.off_hours(saturday), [(0, 1440)]);
+        p.work_days = WorkDays::SunThu;
+        assert_eq!(p.off_hours(friday), [(0, 1440)]);
+        assert_eq!(
+            p.work_days.by_day(),
+            [true, true, true, true, false, false, true]
+        );
+        assert!(WORK_STARTS.iter().max() < WORK_ENDS.iter().min());
+        p.work_shown = false;
+        assert!(p.off_hours(saturday).is_empty());
+    }
+
+    #[test]
     fn prefs_round_trip_and_bad_values_mean_the_defaults() {
         let mut p = Prefs {
             show_declined: false,
@@ -625,6 +766,10 @@ mod tests {
             end_early: 10,
             auto_meet: AutoMeet::WorkOnly,
             call_provider: CallProvider::Teams,
+            work_shown: false,
+            work_start: 480,
+            work_end: 990,
+            work_days: WorkDays::SunThu,
             panel_docked: true,
             motion: false,
             reminders: false,

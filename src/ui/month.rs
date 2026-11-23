@@ -69,8 +69,31 @@ pub fn render(
         .flex_col()
         .min_h_0()
         .on_scroll(cx.listener(|v, e: &ScrollEvent, w, cx| v.on_scroll(e, w, cx)))
+        .relative()
+        .child(notches(cx))
         .child(header)
         .child(div().relative().flex_1().overflow_hidden().child(strip))
+}
+
+/// A wheel's notch over the month is a month, before the smooth wheel
+/// ([`super::wheel`], painted later) would take it for a scroll.
+fn notches(cx: &mut Context<CalendarView>) -> impl IntoElement {
+    let view = cx.weak_entity();
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && matches!(e.delta, ScrollDelta::Lines(_))
+                    && hitbox.should_handle_scroll(window)
+                {
+                    view.update(cx, |v, cx| v.on_scroll(e, window, cx)).ok();
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 fn month_block(
@@ -169,6 +192,7 @@ fn week_row(
         let o = &items[b.item];
         let accent = style::accent(&view.snapshot, p, o);
         let selected = view.selection.contains(o);
+        let look = style::look(p, accent, o, selected);
         bars.push(
             super::select::event_handlers(div(), o, cx)
                 .absolute()
@@ -179,23 +203,15 @@ fn week_row(
                 .px_1()
                 .overflow_hidden()
                 .rounded(px(4.0))
-                .bg(if selected {
-                    Hsla { a: 0.85, ..accent }
-                } else {
-                    style::block_fill(accent)
-                })
-                .when(selected, |e| e.text_color(p.background))
-                .border_l_2()
-                .border_color(accent)
-                .when(style::awaiting(o, selected), |e| {
-                    e.bg(gpui_kit::transparent_black())
-                        .border_1()
-                        .border_dashed()
-                })
-                .line_height(px(style::ROW_PX - 2.0))
+                .bg(look.fill)
+                .text_color(look.text)
+                .border_1()
+                .border_color(look.edge)
+                .when(style::awaiting(o, selected), |e| e.border_dashed())
+                .line_height(px(style::ROW_PX - 4.0))
                 .text_size(px(11.0))
                 .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
-                .when(o.declined, |e| e.opacity(0.45).line_through())
+                .when(o.declined, |e| e.line_through())
                 .child(style::title(o)),
         );
     }

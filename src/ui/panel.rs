@@ -2076,7 +2076,7 @@ pub fn render(
                     .child(div().child(service))
                     .when_some(code, |e, c| e.child(div().text_color(p.muted).child(c)))
                     .child(div().flex_1())
-                    .child(primary("Join", cx, |v, w, cx| {
+                    .child(primary(&p, "Join", cx, |v, w, cx| {
                         v.panel_action(PanelAction::Join, w, cx)
                     }))
                     .when(d.conference && editable, |e| {
@@ -2185,7 +2185,7 @@ pub fn render(
                             .w(px(14.0))
                             .flex()
                             .justify_center()
-                            .child(div().size(px(10.0)).rounded(px(3.0)).bg(dot)),
+                            .child(div().size(px(10.0)).rounded_full().bg(dot)),
                     )
                     .child(div().flex_1().overflow_hidden().child(chip(
                         &p,
@@ -2337,23 +2337,27 @@ fn icon_button(
         )
 }
 
-/// The one button that stands out (Join).
+/// The button that stands out a little (Join): as the others, filled as a
+/// chosen one.
 fn primary(
+    p: &Palette,
     label: &'static str,
     cx: &mut Context<CalendarView>,
     on_click: impl Fn(&mut CalendarView, &mut Window, &mut Context<CalendarView>) + 'static,
 ) -> Div {
     div()
         .flex_none()
-        .px_3()
-        .py(px(3.0))
-        .rounded(px(5.0))
-        // Blue, as a call to join is everywhere; red would read as a
-        // warning.
-        .bg(hsla(0.6, 0.75, 0.5, 1.0))
-        .text_color(hsla(0.0, 0.0, 1.0, 1.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .h(px(22.0))
+        .px_2()
+        .flex()
+        .items_center()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(p.edge)
+        .bg(p.selection)
+        .text_size(px(11.0))
         .cursor_pointer()
+        .hover(|e| e.bg(p.hover))
         .child(label)
         .on_mouse_down(
             MouseButton::Left,

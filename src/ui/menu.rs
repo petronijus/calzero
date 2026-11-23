@@ -1,4 +1,5 @@
-//! The context menu of an event (right click): answering an invitation
+//! The menu of a calendar in the list (its three dots, a right click or
+//! `O`), and the context menu of an event (right click): answering an invitation
 //! (with or without a note), opening it, joining its call, its guests'
 //! free/busy, duplicating and deleting. Every entry is a key command too
 //! and does exactly what the key does, so the menu names the key; `↑`/`↓`
@@ -10,11 +11,17 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::calendar::CalendarView;
+use super::data::CalendarRow;
 use super::style::{self, palette};
 use super::*;
+use calzero::store::CalendarKey;
 
 /// The key context of the open menu.
 pub const MENU_CONTEXT: &str = "EventMenu";
+
+/// How wide a menu is, and how high about an entry.
+const WIDTH_PX: f32 = 220.0;
+const ENTRY_PX: f32 = 26.0;
 
 /// The open menu.
 pub struct EventMenu {
@@ -45,6 +52,31 @@ fn entries(o: &Occurrence) -> Vec<(&'static str, &'static str, Box<dyn Action>)>
     list.push(("Export (ICS)", "E X", Box::new(ExportEvents)));
     list.push(("Open in Google Calendar", "E O", Box::new(OpenInGoogle)));
     list.push(("Delete", "Del", Box::new(DeleteEvents)));
+    list
+}
+
+/// The entries for a calendar of the list: what it can have done to it.
+fn calendar_entries(row: &CalendarRow) -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
+    let mut list: Vec<(&'static str, &'static str, Box<dyn Action>)> = vec![
+        (
+            if row.shown { "Hide" } else { "Show" },
+            "Space",
+            Box::new(ToggleCalendar),
+        ),
+        ("Colour…", "Alt+C", Box::new(CalendarColors)),
+    ];
+    if row.color_override.is_some() {
+        list.push(("Google's colour", "⇧C", Box::new(ResetCalendarColor)));
+    }
+    if row.can_write && !row.is_default {
+        list.push(("Make default", "Enter", Box::new(MakeDefaultCalendar)));
+    }
+    list.push(("Move up", "Alt+↑", Box::new(MoveCalendarUp)));
+    list.push(("Move down", "Alt+↓", Box::new(MoveCalendarDown)));
+    list.push(("Calendar settings…", "S", Box::new(CalendarSettings)));
+    if row.can_unpin {
+        list.push(("Remove from list…", "Del", Box::new(RemoveCalendar)));
+    }
     list
 }
 
@@ -96,6 +128,51 @@ impl CalendarView {
         self.menu = Some(EventMenu {
             at,
             entries: entries(&o),
+            chosen: 0,
+            focus,
+            back,
+        });
+        cx.notify();
+    }
+
+    /// The menu of calendar `key`, its corner at `at`: the row becomes the
+    /// list's chosen one, which the entries' commands act on.
+    pub(super) fn open_calendar_menu(
+        &mut self,
+        key: CalendarKey,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.snapshot.rows.iter().find(|r| r.key == key) else {
+            return;
+        };
+        if self.ask.is_some() {
+            return;
+        }
+        let entries = calendar_entries(row);
+        // As a click on the row: a `Del` meant for this calendar must not
+        // delete the events selected in the grid, and a removal is asked
+        // about anew.
+        self.selection.clear();
+        self.confirm_unpin = None;
+        self.set_palette(None, cx);
+        self.selected_calendar = Some(key);
+        let size = window.viewport_size();
+        let height = px(entries.len() as f32 * ENTRY_PX + 10.0);
+        let at = point(
+            at.x.min(size.width - px(WIDTH_PX + 8.0)).max(px(0.0)),
+            at.y.min(size.height - height - px(8.0)).max(px(0.0)),
+        );
+        // A field beside the list keeps the keyboard afterwards.
+        let back = window
+            .focused(cx)
+            .unwrap_or_else(|| self.current_focus(window));
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.menu = Some(EventMenu {
+            at,
+            entries,
             chosen: 0,
             focus,
             back,
@@ -188,7 +265,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                     .absolute()
                     .left(m.at.x)
                     .top(m.at.y)
-                    .w(px(220.0))
+                    .w(px(WIDTH_PX))
                     .p_1()
                     .flex()
                     .flex_col()

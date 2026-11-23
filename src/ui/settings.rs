@@ -128,6 +128,23 @@ impl CalendarView {
         cx.notify();
     }
 
+    /// The dialog at calendar `key`'s own settings (from its menu).
+    pub(super) fn open_calendar_settings(
+        &mut self,
+        key: CalendarKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = self.snapshot.rows.iter().position(|r| r.key == key) else {
+            return;
+        };
+        self.open_settings_at(Section::Calendars, window, cx);
+        if let Some(s) = &mut self.settings {
+            s.at = at;
+            self.settings_change(true, window, cx);
+        }
+    }
+
     /// `Esc`: out of the reminders field, then out of a calendar, then
     /// closed.
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -895,11 +912,11 @@ fn calendar_page(
         })
 }
 
-/// A calendar's colour square.
+/// A calendar's colour dot.
 fn swatch(row: &CalendarRow) -> Div {
     let color = row
         .color
-        .map(|c| rgb(c.to_u32()))
+        .map(|c| rgb(c.shown().to_u32()))
         .unwrap_or_else(|| rgb(0x888888));
-    div().size(px(10.0)).rounded(px(3.0)).bg(color)
+    div().size(px(10.0)).rounded_full().bg(color)
 }

@@ -855,7 +855,7 @@ impl CalendarView {
                 .chain(
                     EVENT_COLORS
                         .iter()
-                        .map(|c| (c.1.to_owned(), Some(rgb(c.2).into()))),
+                        .map(|c| (c.1.to_owned(), Some(style::event_color(c.2)))),
                 )
                 .collect(),
             DraftList::Repeat => {
@@ -947,7 +947,7 @@ pub fn panel(
         .color
         .as_deref()
         .and_then(event_color)
-        .map_or(calendar_color, |c| rgb(c).into());
+        .map_or(calendar_color, style::event_color);
     let color_name = d
         .color
         .as_deref()

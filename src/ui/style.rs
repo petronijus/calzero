@@ -80,6 +80,8 @@ pub struct Palette {
     pub border: Hsla,
     pub hour_line: Hsla,
     pub weekend: Hsla,
+    /// Over the hours nobody works.
+    pub off_hours: Hsla,
     pub today: Hsla,
     pub now: Hsla,
     pub warning: Hsla,
@@ -111,6 +113,7 @@ pub fn palette() -> Palette {
             border: hsla(0.0, 0.0, 0.3, 0.2),
             hour_line: hsla(0.0, 0.0, 0.3, 0.1),
             weekend: hsla(0.0, 0.0, 0.0, 0.025),
+            off_hours: hsla(0.62, 0.2, 0.3, 0.07),
             today: hsla(0.0, 0.75, 0.5, 1.0),
             now: hsla(0.0, 0.8, 0.5, 1.0),
             warning: hsla(0.08, 0.9, 0.42, 1.0),
@@ -131,6 +134,7 @@ pub fn palette() -> Palette {
         border: hsla(0.0, 0.0, 0.5, 0.25),
         hour_line: hsla(0.0, 0.0, 0.5, 0.12),
         weekend: hsla(0.0, 0.0, 1.0, 0.025),
+        off_hours: hsla(0.0, 0.0, 0.0, 0.3),
         today: hsla(0.0, 0.85, 0.62, 1.0),
         now: hsla(0.0, 0.85, 0.6, 1.0),
         warning: hsla(0.11, 0.9, 0.6, 1.0),
@@ -168,12 +172,66 @@ pub fn raised_shadow(p: &Palette) -> Vec<BoxShadow> {
 
 /// A calendar colour as GPUI's.
 pub fn color(rgb: Option<Rgb>, fallback: Hsla) -> Hsla {
-    rgb.map_or(fallback, |c| gpui_kit::rgb(c.to_u32()).into())
+    rgb.map_or(fallback, |c| gpui_kit::rgb(c.shown().to_u32()).into())
 }
 
-/// The tinted fill of an event block in `accent`.
-pub fn block_fill(accent: Hsla) -> Hsla {
-    Hsla { a: 0.28, ..accent }
+/// The colour of event colour `v` (`view::panel::EVENT_COLORS`).
+pub fn event_color(v: u32) -> Hsla {
+    color(Rgb::parse(&format!("{v:06x}")), gpui_kit::black())
+}
+
+/// The text on a block of `accent`: ink of its own hue, or white on a dark
+/// one.
+pub fn ink(accent: Hsla) -> Hsla {
+    let c = Rgba::from(accent);
+    let byte = |v: f32| (v * 255.0).round() as u8;
+    let rgb = Rgb {
+        r: byte(c.r),
+        g: byte(c.g),
+        b: byte(c.b),
+    };
+    if rgb.takes_dark_text() {
+        hsla(accent.h, accent.s * 0.6, 0.07, 1.0)
+    } else {
+        gpui_kit::white()
+    }
+}
+
+/// How an event's block is filled, outlined and written on.
+pub struct Look {
+    pub fill: Hsla,
+    pub edge: Hsla,
+    pub text: Hsla,
+    /// Its time, quieter.
+    pub quiet: Hsla,
+}
+
+/// The look of `o` in `accent`: solid; declined, a faint tint; not answered
+/// yet, an outline ([`awaiting`]); selected, with a rim around.
+pub fn look(p: &Palette, accent: Hsla, o: &Occurrence, selected: bool) -> Look {
+    if o.declined && !selected {
+        return Look {
+            fill: over(p.background, Hsla { a: 0.16, ..accent }),
+            edge: Hsla { a: 0.5, ..accent },
+            text: p.muted,
+            quiet: p.muted,
+        };
+    }
+    if awaiting(o, selected) {
+        return Look {
+            fill: over(p.background, Hsla { a: 0.1, ..accent }),
+            edge: accent,
+            text: p.foreground,
+            quiet: p.muted,
+        };
+    }
+    let text = ink(accent);
+    Look {
+        fill: accent,
+        edge: if selected { p.foreground } else { accent },
+        text,
+        quiet: Hsla { a: 0.72, ..text },
+    }
 }
 
 /// `fg` laid over `bg` (both colours as they show): the solid colour a
@@ -204,7 +262,7 @@ pub fn accent(snapshot: &super::data::Snapshot, p: &Palette, o: &Occurrence) -> 
         .as_deref()
         .and_then(calzero::view::panel::event_color)
     {
-        return gpui_kit::rgb(own).into();
+        return event_color(own);
     }
     let cal = snapshot.calendars.get(&o.cal);
     color(cal.and_then(|s| s.color), p.fallback_event)

@@ -437,6 +437,24 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
             Box::new(FocusCalendarList),
         ),
         (
+            "Calendars",
+            "The chosen calendar's menu…",
+            "hide show default move remove options",
+            Box::new(CalendarMenu),
+        ),
+        (
+            "Calendars",
+            "The chosen calendar's colours…",
+            "color palette",
+            Box::new(CalendarColors),
+        ),
+        (
+            "Calendars",
+            "The chosen calendar's settings…",
+            "reminders color default",
+            Box::new(CalendarSettings),
+        ),
+        (
             "Accounts",
             "Accounts…",
             "sign in out google",

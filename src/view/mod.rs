@@ -11,6 +11,7 @@ pub mod commands;
 pub mod create;
 pub mod density;
 pub mod edit;
+pub mod glide;
 pub mod goto;
 pub mod grid;
 pub mod inbox;
