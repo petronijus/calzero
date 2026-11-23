@@ -814,7 +814,10 @@ impl MsOps for MicrosoftConferencing {
                 .map_err(|e| e.to_string())?;
             if let Some(rotated) = rotated {
                 // Best effort: a lost rotation only costs a reconnect later.
-                let _ = keys.store_microsoft(&account, &rotated).await;
+                // Disconnected meanwhile, it stays forgotten.
+                if let Ok(Some(_)) = keys.load_microsoft(&account).await {
+                    let _ = keys.store_microsoft(&account, &rotated).await;
+                }
             }
             let meeting = ms::graph::create_meeting(&access, &subject, start, end)
                 .await

@@ -12,7 +12,11 @@
 //! 3. moves it to the second calendar with the old etag: 412; with the
 //!    current one: it is there and gone from the first;
 //! 4. deletes it there with an old etag: 412; with the current one; again:
-//!    already gone.
+//!    already gone;
+//! 5. inserts what the new event's form sends with everything filled in (a
+//!    repeating event with a call, no guests), reads it back, deletes it.
+//!
+//! `CALZERO_SPIKE_DRIVE_LINK`, a Google Drive link, is attached in step 5.
 //!
 //! Prints each step's outcome; never a token. A failing step still deletes
 //! the event wherever it is, so nothing is left behind.
@@ -21,6 +25,8 @@ use calzero::auth::{ClientKind, OAuthClient};
 use calzero::google::write::{Deleted, Etag, SendUpdates, new_event_id};
 use calzero::google::{ApiError, GoogleCalendar};
 use calzero::secrets::TokenStore;
+use calzero::view::create::{self, Extras};
+use calzero::view::panel::{self, Repeat, Visibility};
 use serde_json::json;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -59,7 +65,10 @@ async fn run(email: &str, first: &str, second: &str) -> Result<(), BoxError> {
     let mut api = GoogleCalendar::connect(client, refresh);
     let id = new_event_id()?;
 
-    let result = steps(&mut api, &id, first, second).await;
+    let result = match steps(&mut api, &id, first, second).await {
+        Ok(()) => form(&mut api, first).await,
+        Err(e) => Err(e),
+    };
     if result.is_err() {
         // Delete it wherever it ended up.
         for calendar in [first, second] {
@@ -148,4 +157,82 @@ async fn steps(
     let gone = api.delete(second, id, &v3, none).await?;
     check("delete again: already gone", gone == Deleted::Already)?;
     Ok(())
+}
+
+/// The new event's form with everything filled in.
+async fn form(api: &mut GoogleCalendar, calendar: &str) -> Result<(), BoxError> {
+    let id = new_event_id()?;
+    let result = form_steps(api, calendar, &id).await;
+    // Google sets the call up after the insert, which changes the version
+    // under the delete: read again, a few times.
+    let mut cleaned = Ok(());
+    for _ in 0..5 {
+        let event = match api.event(calendar, &id).await {
+            Ok(Some(event)) => event,
+            Ok(None) => break,
+            Err(e) => {
+                cleaned = Err(e.into());
+                continue;
+            }
+        };
+        let Some(etag) = Etag::of(&event).filter(|_| event["status"] != "cancelled") else {
+            break;
+        };
+        match api.delete(calendar, &id, &etag, SendUpdates::None).await {
+            Ok(gone) => {
+                cleaned = check("the form's event is deleted", gone == Deleted::Now);
+                break;
+            }
+            Err(e) => cleaned = Err(e.into()),
+        }
+    }
+    result.and(cleaned)
+}
+
+async fn form_steps(api: &mut GoogleCalendar, calendar: &str, id: &str) -> Result<(), BoxError> {
+    let zone = jiff::tz::TimeZone::get("Europe/Prague")?;
+    // A Saturday, repeating on weekdays.
+    let time = create::at_click(jiff::civil::date(2026, 12, 5), 600, &zone).ok_or("no time")?;
+    let extras = Extras {
+        location: "Rudolfinum".into(),
+        description: "First line\nsecond line".into(),
+        reminders: "10m, 1h email".into(),
+        repeat: Repeat::Weekdays,
+        busy: false,
+        visibility: Visibility::Private,
+        color: Some("5".into()),
+        links: std::env::var("CALZERO_SPIKE_DRIVE_LINK")
+            .into_iter()
+            .collect(),
+    };
+    let mut body = create::to_google(&time, "calzero write spike (form)");
+    check(
+        "the extras read",
+        create::with_extras(&mut body, &time, &extras, Some("Europe/Prague")),
+    )?;
+    body["conferenceData"] = panel::meet_added(&new_event_id()?)["conferenceData"].clone();
+    api.insert(calendar, id, &body, SendUpdates::None).await?;
+    let event = api.event(calendar, id).await?.ok_or("not there")?;
+    for field in [
+        "summary",
+        "location",
+        "description",
+        "recurrence",
+        "transparency",
+        "visibility",
+        "colorId",
+    ] {
+        check(&format!("{field} as sent"), event[field] == body[field])?;
+    }
+    let reminders = event["reminders"]["overrides"].as_array().map(Vec::len);
+    check("both reminders", reminders == Some(2))?;
+    if !extras.links.is_empty() {
+        check(
+            "the attached file",
+            event["attachments"][0]["fileUrl"] == extras.links[0].as_str(),
+        )?;
+        println!("     its title: {}", event["attachments"][0]["title"]);
+    }
+    check("a call", event["conferenceData"].is_object())?;
+    check("nobody invited", event.get("attendees").is_none())
 }

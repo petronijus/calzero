@@ -101,7 +101,7 @@ fn whom(name: &str, met: &[Found]) -> Whom {
 impl CalendarView {
     /// `Q`: the field, or closed again.
     pub(super) fn open_quick_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.question_pending(cx) {
+        if self.form_or_question_open(cx) {
             return;
         }
         if self.quick_add.is_some() {
@@ -233,6 +233,7 @@ impl CalendarView {
             super::create::event_time(&time),
             title,
             &r.guests,
+            None,
             window,
             cx,
         );

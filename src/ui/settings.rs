@@ -99,7 +99,7 @@ impl CalendarView {
             cx.notify();
             return;
         }
-        if self.question_pending(cx) {
+        if self.form_or_question_open(cx) {
             return;
         }
         let back = window

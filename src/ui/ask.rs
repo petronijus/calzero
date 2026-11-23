@@ -76,7 +76,7 @@ pub struct Ask {
     /// What it does beyond the title: who is invited or removed.
     pub detail: Option<String>,
     pub focus: FocusHandle,
-    back: FocusHandle,
+    pub(super) back: FocusHandle,
 }
 
 impl CalendarView {
@@ -146,6 +146,20 @@ impl CalendarView {
         false
     }
 
+    /// [`Self::question_pending`], or a new event is being filled in: no
+    /// dialog opens over it, and no command reaches past it.
+    pub(super) fn form_or_question_open(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.question_pending(cx) {
+            return true;
+        }
+        if self.draft.is_some() {
+            self.status.notice = Some("Create or drop the open new event first".into());
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     pub(super) fn ask_undo(
         &mut self,
         writes: Vec<Planned>,
@@ -176,9 +190,9 @@ impl CalendarView {
         meeting: super::create::NewMeeting,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.question_pending(cx) {
-            return;
+            return false;
         }
         let focus = cx.focus_handle();
         let back = self.focus_to_return(window, cx);
@@ -198,7 +212,9 @@ impl CalendarView {
                     .collect()
             })
             .unwrap_or_default();
-        let meet = if meeting.body.get("conferenceData").is_some() {
+        let meet = if meeting.teams {
+            ", with Microsoft Teams"
+        } else if meeting.body.get("conferenceData").is_some() {
             ", with Google Meet"
         } else {
             ""
@@ -226,8 +242,17 @@ impl CalendarView {
                     )
                 }
             }
-            calzero::event::EventTime::AllDay { start, .. } => {
-                format!("{} · all day", start.strftime("%a %-d %b"))
+            calzero::event::EventTime::AllDay { start, end } => {
+                let last = end.yesterday().unwrap_or(*start);
+                if last > *start {
+                    format!(
+                        "{} – {} · all day",
+                        start.strftime("%a %-d %b"),
+                        last.strftime("%a %-d %b")
+                    )
+                } else {
+                    format!("{} · all day", start.strftime("%a %-d %b"))
+                }
             }
         };
         let repeats = if meeting.body.get("recurrence").is_some() {
@@ -236,7 +261,10 @@ impl CalendarView {
             ""
         };
         let detail = Some(format!(
-            "{when}{repeats} · Invite {}{meet}",
+            "{when}{repeats} · {} · Invite {}{meet}",
+            self.row(meeting.calendar)
+                .map(|r| r.name.clone())
+                .unwrap_or_default(),
             guests.join(", ")
         ));
         self.ask = Some(Ask {
@@ -251,6 +279,7 @@ impl CalendarView {
             back,
         });
         cx.notify();
+        true
     }
 
     /// An answer to an invitation of a series: as Google Calendar asks,
@@ -296,6 +325,8 @@ impl CalendarView {
     /// when it was there, else as [`Self::current_focus`] says.
     fn focus_to_return(&self, window: &Window, cx: &App) -> FocusHandle {
         match &self.panel {
+            // The next guest is typed where the last one was.
+            Some(p) if p.guest.focus_handle(cx).is_focused(window) => p.guest.focus_handle(cx),
             Some(p) if p.focus.contains_focused(window, cx) => p.focus.clone(),
             _ => self.current_focus(window),
         }
@@ -356,7 +387,11 @@ impl CalendarView {
     pub(super) fn ask_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ask) = self.ask.take() {
             window.focus(&ask.back, cx);
+            let invite = matches!(ask.asked, Asked::Invite(_));
             self.depart(|d| &mut d.ask, ask, cx);
+            if invite {
+                self.draft_answered(false, window, cx);
+            }
             cx.notify();
         }
     }
@@ -387,7 +422,10 @@ impl CalendarView {
             (Asked::Fields(plan, edit), Scope::This) => self.commit_fields(plan, *edit, send, cx),
             (Asked::Fields(plan, edit), scope) => self.series_fields(plan, *edit, scope, send, cx),
             (Asked::Undo(writes), _) => self.send_back(writes, send, cx),
-            (Asked::Invite(meeting), _) => self.insert_meeting(*meeting, send, cx),
+            (Asked::Invite(meeting), _) => {
+                let sent = self.insert_meeting(*meeting, send, cx);
+                self.draft_answered(sent, window, cx);
+            }
             (Asked::Answer(a), scope) => self.answer_invitation(
                 a.o,
                 a.response,

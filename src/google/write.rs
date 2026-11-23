@@ -130,12 +130,15 @@ impl<T: Transport, C: Credentials> CalendarApi<T, C> {
             ));
         };
         body.insert("id".into(), Value::String(id.to_owned()));
-        // A video call to set up says so, or Google ignores it.
+        // A video call to set up says so, and so do attached files, or
+        // Google ignores them.
         let call = body.contains_key("conferenceData");
+        let attached = body.contains_key("attachments");
         let body = Value::Object(body);
         let query = query_string(&[
             ("sendUpdates", Some(send.as_str())),
             ("conferenceDataVersion", call.then_some("1")),
+            ("supportsAttachments", attached.then_some("true")),
         ]);
         let url = format!(
             "{API_BASE}/calendars/{}/events?{query}",
@@ -390,6 +393,18 @@ mod tests {
         assert!(!sent[0].url.contains("supportsAttachments"));
         assert!(!sent[1].url.contains("conferenceDataVersion"));
         assert!(sent[1].url.contains("sendUpdates=all"));
+    }
+
+    #[test]
+    fn an_insert_with_files_says_so() {
+        let google = Scripted::new(vec![(200, json!({"id": ID})), (200, json!({"id": ID}))]);
+        let mut api = api(&google);
+        let files = json!({"summary": "x", "attachments": [{"fileUrl": "u"}]});
+        block_on(api.insert(CAL, ID, &files, SendUpdates::None)).unwrap();
+        block_on(api.insert(CAL, ID, &json!({"summary": "x"}), SendUpdates::None)).unwrap();
+        let sent = google.sent.lock().unwrap();
+        assert!(sent[0].url.contains("supportsAttachments=true"));
+        assert!(!sent[1].url.contains("supportsAttachments"));
     }
 
     #[test]

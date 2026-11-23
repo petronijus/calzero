@@ -61,6 +61,11 @@ impl CalendarView {
         let Some(o) = self.shown(&key) else {
             return;
         };
+        self.leave_card(&key, window, cx);
+        if self.ask.is_some() {
+            cx.notify();
+            return;
+        }
         // The clicked event is the one the single-event commands act on:
         // the last of the selection.
         if self.selection.contains(&o) {
@@ -76,7 +81,16 @@ impl CalendarView {
         } else {
             self.selection.only(key);
         }
-        let back = self.current_focus(window);
+        // The event's own card, when it alone is meant, keeps the keyboard.
+        let back = match &self.panel {
+            Some(p)
+                if !self.prefs.panel_docked
+                    && matches!(self.selection.keys(), [only] if *only == p.key) =>
+            {
+                p.focus.clone()
+            }
+            _ => self.current_focus(window),
+        };
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.menu = Some(EventMenu {

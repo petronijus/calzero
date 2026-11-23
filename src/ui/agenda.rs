@@ -1,5 +1,5 @@
 //! The agenda (`L`): the shown period's days as a list, each with its
-//! events (`calzero::view::agenda`). It follows the period (`J`/`K`, `T`,
+//! events (`calzero::view::agenda`). It follows the period (`←`/`→`, `T`,
 //! go to date), and an event is selected, opened and changed as on the
 //! grid; a view key (`W`, `M`, `1`–`9`) goes back to the grid.
 

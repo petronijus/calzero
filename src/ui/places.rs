@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use calzero::places::{self, Place, Suggestions};
 use calzero::view::selection::EventKey;
+use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -39,6 +40,24 @@ pub struct PlaceField {
 }
 
 impl PlaceField {
+    /// An answer arrived: kept when it answers the newest question.
+    fn answered(&mut self, asked: u64, answer: Result<Vec<Place>, places::Error>) {
+        if self.asked != asked {
+            return;
+        }
+        self._ask = None;
+        match answer {
+            Ok(found) => {
+                self.list = (!found.is_empty()).then(|| Suggestions::new(found));
+                self.failed = None;
+            }
+            Err(why) => {
+                self.list = None;
+                self.failed = Some(why.to_string());
+            }
+        }
+    }
+
     /// Nothing open, nothing on its way.
     pub fn close(&mut self) {
         self.list = None;
@@ -50,11 +69,15 @@ impl PlaceField {
 impl CalendarView {
     /// The location field changed: ask about it after a pause.
     pub(super) fn location_typed(&mut self, cx: &mut Context<Self>) {
-        let Some(p) = &mut self.panel else {
+        let event = match (&self.draft, &self.panel) {
+            (Some(_), _) => None,
+            (None, Some(p)) => Some(p.key.clone()),
+            (None, None) => return,
+        };
+        let Some((field, f)) = self.place_field() else {
             return;
         };
-        let typed = p.location.read(cx).value().trim().to_owned();
-        let f = &mut p.places;
+        let typed = field.read(cx).value().trim().to_owned();
         f.asked += 1;
         let (Some(key), Some(query)) = (places::API_KEY, places::query_of(&typed)) else {
             f.close();
@@ -62,12 +85,14 @@ impl CalendarView {
             return;
         };
         let asked = f.asked;
-        let event = p.key.clone();
         let lang = places::user_language();
         f._ask = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
             let answer = places::suggest(key, &query, lang).await;
-            let _ = this.update(cx, |v, cx| v.places_answered(&event, asked, answer, cx));
+            let _ = this.update(cx, |v, cx| match &event {
+                Some(event) => v.places_answered(event, asked, answer, cx),
+                None => v.draft_places_answered(asked, answer, cx),
+            });
         }));
     }
 
@@ -83,31 +108,41 @@ impl CalendarView {
         let Some(p) = self.panel.as_mut().filter(|p| &p.key == event) else {
             return;
         };
-        let f = &mut p.places;
-        if f.asked != asked {
-            return;
-        }
-        f._ask = None;
-        match answer {
-            Ok(found) => {
-                f.list = (!found.is_empty()).then(|| Suggestions::new(found));
-                f.failed = None;
-            }
-            Err(why) => {
-                f.list = None;
-                f.failed = Some(why.to_string());
-            }
-        }
+        p.places.answered(asked, answer);
         cx.notify();
+    }
+
+    /// [`Self::places_answered`] for the form of a new event. A form that
+    /// went took its question with it.
+    pub(super) fn draft_places_answered(
+        &mut self,
+        asked: u64,
+        answer: Result<Vec<Place>, places::Error>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(d) = &mut self.draft {
+            d.places.answered(asked, answer);
+            cx.notify();
+        }
+    }
+
+    /// The location field in use and its suggestions: the new event's
+    /// form lies over the event card.
+    fn place_field(&mut self) -> Option<(Entity<InputState>, &mut PlaceField)> {
+        if let Some(d) = &mut self.draft {
+            return Some((d.location.clone(), &mut d.places));
+        }
+        self.panel
+            .as_mut()
+            .map(|p| (p.location.clone(), &mut p.places))
     }
 
     /// `↑`/`↓` in the location field: through the list; with none, the
     /// keys go on to the field.
     pub(super) fn place_step(&mut self, by: isize, cx: &mut Context<Self>) {
         let stepped = self
-            .panel
-            .as_mut()
-            .and_then(|p| p.places.list.as_mut())
+            .place_field()
+            .and_then(|(_, f)| f.list.as_mut())
             .is_some_and(|list| list.step(by));
         if stepped {
             cx.notify();
@@ -119,9 +154,9 @@ impl CalendarView {
     /// `Esc` in the location field: the list closes; with no list, the
     /// key goes on to the field (and out of it, as everywhere in the card).
     pub(super) fn place_escape(&mut self, cx: &mut Context<Self>) {
-        match &mut self.panel {
-            Some(p) if p.places.list.is_some() || p.places.failed.is_some() => {
-                p.places.close();
+        match self.place_field() {
+            Some((_, f)) if f.list.is_some() || f.failed.is_some() => {
+                f.close();
                 cx.notify();
             }
             _ => cx.propagate(),
@@ -131,19 +166,13 @@ impl CalendarView {
     /// The chosen suggestion goes into the field (before `Enter` saves
     /// it); the list closes either way.
     pub(super) fn take_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = &mut self.panel else {
+        let Some((field, f)) = self.place_field() else {
             return;
         };
-        let chosen = p
-            .places
-            .list
-            .as_ref()
-            .and_then(|l| l.chosen())
-            .map(Place::text);
-        p.places.close();
+        let chosen = f.list.as_ref().and_then(|l| l.chosen()).map(Place::text);
+        f.close();
         // `set_value` sends no `Change`: the place is not asked about.
         if let Some(text) = chosen {
-            let field = p.location.clone();
             field.update(cx, |s, cx| s.set_value(text, window, cx));
         }
         cx.notify();
@@ -152,10 +181,14 @@ impl CalendarView {
     /// A click on suggestion `i`: taken and saved, the keyboard back in
     /// the card.
     fn pick_place(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(list) = self.panel.as_mut().and_then(|p| p.places.list.as_mut()) {
+        if let Some(list) = self.place_field().and_then(|(_, f)| f.list.as_mut()) {
             list.at = Some(i);
         }
         self.take_place(window, cx);
+        // A new event's place is sent with the rest of it.
+        if self.draft.is_some() {
+            return;
+        }
         self.commit_field(Field::Location, window, cx);
         if let Some(p) = &self.panel
             && self.ask.is_none()
@@ -167,7 +200,11 @@ impl CalendarView {
 
 /// The suggestions (or why there are none) under the location field.
 pub fn list(view: &CalendarView, p: &Palette, cx: &mut Context<CalendarView>) -> Option<Div> {
-    let f = &view.panel.as_ref()?.places;
+    list_of(&view.panel.as_ref()?.places, p, cx)
+}
+
+/// The suggestions `f` has, as [`list`] draws the card's.
+pub fn list_of(f: &PlaceField, p: &Palette, cx: &mut Context<CalendarView>) -> Option<Div> {
     if let Some(why) = &f.failed {
         return Some(
             div()

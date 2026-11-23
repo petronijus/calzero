@@ -13,6 +13,7 @@ mod commands;
 mod control;
 mod create;
 mod data;
+mod draft;
 mod drag;
 mod edit;
 mod export;
@@ -140,6 +141,21 @@ actions!(
         DraftDayShorter,
         DraftDayLonger,
         DraftToggleAllDay,
+        SubmitDraft,
+        DraftNextField,
+        DraftPreviousField,
+        DraftRepeat,
+        DraftCalendar,
+        DraftColor,
+        DraftCall,
+        DraftBusy,
+        DraftVisibility,
+        DraftRemoveGuest,
+        DraftRemoveLink,
+        DraftBringBack,
+        DraftListUp,
+        DraftListDown,
+        DraftListEnter,
         ToggleHoveredEvent,
         SelectNextEvent,
         SelectPreviousEvent,
@@ -267,10 +283,18 @@ fn key_bindings() -> Vec<KeyBinding> {
     let ask = Some(ASK_CONTEXT);
     // The panel's own keys, never while one of its fields takes text.
     let panel_keys = Some("EventPanel && !Input");
+    // Its single letters, not while a list is open in it; and that list's.
+    let card_keys = Some("EventPanel && !Input && !PanelList");
+    let card_list = Some("PanelList && !Input");
     // Inside a people field: before the field's own keys.
     let people_field = Some("PeopleField > Input");
     // The location field, its address suggestions under it.
     let location_field = Some("LocationField > Input");
+    // The form of a new event: in a field, on the form itself, and its
+    // guest field.
+    let draft_field = Some("NewEvent > Input");
+    let draft_keys = Some("NewEvent && !Input");
+    let draft_guest = Some("DraftGuest > Input");
     let menu = Some(menu::MENU_CONTEXT);
     let settings = Some(settings::SETTINGS_CONTEXT);
     // The dialog's own keys, never while its field takes text.
@@ -294,8 +318,8 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("w", ShowWeek, grid),
         KeyBinding::new("m", ShowMonth, grid),
         KeyBinding::new("t", GoToToday, grid),
-        KeyBinding::new("j", NextPeriod, grid),
-        KeyBinding::new("k", PreviousPeriod, grid),
+        KeyBinding::new("shift-right", NextPeriod, grid),
+        KeyBinding::new("shift-left", PreviousPeriod, grid),
         KeyBinding::new("ctrl-r", Refresh, None),
         // Shift+Ctrl+. / , / 0. GPUI may report the shifted character
         // instead of shift plus the key, so every spelling is bound: US
@@ -550,6 +574,77 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-pageup", DraftDayShorter, Some(NEW_EVENT_CONTEXT)),
         KeyBinding::new("ctrl-pagedown", DraftDayLonger, Some(NEW_EVENT_CONTEXT)),
         KeyBinding::new("alt-a", DraftToggleAllDay, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("alt-r", DraftRepeat, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("alt-c", DraftCalendar, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("alt-k", DraftColor, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("alt-j", DraftCall, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("alt-b", DraftBusy, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("alt-v", DraftVisibility, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("alt-l", DraftBringBack, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("alt-x", DraftRemoveGuest, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("alt-d", DraftRemoveLink, Some(NEW_EVENT_CONTEXT)),
+        // Before the field's own keys (a line break, an indent).
+        KeyBinding::new("ctrl-enter", SubmitDraft, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("ctrl-enter", SubmitDraft, draft_field),
+        KeyBinding::new("tab", DraftNextField, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("tab", DraftNextField, draft_field),
+        KeyBinding::new("shift-tab", DraftPreviousField, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("shift-tab", DraftPreviousField, draft_field),
+        // The form's open list, when no field has the keyboard.
+        KeyBinding::new("up", DraftListUp, draft_keys),
+        KeyBinding::new("down", DraftListDown, draft_keys),
+        KeyBinding::new("enter", DraftListEnter, draft_keys),
+        KeyBinding::new("up", PeopleUp, draft_guest),
+        KeyBinding::new("down", PeopleDown, draft_guest),
+        // The open card: the same letters without `E` (the chords stay for
+        // those used to them; a mail to the guests is `I`, as `E` begins
+        // them), and what acts on a selected event acts on the card's.
+        // After the chords: the menus name the first binding.
+        KeyBinding::new("t", EditTitle, card_keys),
+        KeyBinding::new("d", EditDay, card_keys),
+        KeyBinding::new("s", EditStart, card_keys),
+        KeyBinding::new("q", EditEnd, card_keys),
+        KeyBinding::new("z", EditZone, card_keys),
+        KeyBinding::new("a", EditAllDay, card_keys),
+        KeyBinding::new("r", EditRepeat, card_keys),
+        KeyBinding::new("c", EditCalendar, card_keys),
+        KeyBinding::new("p", EditGuests, card_keys),
+        KeyBinding::new("j", EditCall, card_keys),
+        KeyBinding::new("l", EditLocation, card_keys),
+        KeyBinding::new("k", EditLinks, card_keys),
+        KeyBinding::new("w", EditDescription, card_keys),
+        KeyBinding::new("h", EditReminders, card_keys),
+        KeyBinding::new("b", EditBusy, card_keys),
+        KeyBinding::new("v", EditVisibility, card_keys),
+        KeyBinding::new("y", AnswerYes, card_keys),
+        KeyBinding::new("n", AnswerNo, card_keys),
+        KeyBinding::new("m", AnswerMaybe, card_keys),
+        KeyBinding::new("shift-y", AnswerYesNote, card_keys),
+        KeyBinding::new("shift-n", AnswerNoNote, card_keys),
+        KeyBinding::new("shift-m", AnswerMaybeNote, card_keys),
+        KeyBinding::new("i", MailGuests, card_keys),
+        KeyBinding::new("o", OpenInGoogle, card_keys),
+        KeyBinding::new("g", OpenLocation, card_keys),
+        KeyBinding::new("f", GuestOverlay, card_keys),
+        KeyBinding::new("x", ExportEvents, card_keys),
+        KeyBinding::new("delete", DeleteEvents, card_keys),
+        KeyBinding::new("backspace", DeleteEvents, card_keys),
+        KeyBinding::new("ctrl-delete", DeleteEventsAtOnce, card_keys),
+        KeyBinding::new("ctrl-backspace", DeleteEventsAtOnce, card_keys),
+        KeyBinding::new("ctrl-z", Undo, card_keys),
+        KeyBinding::new("ctrl-d", DuplicateEvents, card_keys),
+        KeyBinding::new("ctrl-c", CopyEvents, card_keys),
+        KeyBinding::new("ctrl-x", CutEvents, card_keys),
+        KeyBinding::new("ctrl-v", PasteEvents, card_keys),
+        KeyBinding::new("alt-up", EventsEarlier, card_keys),
+        KeyBinding::new("alt-down", EventsLater, card_keys),
+        KeyBinding::new("shift-alt-up", EventsShorter, card_keys),
+        KeyBinding::new("shift-alt-down", EventsLonger, card_keys),
+        KeyBinding::new("alt-left", EventsDayEarlier, card_keys),
+        KeyBinding::new("alt-right", EventsDayLater, card_keys),
+        // A list open in the card steps as the other lists do.
+        KeyBinding::new("j", PanelDown, card_list),
+        KeyBinding::new("k", PanelUp, card_list),
         KeyBinding::new("ctrl-q", Quit, None),
     ]
 }

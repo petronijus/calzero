@@ -491,7 +491,7 @@ impl CalendarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.question_pending(cx) {
+        if self.form_or_question_open(cx) {
             return;
         }
         if self.commands_menu.is_some() {

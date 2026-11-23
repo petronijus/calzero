@@ -22,7 +22,7 @@ impl super::motion::Leave for AboutDialog {}
 
 impl CalendarView {
     pub(super) fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.question_pending(cx) {
+        if self.form_or_question_open(cx) {
             return;
         }
         if self.about.is_some() {

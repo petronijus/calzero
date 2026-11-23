@@ -34,6 +34,13 @@ impl CalendarView {
         if self.draft.is_some() {
             return;
         }
+        // More than one is being chosen, or another: the floating card
+        // closes (what was typed in it goes, and may ask).
+        if (e.modifiers.shift || e.modifiers.control) && !self.prefs.panel_docked {
+            self.close_panel(window, cx);
+        } else {
+            self.leave_card(&key, window, cx);
+        }
         if e.modifiers.shift || e.modifiers.control {
             self.selection.toggle(key);
         } else if !self.selection.keys().contains(&key) {
@@ -41,7 +48,12 @@ impl CalendarView {
             // start of moving them all.
             self.selection.only(key);
         }
+        if self.ask.is_some() {
+            cx.notify();
+            return;
+        }
         window.focus(&self.grid_focus(), cx);
+        self.focus_floating_card(window, cx);
         // A double click opens its panel.
         if e.click_count >= 2 {
             self.open_selected(None, window, cx);

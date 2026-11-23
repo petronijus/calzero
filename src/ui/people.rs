@@ -66,6 +66,8 @@ const LANE_HUES: [f32; 6] = [0.58, 0.08, 0.33, 0.83, 0.15, 0.48];
 pub enum SearchFor {
     Guest,
     Side,
+    /// The form of a new event.
+    Draft,
 }
 
 /// The suggestions for one field.
@@ -626,6 +628,16 @@ impl CalendarView {
         None
     }
 
+    /// Suggestion `i` is the chosen one (a click); `false` when it is gone.
+    pub(super) fn people_choose(&mut self, i: usize) -> bool {
+        let Some(s) = self.people.search.as_mut().filter(|s| i < s.shown.len()) else {
+            return false;
+        };
+        s.at = Some(i);
+        s.moved = true;
+        true
+    }
+
     /// `Esc` in a people field: closes the list (`true`), or nothing to do.
     pub(super) fn people_escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self.people.search.take().is_some() {
@@ -637,6 +649,10 @@ impl CalendarView {
 
     /// `↑`/`↓` in a people field.
     pub(super) fn people_key(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft.is_some() {
+            self.people_step(by, cx);
+            return;
+        }
         let in_side = self.side_has_focus(window, cx);
         if in_side {
             self.side_step(by, cx);
@@ -1328,33 +1344,71 @@ fn event_spans(events: &[Value]) -> (Vec<(Timestamp, Timestamp)>, Vec<Option<Str
 /// The suggestions under a people field.
 pub fn suggestions(view: &CalendarView, to: SearchFor, p: &Palette) -> Option<Div> {
     let s = view.people.search.as_ref().filter(|s| s.to == to)?;
-    if s.shown.is_empty() {
-        return None;
-    }
-    Some(
-        div()
-            .flex()
-            .flex_col()
-            .border_1()
-            .border_color(p.border)
-            .rounded(px(4.0))
-            .children(s.shown.iter().enumerate().map(|(i, f)| {
-                let source = match f.source {
-                    Source::Recent => "met",
-                    Source::Contacts => "contact",
-                    Source::Directory => "directory",
-                    Source::OtherContacts => "e-mailed",
-                };
-                div()
-                    .flex()
-                    .gap_2()
-                    .px_2()
-                    .py(px(2.0))
-                    .when(s.at == Some(i), |e| e.bg(p.selection))
-                    .child(div().flex_1().overflow_hidden().child(f.label()))
-                    .child(div().text_color(p.muted).child(source))
-            })),
-    )
+    (!s.shown.is_empty()).then(|| {
+        suggestion_list(p).children(
+            s.shown
+                .iter()
+                .enumerate()
+                .map(|(i, f)| suggestion(f, s.at == Some(i), p)),
+        )
+    })
+}
+
+/// The suggestions under the new event's guest field; a click adds one.
+pub fn suggestions_to_click(
+    view: &CalendarView,
+    p: &Palette,
+    cx: &mut Context<CalendarView>,
+) -> Option<Div> {
+    let s = view
+        .people
+        .search
+        .as_ref()
+        .filter(|s| s.to == SearchFor::Draft)?;
+    (!s.shown.is_empty()).then(|| {
+        suggestion_list(p).children(s.shown.iter().enumerate().map(|(i, f)| {
+            suggestion(f, s.at == Some(i), p)
+                .debug_selector(move || format!("draft-person-{i}"))
+                .cursor_pointer()
+                .hover(|e| e.bg(p.hover))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    // The field keeps the keyboard: leaving it would close
+                    // the list before the click lands.
+                    cx.listener(move |v, _, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        v.draft_pick_guest(i, window, cx);
+                    }),
+                )
+        }))
+    })
+}
+
+fn suggestion_list(p: &Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .border_1()
+        .border_color(p.border)
+        .rounded(px(4.0))
+}
+
+fn suggestion(f: &Found, chosen: bool, p: &Palette) -> Div {
+    let source = match f.source {
+        Source::Recent => "met",
+        Source::Contacts => "contact",
+        Source::Directory => "directory",
+        Source::OtherContacts => "e-mailed",
+    };
+    div()
+        .flex()
+        .gap_2()
+        .px_2()
+        .py(px(2.0))
+        .when(chosen, |e| e.bg(p.selection))
+        .child(div().flex_1().overflow_hidden().child(f.label()))
+        .child(div().text_color(p.muted).child(source))
 }
 
 /// The side panel (Meet with, teammates), on the right.

@@ -107,6 +107,11 @@ impl CalendarView {
         let Some(drag) = self.event_drag.take() else {
             return;
         };
+        // A question opened under the press: it is answered first.
+        if self.ask.is_some() {
+            cx.notify();
+            return;
+        }
         if !drag.moved {
             if drag.grip == Grip::Move && !drag.copies {
                 self.open_panel_at(drag.key, drag.pressed_at, window, cx);

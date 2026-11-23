@@ -28,11 +28,12 @@ use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
 
 use super::ask::{Ask, Scope};
-use super::create::{Adjust, CreateDrag, DAY, Draft, Pending};
+use super::create::{Adjust, CreateDrag, DAY, Pending};
 use super::data::{
     self, AccountOps, CalendarChange, Command, GoogleAccounts, Library, MicrosoftConferencing,
     MsOps, Poller, Snapshot,
 };
+use super::draft::{Draft, DraftList, DraftSwitch};
 use super::drag::EventDrag;
 use super::edit::{Change, Deleting, UndoStep};
 use super::motion::Kind;
@@ -142,6 +143,16 @@ pub struct CalendarView {
     pub(super) teams_pending: Option<EventKey>,
     /// The new event being named, while its panel is open.
     pub(super) draft: Option<Draft>,
+    /// A draft whose invitations are being asked about.
+    pub(super) asked_draft: Option<Draft>,
+    /// Drafts sent to Google, by request, until it answers.
+    pub(super) sent_drafts: Vec<(u64, Draft)>,
+    /// The last draft dropped or not taken (`Alt+L` brings it back).
+    pub(super) last_draft: Option<Draft>,
+    /// `Ctrl+Q` was held back once (see [`Self::quit`]).
+    pub(super) quit_held: bool,
+    /// The last key that acted on a card's event, till it is let go.
+    pub(super) last_chord: Option<(PanelAction, std::time::Instant)>,
     /// New events sent to Google and not answered yet, drawn faded.
     pub(super) pending: Vec<Pending>,
     /// The number of the last write sent to the poller.
@@ -434,6 +445,11 @@ impl CalendarView {
             ms_connect_seq: 0,
             teams_pending: None,
             draft: None,
+            asked_draft: None,
+            sent_drafts: Vec::new(),
+            last_draft: None,
+            quit_held: false,
+            last_chord: None,
             pending: Vec::new(),
             next_request: 0,
             list_ops: HashMap::new(),
@@ -1276,13 +1292,13 @@ impl CalendarView {
             ))
             .child(widgets::button(
                 "previous",
-                "‹",
-                "K",
+                "←",
+                "",
                 &p,
                 cx,
                 |v, w, cx| v.previous_period(&PreviousPeriod, w, cx),
             ))
-            .child(widgets::button("next", "›", "J", &p, cx, |v, w, cx| {
+            .child(widgets::button("next", "→", "", &p, cx, |v, w, cx| {
                 v.next_period(&NextPeriod, w, cx)
             }))
             .child(
@@ -1559,12 +1575,17 @@ impl CalendarView {
             window,
             cx,
         );
+        if self.draft_times_stale() {
+            cx.defer_in(window, |v, w, cx| {
+                v.draft_commit_times(w, cx);
+            });
+        }
         let draft = self.present(
             "draft-motion",
             |v| &mut v.draft,
             |d| &mut d.draft,
             |_| Kind::Card,
-            |v, _, cx| super::create::panel(v, cx),
+            |v, w, cx| super::draft::panel(v, w, cx),
             window,
             cx,
         );
@@ -1923,33 +1944,64 @@ impl CalendarView {
                 cx.listener(|v, _: &AnswerMaybeNote, w, cx| v.answer_with_note("tentative", w, cx)),
             )
             .child(drag_watch(cx))
-            .on_action(cx.listener(|v, _: &CancelDraft, w, cx| v.cancel_draft(w, cx)))
+            .on_action(cx.listener(|v, _: &CancelDraft, w, cx| v.draft_escape(w, cx)))
+            .on_action(cx.listener(|v, _: &SubmitDraft, w, cx| v.submit_draft(w, cx)))
+            .on_action(cx.listener(|v, _: &DraftNextField, w, cx| v.draft_tab(1, w, cx)))
+            .on_action(cx.listener(|v, _: &DraftPreviousField, w, cx| v.draft_tab(-1, w, cx)))
             .on_action(
-                cx.listener(|v, _: &DraftEarlier, _, cx| v.adjust_draft(Adjust::Move(-15), cx)),
+                cx.listener(|v, _: &DraftRepeat, w, cx| {
+                    v.draft_open_list(DraftList::Repeat, w, cx)
+                }),
             )
-            .on_action(cx.listener(|v, _: &DraftLater, _, cx| v.adjust_draft(Adjust::Move(15), cx)))
-            .on_action(
-                cx.listener(|v, _: &DraftShorter, _, cx| v.adjust_draft(Adjust::Stretch(-15), cx)),
-            )
-            .on_action(
-                cx.listener(|v, _: &DraftLonger, _, cx| v.adjust_draft(Adjust::Stretch(15), cx)),
-            )
-            .on_action(
-                cx.listener(|v, _: &DraftDayEarlier, _, cx| v.adjust_draft(Adjust::Move(-DAY), cx)),
-            )
-            .on_action(
-                cx.listener(|v, _: &DraftDayLater, _, cx| v.adjust_draft(Adjust::Move(DAY), cx)),
-            )
-            .on_action(cx.listener(|v, _: &DraftDayShorter, _, cx| {
-                v.adjust_draft(Adjust::Stretch(-DAY), cx)
+            .on_action(cx.listener(|v, _: &DraftCalendar, w, cx| {
+                v.draft_open_list(DraftList::Calendar, w, cx)
             }))
             .on_action(
-                cx.listener(|v, _: &DraftDayLonger, _, cx| {
-                    v.adjust_draft(Adjust::Stretch(DAY), cx)
+                cx.listener(|v, _: &DraftColor, w, cx| v.draft_open_list(DraftList::Color, w, cx)),
+            )
+            .on_action(cx.listener(|v, _: &DraftCall, _, cx| v.draft_switch(DraftSwitch::Call, cx)))
+            .on_action(cx.listener(|v, _: &DraftBusy, _, cx| v.draft_switch(DraftSwitch::Busy, cx)))
+            .on_action(cx.listener(|v, _: &DraftVisibility, _, cx| {
+                v.draft_switch(DraftSwitch::Visibility, cx)
+            }))
+            .on_action(cx.listener(|v, _: &DraftRemoveGuest, _, cx| v.draft_remove_guest(None, cx)))
+            .on_action(cx.listener(|v, _: &DraftRemoveLink, _, cx| v.draft_remove_link(None, cx)))
+            .capture_key_up(cx.listener(|v, _, _, _| v.last_chord = None))
+            .on_action(cx.listener(|v, _: &super::Quit, _, cx| v.quit(cx)))
+            .on_action(cx.listener(|v, _: &DraftBringBack, w, cx| v.draft_bring_back(w, cx)))
+            .on_action(cx.listener(|v, _: &DraftListUp, _, cx| v.draft_list_step(-1, cx)))
+            .on_action(cx.listener(|v, _: &DraftListDown, _, cx| v.draft_list_step(1, cx)))
+            .on_action(cx.listener(|v, _: &DraftListEnter, w, cx| v.draft_list_enter(w, cx)))
+            .on_action(
+                cx.listener(|v, _: &DraftEarlier, w, cx| v.adjust_draft(Adjust::Move(-15), w, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &DraftLater, w, cx| v.adjust_draft(Adjust::Move(15), w, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &DraftShorter, w, cx| {
+                    v.adjust_draft(Adjust::Stretch(-15), w, cx)
                 }),
             )
             .on_action(
-                cx.listener(|v, _: &DraftToggleAllDay, _, cx| v.adjust_draft(Adjust::AllDay, cx)),
+                cx.listener(|v, _: &DraftLonger, w, cx| v.adjust_draft(Adjust::Stretch(15), w, cx)),
+            )
+            .on_action(cx.listener(|v, _: &DraftDayEarlier, w, cx| {
+                v.adjust_draft(Adjust::Move(-DAY), w, cx)
+            }))
+            .on_action(
+                cx.listener(|v, _: &DraftDayLater, w, cx| v.adjust_draft(Adjust::Move(DAY), w, cx)),
+            )
+            .on_action(cx.listener(|v, _: &DraftDayShorter, w, cx| {
+                v.adjust_draft(Adjust::Stretch(-DAY), w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &DraftDayLonger, w, cx| {
+                v.adjust_draft(Adjust::Stretch(DAY), w, cx)
+            }))
+            .on_action(
+                cx.listener(|v, _: &DraftToggleAllDay, w, cx| {
+                    v.adjust_draft(Adjust::AllDay, w, cx)
+                }),
             )
             .on_action(cx.listener(|v, _: &CloseGoToDate, w, cx| v.close_go_to(true, w, cx)))
             .on_action(cx.listener(|v, _: &MoveLeft, _, cx| v.move_horizontally(false, cx)))

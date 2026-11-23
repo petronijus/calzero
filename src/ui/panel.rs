@@ -5,7 +5,8 @@
 //! calendar and colour, `E P` guests, `E J` video call, `E L` location,
 //! `E K` links, `E W` description, `E H` reminders, `E B` busy or free,
 //! `E V` visibility, `E Y`/`E N`/`E M` answer yes/no/maybe, `E E` e-mail
-//! the guests, `E O` open in Google Calendar); `Ctrl+J` joins the call.
+//! the guests, `E O` open in Google Calendar); `Ctrl+J` joins the call. In
+//! the card itself the letters work without `E` (`I` e-mails the guests).
 //!
 //! Each field goes to Google on its own when it is left or `Enter` is
 //! pressed in it, as one patch of that field (`calzero::view::panel`),
@@ -29,10 +30,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
-use super::PANEL_CONTEXT;
 use super::calendar::CalendarView;
 use super::edit::{FieldEdit, Planned, Shown, title_of};
 use super::style::{self, Palette, palette};
+use super::{
+    CopyEvents, CutEvents, DeleteEvents, DeleteEventsAtOnce, DuplicateEvents, EventsDayEarlier,
+    EventsDayLater, EventsEarlier, EventsLater, EventsLonger, EventsShorter, ExportEvents,
+    GuestOverlay, JoinCall, PANEL_CONTEXT,
+};
 
 /// The panel's width.
 pub const PANEL_PX: f32 = 380.0;
@@ -139,25 +144,72 @@ impl CalendarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(key) = self.selection.last().cloned() else {
+        let Some(key) = self.meant_event(window, cx) else {
             return;
         };
         if self.panel.as_ref().is_none_or(|p| p.key != key) {
-            self.open_panel(key, window, cx);
+            self.open_panel(key.clone(), window, cx);
         }
+        // Its event is not loaded: another one's card is not meant.
+        let Some(p) = self.panel.as_ref().filter(|p| p.key == key) else {
+            cx.notify();
+            return;
+        };
         match field {
             Some(f) => self.focus_field(f, window, cx),
-            None => {
-                if let Some(p) = &self.panel {
-                    window.focus(&p.focus, cx);
-                }
-            }
+            None => window.focus(&p.focus.clone(), cx),
         }
         cx.notify();
     }
 
+    /// The event a key means: in the card its own, whatever is selected.
+    fn meant_event(&self, window: &Window, cx: &App) -> Option<EventKey> {
+        self.panel
+            .as_ref()
+            .filter(|p| p.focus.contains_focused(window, cx))
+            .map(|p| p.key.clone())
+            .or_else(|| self.selection.last().cloned())
+    }
+
+    /// What acts on the selected events, pressed in the card: on its event
+    /// alone. The action goes on to the view.
+    fn select_card(&mut self, cx: &mut Context<Self>) {
+        // Its event is gone (deleted, cut): nothing is meant.
+        if let Some(p) = &self.panel
+            && self.shown(&p.key).is_some()
+        {
+            self.selection.only(p.key.clone());
+            cx.propagate();
+        }
+    }
+
+    /// Another event than `key` is turned to: a floating card that shows
+    /// one closes, so no key goes to an event the user has left.
+    pub(super) fn leave_card(
+        &mut self,
+        key: &EventKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.prefs.panel_docked && self.panel.as_ref().is_some_and(|p| p.key != *key) {
+            self.close_panel(window, cx);
+        }
+    }
+
+    /// The card floats over the days: it has the keyboard until it closes.
+    pub(super) fn focus_floating_card(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // A question has it first.
+        if self.ask.is_some() {
+            return;
+        }
+        if let Some(p) = self.panel.as_ref().filter(|_| !self.prefs.panel_docked) {
+            window.focus(&p.focus.clone(), cx);
+        }
+    }
+
     /// A click on an event: its panel, beside the point clicked when it
-    /// floats. The keyboard stays on the grid, as after any click there.
+    /// floats; floating, it has the keyboard, docked beside the days it
+    /// leaves it there.
     pub(super) fn open_panel_at(
         &mut self,
         key: EventKey,
@@ -169,6 +221,7 @@ impl CalendarView {
             self.open_panel(key, window, cx);
             window.focus(&self.grid_focus(), cx);
         }
+        self.focus_floating_card(window, cx);
         if let Some(p) = &mut self.panel {
             p.anchor = Some(at);
         }
@@ -176,8 +229,9 @@ impl CalendarView {
     }
 
     /// The panel's header button: docked at the right, or floating.
-    pub(super) fn toggle_panel_dock(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_panel_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prefs.panel_docked = !self.prefs.panel_docked;
+        self.focus_floating_card(window, cx);
         self.prefs_changed(cx);
     }
 
@@ -345,10 +399,15 @@ impl CalendarView {
                         if field == Field::Location {
                             v.take_place(window, cx);
                         }
-                        v.commit_field(field, window, cx);
-                        // Back to the panel, unless the change asks first.
+                        let guest = field == Field::Guest && !state.read(cx).value().is_empty();
+                        let taken = v.commit_field(field, window, cx);
+                        // Back to the panel, unless the change asks first;
+                        // what was refused is corrected in its field, and
+                        // after a guest comes the next one.
                         if let Some(p) = &v.panel
                             && v.ask.is_none()
+                            && taken
+                            && !guest
                         {
                             window.focus(&p.focus, cx);
                         }
@@ -582,10 +641,44 @@ impl CalendarView {
 
     /// The panel's ×: closed, the keyboard back where it was.
     pub(super) fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What is typed in a field is not lost with it.
+        self.commit_focused(window, cx);
         if let Some(p) = self.panel.take() {
-            window.focus(&p.back, cx);
+            match &mut self.ask {
+                // Its question goes on, and returns where the card would.
+                Some(ask) => ask.back = p.back.clone(),
+                None => window.focus(&p.back, cx),
+            }
             self.depart(|d| &mut d.panel, p, cx);
             cx.notify();
+        }
+    }
+
+    /// The field with the keyboard is committed, as leaving it does.
+    fn commit_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &self.panel else {
+            return;
+        };
+        let on = |s: &Entity<InputState>| s.focus_handle(cx).is_focused(window);
+        let field = [
+            (&p.title, Field::Title),
+            (&p.day, Field::Day),
+            (&p.start, Field::Start),
+            (&p.end, Field::End),
+            (&p.zone, Field::Zone),
+            (&p.location, Field::Location),
+            (&p.reminders, Field::Reminders),
+            (&p.repeat, Field::Repeat),
+        ]
+        .into_iter()
+        .find(|(s, _)| on(s))
+        .map(|(_, f)| f)
+        .or_else(|| {
+            let d = p.description.focus_handle(cx);
+            d.is_focused(window).then_some(Field::Description)
+        });
+        if let Some(field) = field {
+            self.commit_field(field, window, cx);
         }
     }
 
@@ -611,23 +704,24 @@ impl CalendarView {
     }
 
     /// A field was left or confirmed: what changed in it goes to Google.
+    /// `false` when it does not read (the toolbar says why).
     pub(super) fn commit_field(
         &mut self,
         field: Field,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(p) = &self.panel else {
-            return;
+            return true;
         };
         let Some(raw) = p.raw.clone() else {
-            return;
+            return true;
         };
         let key = p.key.clone();
         let text = |s: &Entity<InputState>, cx: &App| s.read(cx).value().trim().to_owned();
         let d = p.details.clone();
         let Some(o) = self.shown(&key) else {
-            return;
+            return true;
         };
         let undo_of = |name: &str| json!({ name: raw.get(name).cloned().unwrap_or(Value::Null) });
         let plain = |changes: Value, undo: Value| FieldEdit {
@@ -645,7 +739,7 @@ impl CalendarView {
             Field::Title => {
                 let t = text(&p.title, cx);
                 if t == o.summary.clone().unwrap_or_default() {
-                    return;
+                    return true;
                 }
                 FieldEdit {
                     shown: Shown::Fields {
@@ -658,14 +752,14 @@ impl CalendarView {
             Field::Location => {
                 let t = text(&p.location, cx);
                 if t == d.location {
-                    return;
+                    return true;
                 }
                 plain(fields::text_change("location", &t), undo_of("location"))
             }
             Field::Description => {
                 let t = p.description.read(cx).value().trim().to_owned();
                 if t == d.description.trim() {
-                    return;
+                    return true;
                 }
                 plain(
                     fields::text_change("description", &t),
@@ -675,7 +769,7 @@ impl CalendarView {
             Field::Reminders => {
                 let t = text(&p.reminders, cx);
                 if t == reminders_text(&d.reminders) {
-                    return;
+                    return true;
                 }
                 let Some(changes) = fields::reminders_from(&t) else {
                     self.status.write_errors.insert(
@@ -683,7 +777,7 @@ impl CalendarView {
                         format!("reminders `{t}` do not read: try 10m, 1h email, 1d"),
                     );
                     cx.notify();
-                    return;
+                    return false;
                 };
                 plain(changes, undo_of("reminders"))
             }
@@ -701,7 +795,7 @@ impl CalendarView {
                         );
                     }
                     cx.notify();
-                    return;
+                    return false;
                 };
                 let Some(mut changes) =
                     fields::guest_added_as(&raw, &found.email, found.name.as_deref())
@@ -710,7 +804,7 @@ impl CalendarView {
                         .write_errors
                         .insert("event", format!("{} is invited already", found.email));
                     cx.notify();
-                    return;
+                    return false;
                 };
                 guest.update(cx, |s, cx| s.set_value("", window, cx));
                 let mut undo = undo_of("attendees");
@@ -738,7 +832,7 @@ impl CalendarView {
             Field::Link => {
                 let t = text(&p.link, cx);
                 if t.is_empty() {
-                    return;
+                    return true;
                 }
                 let Some(changes) = fields::link_added(&raw, &t) else {
                     self.status.write_errors.insert(
@@ -747,12 +841,12 @@ impl CalendarView {
                             format!("`{t}` is attached already")
                         } else {
                             format!(
-                                "Google keeps only Google Drive files as links; `{t}` can go in the description (E W)"
+                                "Google keeps only Google Drive files as links; `{t}` can go in the description (W)"
                             )
                         },
                     );
                     cx.notify();
-                    return;
+                    return false;
                 };
                 let link = p.link.clone();
                 link.update(cx, |s, cx| s.set_value("", window, cx));
@@ -763,17 +857,17 @@ impl CalendarView {
                 if t == d.recurrence.join("\n")
                     || (t.is_empty() && Repeat::of(&d.recurrence, self.today).is_some())
                 {
-                    return;
+                    return true;
                 }
                 let Some(lines) = fields::recurrence_from(&t) else {
                     self.status
                         .write_errors
                         .insert("event", format!("the rule `{t}` does not read"));
                     cx.notify();
-                    return;
+                    return false;
                 };
                 self.repeat_edit(&o, lines, raw.clone(), window, cx);
-                return;
+                return true;
             }
             Field::Day | Field::Start | Field::End => {
                 let (day, start, end) = (text(&p.day, cx), text(&p.start, cx), text(&p.end, cx));
@@ -790,21 +884,21 @@ impl CalendarView {
                         "the day reads as 2026-11-17, times as 09:30 or 9:30 am".into(),
                     );
                     cx.notify();
-                    return;
+                    return false;
                 };
                 if to != o.time {
                     self.change_times(vec![(key, to)], false, window, cx);
                 }
-                return;
+                return true;
             }
             Field::Zone => {
                 let t = text(&p.zone, cx);
                 let now = match &o.time {
                     EventTime::Timed { start_zone, .. } => start_zone.clone().unwrap_or_default(),
-                    EventTime::AllDay { .. } => return,
+                    EventTime::AllDay { .. } => return true,
                 };
                 if t.is_empty() || t == now {
-                    return;
+                    return true;
                 }
                 let Some(to) = fields::in_zone(&o.time, &t) else {
                     self.status.write_errors.insert(
@@ -812,13 +906,14 @@ impl CalendarView {
                         format!("`{t}` is not a time zone (try Europe/Prague)"),
                     );
                     cx.notify();
-                    return;
+                    return false;
                 };
                 self.change_times(vec![(key, to)], false, window, cx);
-                return;
+                return true;
             }
         };
         self.change_fields(key, edit, window, cx);
+        true
     }
 
     /// A new repeat rule; it goes to the whole series, with the event's
@@ -1055,17 +1150,16 @@ impl CalendarView {
             return;
         }
         let Some(account) = self.microsoft.clone() else {
-            self.status.write_errors.insert(
-                "event",
-                "connect a Microsoft account in Settings › Conferencing to add Teams".into(),
-            );
+            self.status
+                .write_errors
+                .insert("event", super::create::NO_TEAMS.into());
             cx.notify();
             return;
         };
         let Some(o) = self.shown(key) else {
             return;
         };
-        let Some((start, end)) = self.call_times(&o) else {
+        let Some((start, end)) = self.call_times(&o.time) else {
             self.status
                 .write_errors
                 .insert("event", "this event has no time for a meeting".into());
@@ -1147,10 +1241,13 @@ impl CalendarView {
         }
     }
 
-    /// The start and end instants of `o`'s time for a Teams meeting (an
-    /// all-day event spans its days in the view zone).
-    fn call_times(&self, o: &Occurrence) -> Option<(jiff::Timestamp, jiff::Timestamp)> {
-        match &o.time {
+    /// The start and end instants of an event's time for a Teams meeting
+    /// (an all-day event spans its days in the view zone).
+    pub(super) fn call_times(
+        &self,
+        time: &EventTime,
+    ) -> Option<(jiff::Timestamp, jiff::Timestamp)> {
+        match time {
             EventTime::Timed { start, end, .. } => Some((*start, *end)),
             EventTime::AllDay { start, end } => {
                 let midnight = |d: jiff::civil::Date| {
@@ -1315,7 +1412,7 @@ impl CalendarView {
         }) else {
             self.status.write_errors.insert(
                 "event",
-                "answer first (E Shift+Y/N/M, or Yes/No/Maybe), then the note goes with it".into(),
+                "answer first (Shift+Y/N/M, or Yes/No/Maybe), then the note goes with it".into(),
             );
             cx.notify();
             return;
@@ -1385,8 +1482,28 @@ impl CalendarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A key held down repeats; what it writes must not.
+        let now = std::time::Instant::now();
+        let held = self
+            .last_chord
+            .as_ref()
+            .is_some_and(|(a, at)| *a == action && now.duration_since(*at) < HELD);
+        let writes = matches!(
+            action,
+            PanelAction::Busy
+                | PanelAction::Visibility
+                | PanelAction::Meet
+                | PanelAction::AllDay
+                | PanelAction::Answer(_)
+        );
+        self.last_chord = Some((action.clone(), now));
+        if held && writes {
+            return;
+        }
+        let key = self.meant_event(window, cx);
         self.open_selected(None, window, cx);
-        match self.panel.as_mut() {
+        // The card of another event (its own is not loaded) is not meant.
+        match self.panel.as_mut().filter(|p| Some(&p.key) == key.as_ref()) {
             Some(p) if p.raw.is_some() => self.panel_action(action, window, cx),
             Some(p) => p.waiting = Some(action),
             None => {}
@@ -1475,6 +1592,9 @@ impl CalendarView {
     }
 }
 
+/// The same key again this soon, never let go, is held down.
+const HELD: std::time::Duration = std::time::Duration::from_millis(700);
+
 /// What a chord or a button in the panel does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PanelAction {
@@ -1534,8 +1654,28 @@ pub fn render(
     let mut col = div()
         .id("event-panel")
         .debug_selector(|| "event-panel-card".to_owned())
-        .key_context(PANEL_CONTEXT)
+        .key_context(if panel.picker.is_some() {
+            "EventPanel PanelList"
+        } else {
+            PANEL_CONTEXT
+        })
         .track_focus(&panel.focus)
+        // Nothing behind the card is under the mouse (`Ctrl+V`).
+        .on_mouse_move(cx.listener(|v, _, _, _| v.cursor = None))
+        .on_action(cx.listener(|v, _: &DeleteEvents, _, cx| v.select_card(cx)))
+        .on_action(cx.listener(|v, _: &DeleteEventsAtOnce, _, cx| v.select_card(cx)))
+        .on_action(cx.listener(|v, _: &DuplicateEvents, _, cx| v.select_card(cx)))
+        .on_action(cx.listener(|v, _: &CopyEvents, _, cx| v.select_card(cx)))
+        .on_action(cx.listener(|v, _: &CutEvents, _, cx| v.select_card(cx)))
+        .on_action(cx.listener(|v, _: &ExportEvents, _, cx| v.select_card(cx)))
+        .on_action(cx.listener(|v, _: &JoinCall, _, cx| v.select_card(cx)))
+        .on_action(cx.listener(|v, _: &GuestOverlay, _, cx| v.select_card(cx)))
+        .on_action(cx.listener(|v, _: &EventsEarlier, _, cx| v.select_card(cx)))
+        .on_action(cx.listener(|v, _: &EventsLater, _, cx| v.select_card(cx)))
+        .on_action(cx.listener(|v, _: &EventsShorter, _, cx| v.select_card(cx)))
+        .on_action(cx.listener(|v, _: &EventsLonger, _, cx| v.select_card(cx)))
+        .on_action(cx.listener(|v, _: &EventsDayEarlier, _, cx| v.select_card(cx)))
+        .on_action(cx.listener(|v, _: &EventsDayLater, _, cx| v.select_card(cx)))
         .absolute()
         .when(docked, |e| {
             e.top(px(style::TOOLBAR_PX))
@@ -1595,7 +1735,7 @@ pub fn render(
                         "panel-right"
                     },
                     cx,
-                    |v, _, cx| v.toggle_panel_dock(cx),
+                    |v, w, cx| v.toggle_panel_dock(w, cx),
                 ))
                 .child(icon_button(&p, "x", cx, |v, w, cx| v.close_panel(w, cx))),
         )
@@ -1628,7 +1768,7 @@ pub fn render(
             .child(line(
                 &p,
                 "clock",
-                "E S · E Q",
+                "S · Q",
                 div()
                     .flex()
                     .items_center()
@@ -1644,14 +1784,14 @@ pub fn render(
                     })
                     .when_some(length, |e, l| e.child(div().text_color(p.muted).child(l))),
             ))
-            .child(line(&p, "calendar-days", "E D", Input::new(&panel.day)))
+            .child(line(&p, "calendar-days", "D", Input::new(&panel.day)))
             .when(!all_day, |e| {
-                e.child(line(&p, "globe", "E Z", Input::new(&panel.zone)))
+                e.child(line(&p, "globe", "Z", Input::new(&panel.zone)))
             })
             .child(line(
                 &p,
                 "repeat",
-                "E R",
+                "R",
                 div()
                     .flex()
                     .flex_wrap()
@@ -1711,7 +1851,7 @@ pub fn render(
         people = people.child(line(
             &p,
             "users",
-            "E P",
+            "P",
             div()
                 .flex()
                 .items_center()
@@ -1883,7 +2023,7 @@ pub fn render(
                         div()
                             .text_color(p.faint)
                             .text_size(px(10.0))
-                            .child("E Y/N/M"),
+                            .child("⇧Y/N/M"),
                     ),
             )
             .when(
@@ -1909,7 +2049,7 @@ pub fn render(
     people = people.child(line(
         &p,
         "user-plus",
-        "E P",
+        "P",
         div()
             .key_context(super::PEOPLE_FIELD_CONTEXT)
             .child(Input::new(&panel.guest)),
@@ -1928,7 +2068,7 @@ pub fn render(
             call.child(line(
                 &p,
                 "video",
-                "Ctrl+J · E J",
+                "Ctrl+J · J",
                 div()
                     .flex()
                     .items_center()
@@ -1949,7 +2089,7 @@ pub fn render(
         (None, true) => call.child(line(
             &p,
             "video",
-            "E J",
+            "J",
             div()
                 .text_color(p.muted)
                 .child("Google Meet is being set up…"),
@@ -1957,7 +2097,7 @@ pub fn render(
         (None, false) => call.child(line(
             &p,
             "video",
-            "E J",
+            "J",
             chip(&p, "Add Google Meet".into(), cx, |v, w, cx| {
                 v.panel_action(PanelAction::Meet, w, cx)
             }),
@@ -1971,13 +2111,13 @@ pub fn render(
             .child(line(
                 &p,
                 "text-align-start",
-                "E W",
+                "W",
                 Textarea::new(&panel.description),
             ))
             .child(line(
                 &p,
                 "map-pin",
-                "E L · E G",
+                "L · G",
                 div()
                     .flex()
                     .items_center()
@@ -1997,7 +2137,7 @@ pub fn render(
                             })
                             .id("open-location")
                             .tooltip(|w, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new("Open in maps (E G)")
+                                gpui_kit::component::tooltip::Tooltip::new("Open in maps (G)")
                                     .build(w, cx)
                             }),
                         )
@@ -2025,7 +2165,7 @@ pub fn render(
                 })),
         ));
     }
-    col = col.child(links.child(line(&p, "link", "E K", Input::new(&panel.link))));
+    col = col.child(links.child(line(&p, "link", "K", Input::new(&panel.link))));
 
     // Where it lives and how it shows: calendar and colour, busy,
     // visibility, reminders, Google Calendar.
@@ -2053,7 +2193,7 @@ pub fn render(
                         cx,
                         |v, w, cx| v.open_list(PanelList::Calendar(0), w, cx),
                     )))
-                    .child(div().text_color(p.faint).text_size(px(10.0)).child("E C")),
+                    .child(div().text_color(p.faint).text_size(px(10.0)).child("C")),
             )
             .when_some(
                 match panel.picker {
@@ -2089,7 +2229,7 @@ pub fn render(
             .child(line(
                 &p,
                 "eye",
-                "E B · E V",
+                "B · V",
                 div()
                     .flex()
                     .gap_1()
@@ -2111,12 +2251,12 @@ pub fn render(
                         |v, w, cx| v.panel_action(PanelAction::Visibility, w, cx),
                     )),
             ))
-            .child(line(&p, "bell", "E H", Input::new(&panel.reminders)))
+            .child(line(&p, "bell", "H", Input::new(&panel.reminders)))
             .when(d.web.is_some(), |e| {
                 e.child(line(
                     &p,
                     "external-link",
-                    "E O",
+                    "O",
                     chip(&p, "Open in Google Calendar".into(), cx, |v, w, cx| {
                         v.panel_action(PanelAction::OpenWeb, w, cx)
                     }),
@@ -2136,7 +2276,7 @@ pub(super) fn icon(name: &str, color: Hsla) -> Svg {
 }
 
 /// A part of the card, set off from the one above by a line.
-fn section(p: &Palette) -> Div {
+pub(super) fn section(p: &Palette) -> Div {
     div()
         .flex()
         .flex_col()
@@ -2148,7 +2288,12 @@ fn section(p: &Palette) -> Div {
 
 /// A row of a section: its icon, `content`, and the keys that reach it,
 /// faint at the end.
-fn line(p: &Palette, icon_name: &str, keys: &'static str, content: impl IntoElement) -> Div {
+pub(super) fn line(
+    p: &Palette,
+    icon_name: &str,
+    keys: &'static str,
+    content: impl IntoElement,
+) -> Div {
     div()
         .flex()
         .items_center()
@@ -2293,13 +2438,19 @@ fn avatar(name: Option<&str>, email: &str, response: &str, photo: Option<&std::p
         })
 }
 
-/// Yes | No | Maybe, the account's answer marked.
+/// Yes | No | Maybe with their keys, the account's answer marked.
 fn answers(p: &Palette, current: &str, cx: &mut Context<CalendarView>) -> Div {
-    let choice = |label: &'static str, response: &'static str, cx: &mut Context<CalendarView>| {
+    let choice = |label: &'static str,
+                  keys: &'static str,
+                  response: &'static str,
+                  cx: &mut Context<CalendarView>| {
         div()
             .flex_1()
             .flex()
+            .items_center()
             .justify_center()
+            .gap_1()
+            .whitespace_nowrap()
             .py(px(4.0))
             .cursor_pointer()
             .when(current == response, |e| {
@@ -2307,6 +2458,13 @@ fn answers(p: &Palette, current: &str, cx: &mut Context<CalendarView>) -> Div {
             })
             .hover(|e| e.bg(p.hover))
             .child(label)
+            .child(
+                div()
+                    .text_color(p.muted)
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::NORMAL)
+                    .child(keys),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |v, _, w, cx| {
@@ -2322,11 +2480,11 @@ fn answers(p: &Palette, current: &str, cx: &mut Context<CalendarView>) -> Div {
         .border_1()
         .border_color(p.border)
         .overflow_hidden()
-        .child(choice("Yes", "accepted", cx))
+        .child(choice("Yes", "Y", "accepted", cx))
         .child(div().w(px(1.0)).bg(p.border))
-        .child(choice("No", "declined", cx))
+        .child(choice("No", "N", "declined", cx))
         .child(div().w(px(1.0)).bg(p.border))
-        .child(choice("Maybe", "tentative", cx))
+        .child(choice("Maybe", "M", "tentative", cx))
 }
 
 /// A small clickable label.

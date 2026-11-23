@@ -149,6 +149,10 @@ struct FakeMs {
     join_url: String,
     configured: bool,
     meetings: RefCell<Vec<(String, String)>>,
+    /// Why no meeting is made.
+    refuses: Option<String>,
+    /// The meeting is made once this says so.
+    held: Option<Receiver<()>>,
     disconnects: RefCell<Vec<String>>,
 }
 
@@ -159,6 +163,8 @@ impl Default for FakeMs {
             join_url: "https://teams.microsoft.com/l/meetup-join/xyz".into(),
             configured: true,
             meetings: RefCell::new(Vec::new()),
+            refuses: None,
+            held: None,
             disconnects: RefCell::new(Vec::new()),
         }
     }
@@ -194,8 +200,17 @@ impl MsOps for FakeMs {
         _end: Timestamp,
     ) -> BoxFuture<Result<String, String>> {
         self.meetings.borrow_mut().push((account, subject));
-        let url = self.join_url.clone();
-        Box::pin(async move { Ok(url) })
+        let made = match &self.refuses {
+            Some(why) => Err(why.clone()),
+            None => Ok(self.join_url.clone()),
+        };
+        let held = self.held.clone();
+        Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.recv().await;
+            }
+            made
+        })
     }
 }
 
@@ -327,7 +342,7 @@ fn views_switch_and_arrows_move(cx: &mut TestAppContext) {
     assert_eq!(h.read(|v| v.period.start()), date(2026, 11, 19));
     h.keys("left left");
     assert_eq!(h.read(|v| v.period.start()), date(2026, 11, 17));
-    h.keys("w j");
+    h.keys("w shift-right");
     assert_eq!(h.read(|v| v.period.start()), date(2026, 11, 23));
     h.keys("t");
     assert_eq!(h.read(|v| v.period.start()), date(2026, 11, 16));
@@ -468,6 +483,30 @@ fn go_to_date_returns_to_the_list_it_was_opened_from(cx: &mut TestAppContext) {
     let team = h.keys[1];
     h.keys("j");
     assert_eq!(h.read(|v| v.selected_calendar), Some(team));
+}
+
+#[gpui::test]
+fn shift_and_an_arrow_go_a_whole_block_and_j_and_k_nothing(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("3");
+    let at = h.read(|v| v.period.start());
+    let days = |h: &mut Harness| {
+        let now = h.read(|v| v.period.start());
+        at.until(now).unwrap().get_days()
+    };
+    h.keys("right");
+    assert_eq!(days(&mut h), 1);
+    h.keys("shift-right");
+    assert_eq!(days(&mut h), 4);
+    h.keys("shift-left j k");
+    assert_eq!(days(&mut h), 1);
+    h.keys("left w");
+    let week = h.read(|v| v.period.start());
+    h.keys("right");
+    let arrow = h.read(|v| v.period.start());
+    h.keys("left shift-right");
+    assert_eq!(h.read(|v| v.period.start()), arrow);
+    assert_ne!(week, arrow);
 }
 
 #[gpui::test]
@@ -1353,6 +1392,623 @@ fn the_drafts_time_changes_from_its_title_field(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_form_of_a_new_event_sends_everything_filled_in(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    h.keys("c");
+    h.cx.simulate_input("Workshop");
+    // Tab: the day, the start, the end, the last day.
+    h.keys("tab ctrl-a");
+    h.cx.simulate_input("2026-11-20");
+    h.keys("tab ctrl-a");
+    h.cx.simulate_input("14:30");
+    h.keys("tab ctrl-a");
+    h.cx.simulate_input("16:00");
+    h.keys("tab");
+    assert_eq!(
+        draft_times(&mut h),
+        Some(("2026-11-20 14:30".into(), "2026-11-20 16:00".into()))
+    );
+    // Past the last day and the guests: where, what about, reminders.
+    h.keys("tab tab");
+    h.cx.simulate_input("Rudolfinum");
+    h.keys("tab");
+    h.cx.simulate_input("Agenda m");
+    h.keys("enter");
+    h.cx.simulate_input("second line");
+    // A file: only Drive's; what is typed and not added goes too.
+    h.keys("tab");
+    h.cx.simulate_input("https://example.com/");
+    eprintln!(
+        "DBG {:?}",
+        h.cx.update(|_, cx| {
+            let d = h.view.read(cx).draft.as_ref().unwrap();
+            (
+                d.link.read(cx).value().to_string(),
+                d.description.read(cx).value().to_string(),
+                d.reminders.read(cx).value().to_string(),
+                d.location.read(cx).value().to_string(),
+            )
+        })
+    );
+    h.keys("enter");
+    assert!(h.read(|v| v.draft.as_ref().unwrap().error.is_some()));
+    h.keys("ctrl-a");
+    h.cx.simulate_input("https://drive.google.com/file/d/1");
+    h.keys("enter");
+    h.cx.simulate_input("https://drive.google.com/file/d/2");
+    h.keys("enter alt-d");
+    h.cx.simulate_input("https://docs.google.com/document/d/3");
+    h.keys("tab");
+    h.cx.simulate_input("10m");
+    // The switches, from any field; a list by arrows and Enter.
+    h.keys("alt-b alt-v alt-j alt-r down enter alt-k down enter alt-c down enter");
+    assert_eq!(h.read(|v| v.draft.as_ref().unwrap().calendar), h.keys[1]);
+    h.keys("ctrl-enter");
+    let insert = next_insert(&mut h);
+    assert_eq!(insert.calendar, h.keys[1]);
+    assert_eq!(insert.send, calzero::google::write::SendUpdates::None);
+    let b = body(&insert);
+    assert_eq!(b["summary"], "Workshop");
+    assert_eq!(b["start"]["dateTime"], "2026-11-20T14:30:00");
+    assert_eq!(b["end"]["dateTime"], "2026-11-20T16:00:00");
+    assert_eq!(b["location"], "Rudolfinum");
+    assert_eq!(b["description"], "Agenda m\nsecond line");
+    assert_eq!(
+        b["reminders"],
+        json!({"useDefault": false, "overrides": [{"method": "popup", "minutes": 10}]})
+    );
+    assert_eq!(b["transparency"], "transparent");
+    assert_eq!(b["visibility"], "public");
+    assert_eq!(b["recurrence"], json!(["RRULE:FREQ=DAILY"]));
+    assert!(b["colorId"].is_string());
+    assert!(b["conferenceData"]["createRequest"].is_object());
+    assert!(b.get("attendees").is_none());
+    let files: Vec<&str> = b["attachments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["fileUrl"].as_str())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "https://drive.google.com/file/d/1",
+            "https://docs.google.com/document/d/3"
+        ]
+    );
+}
+
+fn with_teams(h: &mut Harness, ms: FakeMs, account: Option<&str>) -> Rc<FakeMs> {
+    let ms = Rc::new(ms);
+    let ops: Rc<dyn MsOps> = ms.clone();
+    let account = account.map(str::to_owned);
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| {
+            v.prefs.call_provider = calzero::view::prefs::CallProvider::Teams;
+            v.set_microsoft(ops, account)
+        })
+    });
+    ms
+}
+
+const JOIN: &str = "https://teams.microsoft.com/l/meetup-join/xyz";
+
+#[gpui::test]
+fn a_new_event_with_teams_goes_out_with_its_link(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let ms = with_teams(&mut h, FakeMs::default(), Some("pat@example.com"));
+    h.keys("c");
+    h.cx.simulate_input("Sync");
+    let location = h.read(|v| v.draft.as_ref().unwrap().location.clone());
+    h.cx.update(|w, cx| location.update(cx, |s, cx| s.focus(w, cx)));
+    h.cx.simulate_input("Hall");
+    // The preferred call, the other one, none, and round.
+    use calzero::view::create::Call;
+    for call in [Call::Teams, Call::Meet, Call::None, Call::Teams] {
+        h.keys("alt-j");
+        assert_eq!(h.read(|v| v.draft_call()), call);
+    }
+    assert!(ms.meetings.borrow().is_empty(), "nothing is made yet");
+    h.keys("ctrl-enter");
+    let insert = next_insert(&mut h);
+    let b = body(&insert);
+    assert_eq!(b["location"], "Hall");
+    assert_eq!(b["description"], JOIN);
+    assert!(b.get("conferenceData").is_none());
+    assert_eq!(
+        *ms.meetings.borrow(),
+        [("pat@example.com".to_owned(), "Sync".to_owned())]
+    );
+    assert_eq!(h.read(|v| v.pending.len()), 1);
+    // Ctrl+Z takes back just that.
+    h.keys("ctrl-z");
+    let writes = h.writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].event_id, insert.event_id);
+}
+
+#[gpui::test]
+fn a_teams_meeting_is_made_only_after_the_question(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let ms = with_teams(&mut h, FakeMs::default(), Some("pat@example.com"));
+    h.keys("c tab tab tab tab tab");
+    h.cx.simulate_input("pat@example.com");
+    h.keys("enter");
+    // Guests bring Google Meet along; round to Teams.
+    h.keys("alt-j alt-j ctrl-enter");
+    let detail = h.read(|v| v.ask.as_ref().unwrap().detail.clone().unwrap());
+    assert!(detail.ends_with(", with Microsoft Teams"), "{detail}");
+    assert!(ms.meetings.borrow().is_empty());
+    h.keys("escape");
+    assert!(ms.meetings.borrow().is_empty(), "dropped: none made");
+    assert!(h.read(|v| v.draft.is_some()));
+    h.keys("ctrl-enter enter");
+    let insert = next_insert(&mut h);
+    assert_eq!(insert.send, calzero::google::write::SendUpdates::None);
+    assert_eq!(body(&insert)["location"], JOIN);
+    assert_eq!(body(&insert)["attendees"][1]["email"], "pat@example.com");
+    assert_eq!(ms.meetings.borrow().len(), 1);
+}
+
+#[gpui::test]
+fn no_teams_meeting_no_event_and_the_form_comes_back(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let refusing = FakeMs {
+        refuses: Some("not allowed".into()),
+        ..FakeMs::default()
+    };
+    with_teams(&mut h, refusing, Some("pat@example.com"));
+    h.keys("c");
+    h.cx.simulate_input("Sync");
+    h.keys("alt-j ctrl-enter");
+    assert!(h.writes().is_empty(), "nothing reached Google");
+    assert!(h.read(|v| v.pending.is_empty() && v.undo.is_empty()));
+    let error = h.read(|v| v.status.write_errors.get("event").cloned().unwrap());
+    assert!(
+        error.contains("not allowed") && error.contains("Alt+L"),
+        "{error}"
+    );
+    // Back with the call still chosen; without it, it goes.
+    h.keys("c alt-l");
+    use calzero::view::create::Call;
+    assert_eq!(h.read(|v| v.draft_call()), Call::Teams);
+    h.keys("alt-j alt-j ctrl-enter");
+    assert_eq!(body(&next_insert(&mut h))["summary"], "Sync");
+}
+
+#[gpui::test]
+fn the_sync_stopping_while_a_teams_meeting_is_made_sends_nothing(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    with_teams(&mut h, FakeMs::default(), Some("pat@example.com"));
+    h.keys("c");
+    h.cx.simulate_input("Sync");
+    h.keys("alt-j");
+    h.cx.update(|w, cx| {
+        h.view.update(cx, |v, cx| {
+            v.submit_draft(w, cx);
+            v.writes_orphaned(cx);
+        })
+    });
+    assert!(h.writes().is_empty());
+    assert!(h.read(|v| v.last_draft.is_some() && v.pending.is_empty()));
+    let error = h.read(|v| v.status.write_errors.get("event").cloned().unwrap());
+    assert!(error.contains("was not created"), "{error}");
+}
+
+/// A new event "Sync" whose Teams meeting is made when the sender says so.
+fn waiting_for_teams(h: &mut Harness) -> async_channel::Sender<()> {
+    h.activate();
+    let (go, held) = async_channel::bounded(1);
+    let ms = FakeMs {
+        held: Some(held),
+        ..FakeMs::default()
+    };
+    with_teams(h, ms, Some("pat@example.com"));
+    h.keys("c");
+    h.cx.simulate_input("Sync");
+    h.keys("alt-j ctrl-enter");
+    assert!(h.writes().is_empty());
+    assert!(h.read(|v| v.pending.iter().any(|p| p.waits)));
+    go
+}
+
+#[gpui::test]
+fn ctrl_z_while_teams_is_made_calls_the_event_off(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let go = waiting_for_teams(&mut h);
+    h.keys("ctrl-z");
+    assert!(h.read(|v| v.pending.is_empty() && v.undo.is_empty()));
+    go.try_send(()).unwrap();
+    assert!(h.writes().is_empty(), "neither created nor deleted");
+    h.keys("c alt-l");
+    let title = h.read(|v| v.draft.as_ref().unwrap().input.clone());
+    let title = h.cx.update(|_, cx| title.read(cx).value().to_string());
+    assert_eq!(title, "Sync");
+}
+
+#[gpui::test]
+fn another_change_while_teams_is_made_keeps_the_order_of_undo(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let go = waiting_for_teams(&mut h);
+    h.keys("c");
+    h.cx.simulate_input("Other");
+    h.keys("enter");
+    let other = next_insert(&mut h);
+    go.try_send(()).unwrap();
+    h.cx.run_until_parked();
+    let sync = next_insert(&mut h);
+    assert_eq!(body(&sync)["location"], JOIN);
+    h.keys("ctrl-z");
+    assert_eq!(
+        h.writes()[0].event_id,
+        other.event_id,
+        "the later one first"
+    );
+    h.keys("ctrl-z");
+    assert_eq!(h.writes()[0].event_id, sync.event_id);
+}
+
+#[gpui::test]
+fn microsoft_not_answering_creates_nothing(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let go = waiting_for_teams(&mut h);
+    h.cx.executor()
+        .advance_clock(std::time::Duration::from_secs(61));
+    h.cx.run_until_parked();
+    let error = h.read(|v| v.status.write_errors.get("event").cloned().unwrap());
+    assert!(error.contains("did not answer"), "{error}");
+    let _ = go.try_send(());
+    assert!(h.writes().is_empty());
+    assert!(h.read(|v| v.pending.is_empty() && v.last_draft.is_some()));
+}
+
+#[gpui::test]
+fn the_calendar_gone_while_teams_is_made_creates_nothing(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let go = waiting_for_teams(&mut h);
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| {
+            Rc::make_mut(&mut v.snapshot).rows.clear();
+        })
+    });
+    go.try_send(()).unwrap();
+    assert!(h.writes().is_empty());
+    assert!(h.read(|v| v.pending.is_empty() && v.last_draft.is_some()));
+}
+
+#[gpui::test]
+fn the_waiting_event_is_not_deleted_at_google_and_holds_quit_once(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let go = waiting_for_teams(&mut h);
+    let key = h.read(|v| calzero::view::selection::EventKey {
+        cal: v.pending[0].calendar,
+        id: v.pending[0].event_id.clone(),
+    });
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.selection.set(vec![key])));
+    h.keys("delete");
+    assert!(h.writes().is_empty());
+    h.keys("ctrl-q");
+    let notice = h.read(|v| v.status.notice.clone().unwrap());
+    assert!(notice.contains("Ctrl+Q again"), "{notice}");
+    go.try_send(()).unwrap();
+    assert_eq!(body(&next_insert_parked(&mut h))["summary"], "Sync");
+}
+
+fn next_insert_parked(h: &mut Harness) -> calzero::sync::poller::Write {
+    h.cx.run_until_parked();
+    next_insert(h)
+}
+
+#[gpui::test]
+fn the_form_without_a_microsoft_account_says_so(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    with_teams(&mut h, FakeMs::default(), None);
+    h.keys("c");
+    h.cx.simulate_input("Sync");
+    click(&mut h, "draft-call-Teams");
+    use calzero::view::create::Call;
+    assert_eq!(h.read(|v| v.draft_call()), Call::None);
+    let error = h.read(|v| v.draft.as_ref().unwrap().error.clone().unwrap());
+    assert!(error.contains("Microsoft account"), "{error}");
+    h.keys("alt-j");
+    assert_eq!(h.read(|v| v.draft_call()), Call::Meet, "what can be had");
+    assert!(h.writes().is_empty());
+}
+
+#[gpui::test]
+fn guests_of_the_form_are_invited_only_after_the_question(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("c");
+    h.cx.simulate_input("Sync");
+    let guest = h.read(|v| v.draft.as_ref().unwrap().guest.clone());
+    h.cx.update(|w, cx| guest.update(cx, |s, cx| s.focus(w, cx)));
+    h.cx.simulate_input("pat@example.com");
+    h.keys("enter");
+    h.cx.simulate_input("sam@example.com");
+    h.keys("enter");
+    h.cx.simulate_input("sam@example.com");
+    h.keys("enter");
+    let guests = |h: &mut Harness| -> Vec<String> {
+        h.read(|v| {
+            v.draft
+                .as_ref()
+                .map(|d| d.guests.iter().map(|g| g.email.clone()).collect())
+                .unwrap_or_default()
+        })
+    };
+    assert_eq!(guests(&mut h), ["pat@example.com", "sam@example.com"]);
+    h.keys("alt-x");
+    assert_eq!(guests(&mut h), ["pat@example.com"]);
+    // Somebody half typed is not lost, nor is the event sent without them.
+    h.cx.simulate_input("nobody");
+    h.keys("enter");
+    assert!(h.read(|v| v.draft.as_ref().unwrap().error.is_some()));
+    h.keys("ctrl-enter");
+    assert!(h.read(|v| v.ask.is_none() && v.draft.as_ref().unwrap().error.is_some()));
+    h.keys("ctrl-a backspace ctrl-enter");
+    assert!(h.read(|v| v.ask.is_some()), "asked first");
+    assert!(h.commands.try_recv().is_err());
+    // The question dropped: the form is back with everything in it.
+    h.keys("escape");
+    assert_eq!(guests(&mut h), ["pat@example.com"]);
+    h.keys("enter enter");
+    let insert = next_insert(&mut h);
+    assert_eq!(insert.send, calzero::google::write::SendUpdates::None);
+    let b = body(&insert);
+    assert_eq!(b["summary"], "Sync");
+    assert_eq!(b["attendees"][1]["email"], "pat@example.com");
+    assert!(b["conferenceData"]["createRequest"].is_object());
+    assert!(h.read(|v| v.draft.is_none() && v.asked_draft.is_none()));
+}
+
+#[gpui::test]
+fn the_form_keeps_what_does_not_read_and_escapes_in_steps(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("c");
+    h.cx.simulate_input("Review");
+    h.keys("tab tab ctrl-a");
+    h.cx.simulate_input("soon");
+    h.keys("ctrl-enter");
+    assert!(h.commands.try_recv().is_err(), "nothing was sent");
+    assert!(h.read(|v| v.draft.as_ref().unwrap().error.is_some()));
+    // Esc: out of the field, then out of the form; a list first.
+    h.keys("alt-r");
+    assert!(h.read(|v| v.draft.as_ref().unwrap().list.is_some()));
+    h.keys("escape");
+    assert!(h.read(|v| v.draft.as_ref().unwrap().list.is_none()));
+    h.keys("tab escape");
+    assert!(h.read(|v| v.draft.is_some()), "back to the title");
+    h.keys("escape");
+    assert!(h.read(|v| v.draft.is_none()));
+}
+
+/// Types `text` over the form's focused field.
+fn retype(h: &mut Harness, text: &str) {
+    h.keys("ctrl-a");
+    h.cx.simulate_input(text);
+}
+
+#[gpui::test]
+fn a_field_that_does_not_read_never_turns_the_others_into_typed_ones(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    // 11:15-11:45; a bad start, another day, then a good start.
+    h.keys("c tab tab");
+    retype(&mut h, "soon");
+    h.keys("shift-tab");
+    retype(&mut h, "2026-11-10");
+    h.keys("tab");
+    retype(&mut h, "10:00");
+    h.keys("ctrl-enter");
+    let insert = next_insert(&mut h);
+    assert_eq!(body(&insert)["start"]["dateTime"], "2026-11-10T10:00:00");
+    assert_eq!(body(&insert)["end"]["dateTime"], "2026-11-10T10:30:00");
+
+    // A bad last day, then another start: the old end is not typed.
+    h.keys("c tab tab tab tab");
+    retype(&mut h, "foo");
+    h.keys("shift-tab shift-tab");
+    retype(&mut h, "14:00");
+    h.keys("tab");
+    assert_eq!(
+        draft_times(&mut h),
+        Some(("2026-11-18 14:00".into(), "2026-11-18 14:30".into()))
+    );
+}
+
+#[gpui::test]
+fn adding_a_guest_keeps_a_time_that_does_not_read(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    h.keys("c tab tab");
+    retype(&mut h, "14:3O");
+    h.keys("tab tab tab");
+    h.cx.simulate_input("pat@example.com");
+    h.keys("enter ctrl-enter");
+    assert!(h.read(|v| v.ask.is_none()), "nobody is invited to 11:15");
+    assert!(h.read(|v| v.draft.as_ref().unwrap().error.is_some()));
+    assert_eq!(h.read(|v| v.draft.as_ref().unwrap().guests.len()), 1);
+}
+
+#[gpui::test]
+fn a_zone_change_under_the_form_moves_no_instant(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    h.keys("c");
+    let start = |h: &mut Harness| {
+        h.read(|v| match &v.draft.as_ref().unwrap().time {
+            calzero::view::create::DraftTime::Timed { start, .. } => start.timestamp(),
+            calzero::view::create::DraftTime::AllDay { .. } => panic!("timed"),
+        })
+    };
+    let before = start(&mut h);
+    let view = h.view.clone();
+    h.cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.zone = TimeZone::get("America/New_York").unwrap();
+            cx.notify();
+        })
+    });
+    h.cx.run_until_parked();
+    h.keys("tab tab");
+    assert_eq!(start(&mut h), before);
+    assert!(!h.read(|v| v.draft_times_stale()), "shown in the new zone");
+    retype(&mut h, "6:15");
+    h.keys("tab");
+    assert_eq!(
+        start(&mut h),
+        before + jiff::Span::new().hours(1),
+        "typed in the zone it is shown in"
+    );
+}
+
+#[gpui::test]
+fn all_day_from_a_time_field_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    h.keys("c tab tab alt-a");
+    assert!(h.read(|v| matches!(
+        v.draft.as_ref().unwrap().time,
+        calzero::view::create::DraftTime::AllDay { .. }
+    )));
+    h.keys("alt-a");
+    assert!(draft_times(&mut h).is_some_and(|t| t.0.ends_with("09:00")));
+    h.keys("tab tab alt-a escape escape");
+    assert!(h.read(|v| v.draft.is_none()), "Esc still reaches the form");
+}
+
+#[gpui::test]
+fn an_open_form_is_never_replaced_and_a_lost_one_comes_back(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    h.keys("c");
+    h.cx.simulate_input("Review");
+    h.keys("ctrl-k");
+    assert!(h.read(|v| v.commands_menu.is_none()));
+    let location = h.read(|v| v.draft.as_ref().unwrap().location.clone());
+    h.cx.update(|w, cx| location.update(cx, |s, cx| s.focus(w, cx)));
+    h.cx.simulate_input("Hall");
+    // Dropped by Esc, and back.
+    h.keys("escape escape");
+    assert!(h.read(|v| v.draft.is_none()));
+    h.keys("c alt-l ctrl-enter");
+    let insert = next_insert(&mut h);
+    assert_eq!(body(&insert)["summary"], "Review");
+    assert_eq!(body(&insert)["location"], "Hall");
+    // Refused by Google, and back; nothing goes by itself.
+    let request = insert.request;
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.on_update(
+                Update::Written {
+                    request,
+                    result: Err(calzero::sync::Error::NotPolled { account: ME.into() }),
+                },
+                cx,
+            )
+        })
+    });
+    h.cx.run_until_parked();
+    assert!(h.writes().is_empty());
+    h.keys("c alt-l ctrl-enter");
+    assert_eq!(body(&next_insert(&mut h))["location"], "Hall");
+}
+
+#[gpui::test]
+fn a_meeting_is_trimmed_once_and_a_list_takes_enter(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let view = h.view.clone();
+    h.cx.update(|_, cx| {
+        view.update(cx, |v, _| {
+            v.prefs.start_late = 5;
+            v.prefs.end_early = 5;
+        })
+    });
+    h.keys("c tab tab tab tab tab");
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        h.cx.simulate_input("pat@example.com");
+        h.keys("enter");
+        times.push(draft_times(&mut h));
+        h.keys("alt-x");
+    }
+    assert!(times[0].as_ref().is_some_and(|t| t.0.ends_with("11:20")));
+    assert!(times.iter().all(|t| *t == times[0]), "{times:?}");
+    h.keys("alt-r down enter");
+    assert!(h.read(|v| v.draft.as_ref().unwrap().repeat) == calzero::view::panel::Repeat::Daily);
+    assert!(h.writes().is_empty(), "Enter took the row, nothing else");
+}
+
+#[gpui::test]
+fn a_click_on_a_person_invites_them_to_the_new_event(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let mut met = organised(
+        "met",
+        "2026-11-19T13:00:00+01:00",
+        "2026-11-19T14:00:00+01:00",
+    );
+    met["attendees"] = json!([
+        {"email": ME, "self": true, "organizer": true},
+        {"email": "pat@example.com", "displayName": "Pat Novak"},
+    ]);
+    let cal = h.keys[0];
+    h.store_put(cal, met);
+    h.keys("c tab tab tab tab tab");
+    h.cx.simulate_input("nov");
+    h.cx.run_until_parked();
+    click(&mut h, "draft-person-0");
+    let guests = h.read(|v| v.draft.as_ref().unwrap().guests.clone());
+    assert_eq!(guests.len(), 1);
+    assert_eq!(guests[0].email, "pat@example.com");
+    // The keyboard is still in the field; a click takes them out again.
+    h.cx.simulate_input("x");
+    let typed = h.read(|v| v.draft.as_ref().unwrap().guest.clone());
+    let typed = h.cx.update(|_, cx| typed.read(cx).value().to_string());
+    assert_eq!(typed, "x");
+    click(&mut h, "draft-guest-0");
+    assert!(h.read(|v| v.draft.as_ref().unwrap().guests.is_empty()));
+    assert!(h.writes().is_empty());
+}
+
+#[gpui::test]
+fn a_click_on_a_place_fills_the_forms_location(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    h.keys("c");
+    let location = h.read(|v| v.draft.as_ref().unwrap().location.clone());
+    h.cx.update(|w, cx| location.update(cx, |s, cx| s.focus(w, cx)));
+    h.cx.simulate_input("Rudol");
+    h.cx.run_until_parked();
+    let view = h.view.clone();
+    h.cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let d = v.draft.as_mut().unwrap();
+            d.places.list = Some(calzero::places::Suggestions::new(vec![
+                calzero::places::Place {
+                    name: "Rudolfinum".into(),
+                    label: "POI".into(),
+                    location: Some("Praha 1".into()),
+                    zip: None,
+                },
+            ]));
+            cx.notify();
+        })
+    });
+    h.cx.run_until_parked();
+    click(&mut h, "place-0");
+    h.keys("ctrl-enter");
+    let insert = next_insert(&mut h);
+    assert_eq!(body(&insert)["location"], "Rudolfinum, Praha 1");
+}
+
+#[gpui::test]
 fn the_more_chip_and_a_release_elsewhere_never_make_events(cx: &mut TestAppContext) {
     let mut h = open(cx);
     // A drag that ends over an event still ends: a draft for its range.
@@ -2001,6 +2657,236 @@ fn events_are_dragged_to_move_and_by_their_edges_to_resize(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn the_open_card_has_the_keyboard_until_it_closes(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let cal = h.keys[0];
+    let mut invited = timed(
+        "invited",
+        "2026-11-19T13:00:00+01:00",
+        "2026-11-19T14:00:00+01:00",
+    );
+    invited["organizer"] = json!({"email": "boss@example.com"});
+    invited["attendees"] = json!([
+        {"email": "boss@example.com", "organizer": true, "responseStatus": "accepted"},
+        {"email": ME, "self": true, "responseStatus": "needsAction"},
+    ]);
+    h.store_put(cal, invited);
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-19", 13.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    // Letters of the grid do nothing to it: the views stay.
+    h.keys("1 5 u");
+    assert!(h.read(|v| v.period.days().len() == 7 && v.panel.is_some()));
+    h.keys("y");
+    let w = h.writes().remove(0);
+    assert_eq!(w.event_id, "invited");
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch")
+    };
+    assert!(changes.to_string().contains("accepted"));
+    // Another event's card: its event, whatever else was selected.
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| {
+            let invited = v.selection.keys()[0].clone();
+            v.selection.set(vec![
+                invited,
+                calzero::view::selection::EventKey {
+                    cal,
+                    id: "invited".into(),
+                },
+            ]);
+        })
+    });
+    h.keys("b");
+    assert_eq!(h.writes()[0].event_id, "mine");
+    // In a field a letter is text.
+    h.keys("t");
+    h.cx.simulate_input("y");
+    assert!(h.writes().is_empty());
+    h.keys("ctrl-z escape");
+    h.keys("w");
+    h.cx.simulate_input("n m");
+    assert!(h.writes().is_empty(), "the description is text too");
+    h.keys("ctrl-a backspace escape");
+    h.writes();
+    // Delete is the card's event only, and the keyboard goes on.
+    h.keys("delete");
+    assert_eq!(h.read(|v| v.deleting[0].writes.len()), 1);
+    assert_eq!(h.read(|v| v.deleting[0].writes[0].event_id.clone()), "mine");
+    h.keys("ctrl-z");
+    assert!(h.read(|v| v.deleting.is_empty()));
+    // Closed, the letters are the grid's again.
+    h.keys("escape escape m");
+    assert!(h.read(|v| v.panel.is_none() && !v.period.kind().is_time_grid()));
+}
+
+/// Two events of the account's own, and the first one's card open.
+fn two_and_a_card(h: &mut Harness) -> gpui::Point<gpui::Pixels> {
+    h.activate();
+    let cal = h.keys[0];
+    h.store_put(
+        cal,
+        timed(
+            "other",
+            "2026-11-19T13:00:00+01:00",
+            "2026-11-19T14:00:00+01:00",
+        ),
+    );
+    h.reload();
+    let mine = at_hour(h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    assert_eq!(card(h).as_deref(), Some("mine"));
+    h.writes();
+    at_hour(h, "2026-11-19", 13.5)
+}
+
+fn card(h: &mut Harness) -> Option<String> {
+    h.read(|v| v.panel.as_ref().map(|p| p.key.id.clone()))
+}
+
+#[gpui::test]
+fn turning_to_another_event_leaves_the_card(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let other = two_and_a_card(&mut h);
+    // Dragged away: no card, and Delete is the dragged one.
+    let to = at_hour(&mut h, "2026-11-20", 13.5);
+    drag(&mut h, other, to, gpui::Modifiers::none());
+    h.cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert_eq!(card(&mut h), None);
+    assert_eq!(h.writes().len(), 1);
+    h.keys("delete");
+    assert_eq!(
+        h.read(|v| v.deleting[0].writes[0].event_id.clone()),
+        "other"
+    );
+}
+
+#[gpui::test]
+fn a_press_in_the_month_is_never_the_cards_event(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    two_and_a_card(&mut h);
+    let (cal, view) = (h.keys[0], h.view.clone());
+    let other = calzero::view::selection::EventKey {
+        cal,
+        id: "other".into(),
+    };
+    let press = |count: usize| gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        click_count: count,
+        ..Default::default()
+    };
+    for count in 1..=2 {
+        let key = other.clone();
+        h.cx.update(|w, cx| view.update(cx, |v, cx| v.event_press(key, &press(count), w, cx)));
+        h.cx.run_until_parked();
+        assert_eq!(card(&mut h), (count == 2).then(|| "other".to_owned()));
+    }
+    h.keys("delete");
+    assert_eq!(
+        h.read(|v| v.deleting[0].writes[0].event_id.clone()),
+        "other"
+    );
+}
+
+#[gpui::test]
+fn what_was_refused_is_corrected_in_its_field(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    two_and_a_card(&mut h);
+    h.keys("s ctrl-a");
+    h.cx.simulate_input("9:3o");
+    h.keys("enter backspace");
+    h.cx.simulate_input("5");
+    let start = h.read(|v| v.panel.as_ref().unwrap().start.clone());
+    let start = h.cx.update(|_, cx| start.read(cx).value().to_string());
+    assert_eq!(start, "9:35", "the keyboard stayed in the field");
+    assert!(h.read(|v| v.deleting.is_empty()));
+    h.keys("enter");
+    assert_eq!(h.writes().len(), 1);
+    // Nobody known: the next letters are still the guest's name.
+    h.keys("p");
+    h.cx.simulate_input("jan");
+    h.keys("enter");
+    h.cx.simulate_input("any");
+    assert!(h.writes().is_empty());
+    let guest = h.read(|v| v.panel.as_ref().unwrap().guest.clone());
+    let guest = h.cx.update(|_, cx| guest.read(cx).value().to_string());
+    assert_eq!(guest, "janany");
+    // One added: after the question comes the next.
+    h.keys("ctrl-a");
+    h.cx.simulate_input("pat@example.com");
+    h.keys("enter");
+    assert!(h.read(|v| v.ask.is_some()));
+    h.keys("enter");
+    h.writes();
+    h.cx.simulate_input("any");
+    assert!(h.writes().is_empty());
+}
+
+#[gpui::test]
+fn letters_step_in_an_open_list_and_a_held_key_writes_once(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    two_and_a_card(&mut h);
+    h.keys("r j k j y n delete");
+    assert!(h.read(|v| v.panel.as_ref().unwrap().picker.is_some()));
+    assert!(h.writes().is_empty() && h.read(|v| v.deleting.is_empty()));
+    h.keys("escape b b b");
+    assert_eq!(h.writes().len(), 1, "held down");
+}
+
+#[gpui::test]
+fn the_right_click_menu_gives_the_keyboard_back_to_the_card(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let other = two_and_a_card(&mut h);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    let cal = h.keys[0];
+    let right = |h: &mut Harness, id: &str, at| {
+        let key = calzero::view::selection::EventKey { cal, id: id.into() };
+        let view = h.view.clone();
+        h.cx.update(|w, cx| view.update(cx, |v, cx| v.open_event_menu(key, at, w, cx)));
+        h.cx.run_until_parked();
+    };
+    right(&mut h, "mine", mine);
+    assert_eq!(
+        h.read(|v| (
+            v.menu.is_some(),
+            v.panel.is_some(),
+            v.selection.keys().len()
+        )),
+        (true, true, 1)
+    );
+    h.keys("escape m");
+    assert!(
+        h.read(|v| v.period.kind().is_time_grid()),
+        "M is the card's"
+    );
+    right(&mut h, "other", other);
+    assert_eq!(card(&mut h), None);
+    h.keys("escape m");
+    assert!(h.read(|v| !v.period.kind().is_time_grid()));
+}
+
+#[gpui::test]
+fn a_docked_card_leaves_the_keyboard_and_more_events_close_a_floating_one(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    assert!(h.read(|v| v.panel.is_some()));
+    h.cx.simulate_click(mine, gpui::Modifiers::control());
+    assert!(h.read(|v| v.panel.is_none()));
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.prefs.panel_docked = true));
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    assert!(h.read(|v| v.panel.is_some()));
+    h.keys("m");
+    assert!(h.read(|v| !v.period.kind().is_time_grid()));
+}
+
+#[gpui::test]
 fn alt_drag_ctrl_d_and_paste_make_copies_that_invite_nobody(cx: &mut TestAppContext) {
     let mut h = open(cx);
     let from = at_hour(&mut h, "2026-11-16", 9.5);
@@ -2194,8 +3080,9 @@ fn the_panel_edits_one_field_at_a_time(cx: &mut TestAppContext) {
     assert_eq!(changes["attendees"].as_array().unwrap().len(), 1);
     assert_eq!(w.send, calzero::google::write::SendUpdates::None);
 
-    // Esc leaves a field, then closes the panel.
-    h.keys("e l escape");
+    // The next guest could follow. Esc leaves a field, then closes the
+    // panel.
+    h.keys("escape e l escape");
     assert!(h.read(|v| v.panel.is_some()));
     h.keys("escape");
     assert!(h.read(|v| v.panel.is_none()));
@@ -2737,7 +3624,9 @@ fn e_f_lays_the_guests_busy_times_over_the_grid_and_escape_takes_them_off(cx: &m
     );
     assert!(h.read(|v| v.overlay_on(date(2026, 11, 18)).is_empty()));
 
-    // Esc on the grid hides it first; the selection stays.
+    // Esc closes the card, then, on the grid, hides it; the selection stays.
+    h.keys("escape");
+    assert!(h.read(|v| v.panel.is_none() && v.people.overlay.is_some()));
     h.keys("escape");
     assert!(h.read(|v| v.people.overlay.is_none()));
     assert_eq!(selected(&mut h), ["meeting"]);
@@ -2978,7 +3867,7 @@ fn the_question_of_a_new_meeting_lists_its_guests(cx: &mut TestAppContext) {
     assert_eq!(
         h.read(|v| v.ask.as_ref().and_then(|a| a.detail.clone()))
             .and_then(|d| d.split_once(" · ").map(|(_, rest)| rest.to_owned())),
-        Some("Invite pat@example.com, kim@example.com, with Google Meet".into()),
+        Some("me@example.com · Invite pat@example.com, kim@example.com, with Google Meet".into()),
         "the organiser is not among the invited (after the time)"
     );
 }
@@ -3994,7 +4883,7 @@ fn a_click_opens_a_floating_card_and_a_click_beside_it_closes_it(cx: &mut TestAp
     h.cx.run_until_parked();
     assert!(h.read(|v| v.panel.is_none() && v.draft.is_none()));
     // Docked: the panel takes the right and the days fit beside it.
-    h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.toggle_panel_dock(cx)));
+    h.cx.update(|w, cx| h.view.update(cx, |v, cx| v.toggle_panel_dock(w, cx)));
     h.cx.simulate_click(mine, gpui::Modifiers::none());
     h.cx.run_until_parked();
     let day = h.cx.debug_bounds("day-2026-11-22").expect("Sunday");

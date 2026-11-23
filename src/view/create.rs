@@ -12,6 +12,9 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
 use serde_json::{Value, json};
 
+use super::clock::{Clock, Typed, read};
+use super::panel::{Repeat, Visibility, link_added, reminders_from};
+use super::prefs::CallProvider;
 use crate::store::CalendarKey;
 
 pub const SNAP_MINUTES: i64 = 15;
@@ -296,6 +299,281 @@ pub fn with_guests(
             "conferenceSolutionKey": {"type": "hangoutsMeet"},
         }});
     }
+}
+
+/// Which of the form's time fields was typed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeField {
+    Day,
+    Start,
+    End,
+    LastDay,
+}
+
+/// What the form's time fields show for `time` in `zone`: the day, the
+/// start, the end and the day it ends on. An all-day draft has no times,
+/// and its last day is the last one it covers.
+pub fn time_texts(time: &DraftTime, zone: &TimeZone, clock: Clock) -> [String; 4] {
+    match time {
+        DraftTime::Timed { start, end } => {
+            let (s, e) = (
+                start.with_time_zone(zone.clone()),
+                end.with_time_zone(zone.clone()),
+            );
+            [
+                s.date().to_string(),
+                clock.of(&s),
+                clock.of(&e),
+                e.date().to_string(),
+            ]
+        }
+        DraftTime::AllDay { start, end } => [
+            start.to_string(),
+            String::new(),
+            String::new(),
+            end.yesterday().unwrap_or(*start).to_string(),
+        ],
+    }
+}
+
+/// `time` with `text` typed in `field`, on the wall clock of `zone`. A new
+/// day or start moves the draft, its length on the wall clock kept (in days
+/// for an all-day one); a new end or last day stretches it. An end not
+/// after the start, on the day it starts, is on the next day. `None` when
+/// the text does not read or would end it before it starts. `last_day_set`:
+/// the user chose the day it ends on, so a new end stays on that day.
+pub fn typed(
+    time: &DraftTime,
+    field: TimeField,
+    text: &str,
+    zone: &TimeZone,
+    clock: Clock,
+    last_day_set: bool,
+) -> Option<DraftTime> {
+    let at = |d: Date, t: Time| d.to_datetime(t).to_zoned(zone.clone()).ok();
+    match time {
+        DraftTime::Timed { start, end } => {
+            let s = start.with_time_zone(zone.clone());
+            let e = end.with_time_zone(zone.clone());
+            let moved = |to: Zoned| {
+                let length = s.datetime().until(e.datetime()).ok()?;
+                let end = to
+                    .datetime()
+                    .checked_add(length)
+                    .ok()?
+                    .to_zoned(zone.clone())
+                    .ok()?;
+                (end > to).then_some(DraftTime::Timed { start: to, end })
+            };
+            match field {
+                TimeField::Day => moved(at(text.trim().parse().ok()?, s.time())?),
+                TimeField::Start => {
+                    let to = match read(text, clock)? {
+                        Typed::Exact(t) => t,
+                        Typed::Either { am, pm } => {
+                            if s.hour() >= 12 {
+                                pm
+                            } else {
+                                am
+                            }
+                        }
+                    };
+                    moved(at(s.date(), to)?)
+                }
+                TimeField::End => {
+                    // It only ran past midnight: a new end may be back on
+                    // the day it starts.
+                    let overnight = !last_day_set
+                        && e.date() == s.date().tomorrow().ok()?
+                        && e.datetime().duration_since(s.datetime()).as_hours() < 24;
+                    let several_days = e.date() > s.date() && !overnight;
+                    let to = match read(text, clock)? {
+                        Typed::Exact(t) => t,
+                        Typed::Either { am, pm } if several_days => {
+                            if e.hour() >= 12 {
+                                pm
+                            } else {
+                                am
+                            }
+                        }
+                        Typed::Either { am, pm } => {
+                            if am > s.time() || pm <= s.time() {
+                                am
+                            } else {
+                                pm
+                            }
+                        }
+                    };
+                    let mut end = at(e.date(), to)?;
+                    if end <= s {
+                        end = at(e.date().tomorrow().ok()?, to)?;
+                    } else if overnight && to > s.time() {
+                        end = at(s.date(), to)?;
+                    }
+                    (end > s).then_some(DraftTime::Timed { start: s, end })
+                }
+                TimeField::LastDay => {
+                    let end = at(text.trim().parse().ok()?, e.time())?;
+                    (end > s).then_some(DraftTime::Timed { start: s, end })
+                }
+            }
+        }
+        DraftTime::AllDay { start, end } => {
+            let day: Date = text.trim().parse().ok()?;
+            match field {
+                TimeField::Day => {
+                    let days = start.until(*end).ok()?.get_days().max(1);
+                    Some(DraftTime::AllDay {
+                        start: day,
+                        end: day.checked_add(i64::from(days).days()).ok()?,
+                    })
+                }
+                TimeField::LastDay if day >= *start => Some(DraftTime::AllDay {
+                    start: *start,
+                    end: day.tomorrow().ok()?,
+                }),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// What a new event has beyond its time, title and guests; a field at its
+/// default says nothing to Google.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Extras {
+    pub location: String,
+    pub description: String,
+    /// As typed: `default`, `none`, `10m, 1h email`.
+    pub reminders: String,
+    pub repeat: Repeat,
+    pub busy: bool,
+    pub visibility: Visibility,
+    /// A colour id; `None` is the calendar's own.
+    pub color: Option<String>,
+    /// Google Drive files to attach.
+    pub links: Vec<String>,
+}
+
+/// The call a new event gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Call {
+    None,
+    Meet,
+    Teams,
+}
+
+impl Call {
+    /// The next one by key: the call the settings prefer, the other one,
+    /// none, and round; only those that can be had.
+    pub fn next(self, preferred: CallProvider, meet: bool, teams: bool) -> Call {
+        let order = match preferred {
+            CallProvider::Meet => [Call::None, Call::Meet, Call::Teams],
+            CallProvider::Teams => [Call::None, Call::Teams, Call::Meet],
+        };
+        let can = |c: &Call| match c {
+            Call::None => true,
+            Call::Meet => meet,
+            Call::Teams => teams,
+        };
+        let at = order.iter().position(|c| *c == self).unwrap_or(0);
+        (1..=order.len())
+            .map(|i| order[(at + i) % order.len()])
+            .find(can)
+            .unwrap_or(Call::None)
+    }
+}
+
+/// `body` with the Teams join link: in its location when that is empty,
+/// else on a line of its own after the description. Nothing that was typed
+/// is replaced.
+pub fn with_teams(body: &mut Value, join: &str) {
+    let text = |name: &str| body[name].as_str().unwrap_or_default().trim().to_owned();
+    if text("location").is_empty() {
+        body["location"] = json!(join);
+        return;
+    }
+    let description = text("description");
+    body["description"] = if description.is_empty() {
+        json!(join)
+    } else {
+        json!(format!("{description}\n{join}"))
+    };
+}
+
+impl Default for Extras {
+    fn default() -> Self {
+        Self {
+            location: String::new(),
+            description: String::new(),
+            reminders: String::new(),
+            repeat: Repeat::Never,
+            busy: true,
+            visibility: Visibility::Default,
+            color: None,
+            links: Vec::new(),
+        }
+    }
+}
+
+/// `body` with `extras`. `calendar_zone` names the zone of a repeating
+/// event whose own has no name (Google needs one to repeat it). `false`
+/// when the reminders do not read: `body` is then unchanged.
+pub fn with_extras(
+    body: &mut Value,
+    time: &DraftTime,
+    extras: &Extras,
+    calendar_zone: Option<&str>,
+) -> bool {
+    let Some(reminders) = reminders_from(&extras.reminders) else {
+        return false;
+    };
+    if reminders["reminders"]["useDefault"] != true {
+        body["reminders"] = reminders["reminders"].clone();
+    }
+    for (name, text) in [
+        ("location", &extras.location),
+        ("description", &extras.description),
+    ] {
+        let text = text.trim();
+        if !text.is_empty() {
+            body[name] = json!(text);
+        }
+    }
+    // Where Google repeats it: in its own zone, or its calendar's.
+    let first = match time {
+        DraftTime::Timed { start, .. } => calendar_zone
+            .filter(|_| start.time_zone().iana_name().is_none())
+            .and_then(|z| TimeZone::get(z).ok())
+            .map_or(start.date(), |z| start.with_time_zone(z).date()),
+        DraftTime::AllDay { start, .. } => *start,
+    };
+    let rule = extras.repeat.lines(first);
+    if !rule.is_empty() {
+        body["recurrence"] = json!(rule);
+        if let (DraftTime::Timed { .. }, Some(zone)) = (time, calendar_zone) {
+            for point in ["start", "end"] {
+                if body[point].get("timeZone").is_none() {
+                    body[point]["timeZone"] = json!(zone);
+                }
+            }
+        }
+    }
+    if !extras.busy {
+        body["transparency"] = json!("transparent");
+    }
+    if extras.visibility != Visibility::Default {
+        body["visibility"] = json!(extras.visibility.as_str());
+    }
+    if let Some(color) = &extras.color {
+        body["colorId"] = json!(color);
+    }
+    for url in &extras.links {
+        if let Some(added) = link_added(body, url) {
+            body["attachments"] = added["attachments"].clone();
+        }
+    }
+    true
 }
 
 /// The draft moved later (`minutes` < 0: earlier), keeping its length;
@@ -741,5 +1019,199 @@ mod tests {
             "c_group@group.calendar.google.com"
         );
         assert!(plain.get("conferenceData").is_none());
+    }
+
+    #[test]
+    fn typed_times_move_and_stretch_the_draft() {
+        let zone = TimeZone::get("Europe/Prague").unwrap();
+        let z = |d: Date, h: i8, m: i8| d.at(h, m, 0, 0).to_zoned(zone.clone()).unwrap();
+        let day = jiff::civil::date(2026, 11, 18);
+        let t = DraftTime::Timed {
+            start: z(day, 11, 0),
+            end: z(day, 11, 45),
+        };
+        let texts = |t: &DraftTime| time_texts(t, &zone, Clock::H24).join(" ");
+        let go = |t: &DraftTime, f, s: &str| typed(t, f, s, &zone, Clock::H24, false);
+        assert_eq!(texts(&t), "2026-11-18 11:00 11:45 2026-11-18");
+        let moved = go(&t, TimeField::Start, "14:30").unwrap();
+        assert_eq!(texts(&moved), "2026-11-18 14:30 15:15 2026-11-18");
+        let moved = go(&moved, TimeField::Day, "2026-11-20").unwrap();
+        assert_eq!(texts(&moved), "2026-11-20 14:30 15:15 2026-11-20");
+        let longer = go(&t, TimeField::End, "13").unwrap();
+        assert_eq!(texts(&longer), "2026-11-18 11:00 13:00 2026-11-18");
+        // Past midnight and back again.
+        let night = go(&t, TimeField::End, "1:00").unwrap();
+        assert_eq!(texts(&night), "2026-11-18 11:00 01:00 2026-11-19");
+        let back = go(&night, TimeField::End, "12:00").unwrap();
+        assert_eq!(texts(&back), "2026-11-18 11:00 12:00 2026-11-18");
+        // Over several days, the day it ends on stays.
+        let days = go(&t, TimeField::LastDay, "2026-11-20").unwrap();
+        assert_eq!(texts(&days), "2026-11-18 11:00 11:45 2026-11-20");
+        let days = go(&days, TimeField::End, "9:00").unwrap();
+        assert_eq!(texts(&days), "2026-11-18 11:00 09:00 2026-11-20");
+        assert!(go(&t, TimeField::LastDay, "2026-11-17").is_none());
+        assert!(go(&t, TimeField::Start, "soon").is_none());
+        // The day it ends on was chosen: a new end stays there.
+        let two = DraftTime::Timed {
+            start: z(day, 9, 0),
+            end: z(day.tomorrow().unwrap(), 8, 0),
+        };
+        let end = |set, clock, s: &str| {
+            texts(&typed(&two, TimeField::End, s, &zone, clock, set).unwrap())
+        };
+        assert_eq!(
+            end(true, Clock::H24, "17:00"),
+            "2026-11-18 09:00 17:00 2026-11-19"
+        );
+        assert_eq!(
+            end(false, Clock::H24, "17:00"),
+            "2026-11-18 09:00 17:00 2026-11-18"
+        );
+        // Overnight, a bare "11" on the 12-hour clock is 11 pm.
+        let night = DraftTime::Timed {
+            start: z(day, 22, 0),
+            end: z(day.tomorrow().unwrap(), 1, 0),
+        };
+        let t11 = typed(&night, TimeField::End, "11", &zone, Clock::H12, false).unwrap();
+        assert_eq!(texts(&t11), "2026-11-18 22:00 23:00 2026-11-18");
+        // Across the change to winter time the wall clock holds.
+        let autumn = jiff::civil::date(2026, 10, 24);
+        let t = DraftTime::Timed {
+            start: z(autumn, 22, 0),
+            end: z(autumn.tomorrow().unwrap(), 6, 0),
+        };
+        let t = go(&t, TimeField::Start, "23:00").unwrap();
+        assert_eq!(texts(&t), "2026-10-24 23:00 07:00 2026-10-25");
+        // On the 12-hour clock a bare end is the first one after the start.
+        let pm = typed(
+            &DraftTime::Timed {
+                start: z(day, 13, 0),
+                end: z(day, 14, 0),
+            },
+            TimeField::End,
+            "5",
+            &zone,
+            Clock::H12,
+            false,
+        )
+        .unwrap();
+        assert_eq!(texts(&pm), "2026-11-18 13:00 17:00 2026-11-18");
+    }
+
+    #[test]
+    fn typed_days_move_and_stretch_an_all_day_draft() {
+        let zone = TimeZone::UTC;
+        let day = |d| jiff::civil::date(2026, 11, d);
+        let t = all_day(day(18), day(19)).unwrap();
+        let go = |f, s: &str| typed(&t, f, s, &zone, Clock::H24, false);
+        assert_eq!(
+            time_texts(&t, &zone, Clock::H24),
+            ["2026-11-18", "", "", "2026-11-19"]
+        );
+        assert_eq!(
+            go(TimeField::Day, "2026-11-23"),
+            all_day(day(23), day(24)),
+            "its length kept"
+        );
+        assert_eq!(
+            go(TimeField::LastDay, "2026-11-18"),
+            all_day(day(18), day(18))
+        );
+        assert_eq!(go(TimeField::LastDay, "2026-11-17"), None);
+    }
+
+    #[test]
+    fn extras_go_into_the_body_and_defaults_say_nothing() {
+        let day = jiff::civil::date(2026, 11, 18);
+        let t = all_day(day, day).unwrap();
+        let plain = to_google(&t, "X");
+        let mut body = plain.clone();
+        assert!(with_extras(&mut body, &t, &Extras::default(), None));
+        assert_eq!(body, plain);
+        let x = Extras {
+            location: " Rudolfinum ".into(),
+            description: "Agenda".into(),
+            reminders: "10m".into(),
+            repeat: Repeat::Weekly,
+            busy: false,
+            visibility: Visibility::Private,
+            color: Some("5".into()),
+            links: vec![
+                "https://docs.google.com/document/d/1".into(),
+                "https://docs.google.com/document/d/1".into(),
+                "https://example.com/".into(),
+            ],
+        };
+        assert!(with_extras(&mut body, &t, &x, Some("Europe/Prague")));
+        assert_eq!(body["location"], "Rudolfinum");
+        assert_eq!(body["description"], "Agenda");
+        assert_eq!(body["reminders"]["overrides"][0]["minutes"], 10);
+        assert_eq!(body["recurrence"], json!(["RRULE:FREQ=WEEKLY;BYDAY=WE"]));
+        assert!(body["start"].get("timeZone").is_none(), "a day has no zone");
+        assert_eq!(body["transparency"], "transparent");
+        assert_eq!(body["visibility"], "private");
+        assert_eq!(body["colorId"], "5");
+        let link = "https://docs.google.com/document/d/1";
+        assert_eq!(
+            body["attachments"],
+            json!([{"fileUrl": link, "title": link}]),
+            "once, and only Drive's"
+        );
+        let bad = Extras {
+            reminders: "soonish".into(),
+            ..x
+        };
+        let mut body = plain.clone();
+        assert!(!with_extras(&mut body, &t, &bad, None));
+        assert_eq!(body, plain);
+
+        // A repeating event in a zone without a name takes its calendar's.
+        let fixed = TimeZone::fixed(jiff::tz::offset(1));
+        let t = at_click(day, 600, &fixed).unwrap();
+        let mut body = to_google(&t, "X");
+        let daily = Extras {
+            repeat: Repeat::Daily,
+            ..Extras::default()
+        };
+        assert!(with_extras(&mut body, &t, &daily, Some("Europe/Prague")));
+        assert_eq!(body["start"]["timeZone"], "Europe/Prague");
+    }
+
+    #[test]
+    fn the_call_goes_round_through_those_that_can_be_had() {
+        use CallProvider as P;
+        let round = |p, meet, teams| {
+            let mut c = Call::None;
+            [(); 3].map(|()| {
+                c = c.next(p, meet, teams);
+                c
+            })
+        };
+        use Call::*;
+        assert_eq!(round(P::Meet, true, true), [Meet, Teams, None]);
+        assert_eq!(round(P::Teams, true, true), [Teams, Meet, None]);
+        assert_eq!(round(P::Teams, true, false), [Meet, None, Meet]);
+        assert_eq!(round(P::Meet, false, true), [Teams, None, Teams]);
+        assert_eq!(round(P::Meet, false, false), [None, None, None]);
+        // One that cannot be had any more still leads on.
+        assert_eq!(Teams.next(P::Teams, false, false), None);
+    }
+
+    #[test]
+    fn a_teams_link_never_replaces_a_place() {
+        let join = "https://teams.microsoft.com/l/meetup-join/abc";
+        let mut body = json!({"summary": "X"});
+        with_teams(&mut body, join);
+        assert_eq!(body, json!({"summary": "X", "location": join}));
+        let mut body = json!({"location": "Rudolfinum", "description": "Agenda"});
+        with_teams(&mut body, join);
+        assert_eq!(body["location"], "Rudolfinum");
+        assert_eq!(body["description"], format!("Agenda\n{join}"));
+        // Nor any call link that was typed.
+        let old = "https://teams.microsoft.com/l/meetup-join/old";
+        let mut body = json!({"location": "https://zoom.us/j/9", "description": old});
+        with_teams(&mut body, join);
+        assert_eq!(body["location"], "https://zoom.us/j/9");
+        assert_eq!(body["description"], format!("{old}\n{join}"));
     }
 }

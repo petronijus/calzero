@@ -53,7 +53,7 @@ impl super::motion::Leave for EventSearch {
 impl CalendarView {
     /// `/` or `Ctrl+F`: the search, or closed again.
     pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.question_pending(cx) {
+        if self.form_or_question_open(cx) {
             return;
         }
         if self.search.is_some() {
@@ -194,9 +194,14 @@ impl CalendarView {
             self.depart(|d| &mut d.search, s, cx);
         }
         self.go_to_day(day, cx);
+        self.leave_card(&EventKey::of(&o), window, cx);
         self.selection.only(EventKey::of(&o));
-        // The keyboard goes to the grid, where the event's keys work.
-        window.focus(&self.grid_focus(), cx);
+        // The keyboard goes to the grid, where the event's keys work, or
+        // to its open card.
+        if self.ask.is_none() {
+            window.focus(&self.grid_focus(), cx);
+        }
+        self.focus_floating_card(window, cx);
         cx.notify();
     }
 

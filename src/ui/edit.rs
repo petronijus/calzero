@@ -338,6 +338,16 @@ impl CalendarView {
         });
     }
 
+    /// The step that takes back the one write `request`, whatever else was
+    /// sent since it was numbered.
+    pub(super) fn push_undo_of(&mut self, writes: Vec<Planned>, request: u64, send: SendUpdates) {
+        self.undo.push(UndoStep {
+            writes,
+            requests: std::iter::once(request).collect(),
+            send,
+        });
+    }
+
     /// A write failed: the step that would take it back goes.
     pub(super) fn forget_undo(&mut self, request: u64) {
         self.undo.retain(|step| !step.requests.contains(&request));
@@ -554,6 +564,14 @@ impl CalendarView {
         let Some(step) = self.undo.pop() else {
             return;
         };
+        // A new event still waiting for its Teams meeting: nothing of it is
+        // at Google, so it is just not created.
+        if let [request] = step.requests[..]
+            && self.call_off(request)
+        {
+            cx.notify();
+            return;
+        }
         if step.send == SendUpdates::None {
             self.send_back(step.writes, SendUpdates::None, cx);
         } else {

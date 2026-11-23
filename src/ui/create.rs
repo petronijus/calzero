@@ -1,13 +1,14 @@
 //! Creating events from the grid: `C` (or a click, a drag, a click in the
 //! all-day lane) opens a draft with a title field; `Enter` sends it, `Esc`
-//! drops it. Where it goes and what Google gets is `calzero::view::create`.
+//! drops it. The form itself is `draft.rs`; where it goes and what Google
+//! gets is `calzero::view::create`.
 //!
 //! The write goes through the poller (`Command::Write`), which owns the
 //! account's credentials and the store. From `Enter` on, the event is
 //! drawn as it will be (laid out with the others, see
 //! [`CalendarView::shown_items`]); when Google refuses, it disappears and
-//! the toolbar says why (the visible rollback). Nobody is e-mailed: a new event
-//! has no guests yet, and the insert says `sendUpdates=none`.
+//! the toolbar says why (the visible rollback). Nobody is e-mailed
+//! unless the question about the invitations says so.
 
 use calzero::event::{EventTime, Status};
 use calzero::google::write::{SendUpdates, new_event_id};
@@ -15,23 +16,21 @@ use calzero::store::CalendarKey;
 use calzero::sync::poller::{Write, WriteOp};
 use calzero::sync::{self};
 use calzero::view::create::{
-    self, Candidate, DraftTime, Snap, at_key, default_calendar, minutes_on,
+    self, Call, Candidate, DraftTime, Snap, at_key, default_calendar, minutes_on,
 };
 use calzero::view::occurrence::Occurrence;
 use calzero::view::selection::EventKey;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use futures_lite::FutureExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::civil::Date;
 use std::borrow::Cow;
 
-use super::NEW_EVENT_CONTEXT;
 use super::calendar::CalendarView;
 use super::data::Command;
 use super::edit::{Planned, Shown};
 use super::select::BoxDrag;
-use super::style::{self, Palette, palette};
-use super::widgets;
+use super::style::{self, Palette};
 
 /// A day in minutes, for [`Adjust`].
 pub const DAY: i64 = 24 * 60;
@@ -46,25 +45,6 @@ pub enum Adjust {
     AllDay,
 }
 
-/// A new event the user is naming.
-pub struct Draft {
-    pub time: DraftTime,
-    pub calendar: CalendarKey,
-    pub input: Entity<InputState>,
-    /// Guests it is made with (Meet with); with them comes a Google Meet
-    /// call, and creating it asks whether to e-mail invitations.
-    pub guests: Vec<calzero::people::Found>,
-    /// Where the keyboard returns when it closes.
-    back: FocusHandle,
-    _subscription: Subscription,
-}
-
-impl super::motion::Leave for Draft {
-    fn leave(&mut self) {
-        self._subscription = Subscription::new(|| {});
-    }
-}
-
 /// A new event with guests, waiting for the answer whether to invite
 /// them by e-mail.
 #[derive(Clone)]
@@ -73,6 +53,8 @@ pub struct NewMeeting {
     pub body: serde_json::Value,
     pub time: EventTime,
     pub title: String,
+    /// It gets a Teams meeting, made just before it goes to Google.
+    pub teams: bool,
 }
 
 impl NewMeeting {
@@ -97,6 +79,8 @@ pub struct Pending {
     /// Google has it: it goes when the load with this number (started
     /// after the answer) has the event, so it never blinks out between.
     pub shown_by_load: Option<u64>,
+    /// Its Teams meeting is being made; nothing went to Google yet.
+    pub waits: bool,
 }
 
 /// A draft's time as an event's.
@@ -125,7 +109,11 @@ impl Pending {
             master_id: None,
             original_start: None,
             status: Status::Confirmed,
-            summary: (!self.title.is_empty()).then(|| self.title.clone()),
+            summary: match (self.waits, self.title.is_empty()) {
+                (true, true) => Some(MAKING_TEAMS.into()),
+                (true, false) => Some(format!("{} · {MAKING_TEAMS}", self.title)),
+                (false, empty) => (!empty).then(|| self.title.clone()),
+            },
             time,
             ical_uid: None,
             copies: Vec::new(),
@@ -177,7 +165,11 @@ impl CalendarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let guests = self.side_people_to_draft(window, cx);
+        let guests = if self.draft.is_some() || self.asked_draft.is_some() {
+            Vec::new()
+        } else {
+            self.side_people_to_draft(window, cx)
+        };
         self.open_draft_with(time, guests, window, cx);
     }
 
@@ -189,6 +181,12 @@ impl CalendarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // One being filled in stays, with all that is typed in it.
+        if self.draft.is_some() || self.asked_draft.is_some() {
+            self.status.notice = Some("Create or drop the open new event first".into());
+            self.draft_focus(super::draft::DraftField::Title, window, cx);
+            return;
+        }
         // Nothing typed may be thrown away at the end: no draft until a
         // write can go out.
         if !self.status.accounts_ready || self.commands.is_none() {
@@ -214,35 +212,26 @@ impl CalendarView {
         } else {
             create::trimmed(time, self.prefs.start_late, self.prefs.end_early)
         };
-        let back = self.current_focus(window);
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
-        let subscription = cx.subscribe_in(
-            &input,
-            window,
-            |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.submit_draft(window, cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            },
-        );
-        input.update(cx, |s, cx| s.focus(window, cx));
-        self.draft = Some(Draft {
-            time,
-            calendar,
-            input,
-            guests,
-            back,
-            _subscription: subscription,
-        });
+        let draft = self.new_draft(time, calendar, guests, window, cx);
+        self.draft = Some(draft);
         cx.notify();
     }
 
     /// Moves, stretches or turns the draft all-day (keys in its panel).
     /// An all-day draft moves and stretches by days: 15 minutes count as a
     /// day there, so the same keys work.
-    pub(super) fn adjust_draft(&mut self, adjust: Adjust, cx: &mut Context<Self>) {
+    pub(super) fn adjust_draft(
+        &mut self,
+        adjust: Adjust,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // What was typed counts first; text that does not read stays.
+        if !self.draft_commit_times(window, cx) {
+            return;
+        }
         let zone = self.zone.clone();
-        let Some(draft) = &mut self.draft else {
+        let Some(draft) = &self.draft else {
             return;
         };
         let all_day = matches!(draft.time, DraftTime::AllDay { .. });
@@ -259,47 +248,149 @@ impl CalendarView {
             Adjust::AllDay => create::toggle_all_day(&draft.time, &zone),
         };
         if let Some(next) = next {
-            draft.time = next;
-            cx.notify();
+            self.draft_time_set(next, window, cx);
         }
     }
 
-    /// `Esc` in the draft: nothing is sent.
+    /// The draft is dropped: nothing is sent.
     pub(super) fn cancel_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_draft_overlay();
         if let Some(draft) = self.draft.take() {
             window.focus(&draft.back, cx);
-            self.depart(|d| &mut d.draft, draft, cx);
+            self.depart(|d| &mut d.draft, draft.leaving(), cx);
+            if draft.has_content(cx) {
+                self.last_draft = Some(draft);
+            }
             cx.notify();
         }
     }
 
-    /// `Enter` in the draft: sends it to Google through the poller and
-    /// shows it at once, as it will be.
+    /// Creates the draft: sends it to Google through the poller and shows
+    /// it at once, as it will be. What does not read is said in the form,
+    /// which stays; so does all of it when nothing could be sent, or when
+    /// the question about invitations is dropped.
     pub(super) fn submit_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.question_pending(cx) || !self.draft_commit_times(window, cx) {
+            return;
+        }
+        // A guest typed but not added yet is meant, when it is an address.
+        let typed = self
+            .draft
+            .as_ref()
+            .map(|d| d.guest.read(cx).value().trim().to_owned())
+            .unwrap_or_default();
+        if !typed.is_empty() {
+            if !calzero::people::is_email(&typed) {
+                if let Some(d) = &mut self.draft {
+                    d.error = Some(format!(
+                        "“{typed}” is no guest yet: choose a suggestion or type an e-mail"
+                    ));
+                }
+                cx.notify();
+                return;
+            }
+            self.draft_add_guest(window, cx);
+        }
+        // So is a file pasted but not added yet.
+        if !self.draft_add_link(window, cx) {
+            return;
+        }
+        let Some(draft) = &self.draft else {
+            return;
+        };
+        let title = draft.input.read(cx).value().trim().to_owned();
+        let mut body = create::to_google(&draft.time, &title);
+        let zone = self.row(draft.calendar).and_then(|r| r.time_zone.clone());
+        if !create::with_extras(&mut body, &draft.time, &draft.extras(cx), zone.as_deref()) {
+            if let Some(d) = &mut self.draft {
+                d.error = Some("the reminders do not read: try 10m, 1h email, 1d".into());
+            }
+            cx.notify();
+            return;
+        }
         let Some(draft) = self.draft.take() else {
             return;
         };
         window.focus(&draft.back, cx);
-        self.drop_draft_overlay();
-        let title = draft.input.read(cx).value().trim().to_owned();
-        let body = create::to_google(&draft.time, &title);
-        self.create_new(
+        self.people
+            .search
+            .take_if(|s| s.to == super::people::SearchFor::Draft);
+        let sent = self.create_new(
             draft.calendar,
             body,
             event_time(&draft.time),
             title,
             &draft.guests,
+            draft.call,
             window,
             cx,
         );
-        self.depart(|d| &mut d.draft, draft, cx);
+        if !sent {
+            draft.input.update(cx, |s, cx| s.focus(window, cx));
+            self.draft = Some(draft);
+        } else if draft.guests.is_empty() {
+            self.drop_draft_overlay();
+            self.depart(|d| &mut d.draft, draft.leaving(), cx);
+            self.sent_drafts.push((self.next_request, draft));
+        } else {
+            // Kept until the question is answered.
+            self.asked_draft = Some(draft);
+        }
+        cx.notify();
+    }
+
+    /// The question about a new event's invitations was answered: it is
+    /// created, or (`created` false) back in its form as it was.
+    pub(super) fn draft_answered(
+        &mut self,
+        created: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.asked_draft.take() else {
+            return;
+        };
+        if created {
+            self.drop_draft_overlay();
+            self.sent_drafts.push((self.next_request, draft));
+        } else {
+            draft.input.update(cx, |s, cx| s.focus(window, cx));
+            self.draft = Some(draft);
+        }
+        cx.notify();
+    }
+
+    /// The call a new event on `calendar` gets: as `chosen` (Google Meet
+    /// only where the calendar allows one); else Google Meet with guests,
+    /// if the settings want one: on every calendar, on work (Workspace)
+    /// accounts only, or never.
+    pub(super) fn call_for(
+        &self,
+        calendar: CalendarKey,
+        chosen: Option<Call>,
+        guests: bool,
+    ) -> Call {
+        let row = self.row(calendar);
+        let call = chosen.unwrap_or_else(|| {
+            let auto = guests
+                && row.is_some_and(|r| {
+                    let work = calzero::auth::ClientKind::for_account(&r.account)
+                        == calzero::auth::ClientKind::Acme;
+                    self.prefs.auto_meet.adds(work)
+                });
+            if auto { Call::Meet } else { Call::None }
+        });
+        if call == Call::Meet && !row.is_some_and(|r| r.allows_meet) {
+            return Call::None;
+        }
+        call
     }
 
     /// A new event `body` on `calendar`: at once when it has no guests
-    /// (`Ctrl+Z` deletes it again); with guests, they and a Google Meet
-    /// call (where the calendar allows one) go into it, and creating it
-    /// asks whether to e-mail the invitations.
+    /// (`Ctrl+Z` deletes it again); with guests, they and a call (see
+    /// [`Self::call_for`]) go into it, and creating it asks whether to
+    /// e-mail the invitations. `call` is the user's choice of a call, if
+    /// they made one. `false`: nothing was sent or asked.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn create_new(
         &mut self,
@@ -308,9 +399,18 @@ impl CalendarView {
         time: EventTime,
         title: String,
         guests: &[calzero::people::Found],
+        call: Option<Call>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        let call = self.call_for(calendar, call, !guests.is_empty());
+        // Said before any question is asked.
+        if call == Call::Teams && self.microsoft.is_none() {
+            self.status.write_errors.insert("event", NO_TEAMS.into());
+            cx.notify();
+            return false;
+        }
+        let request = new_event_id().ok().filter(|_| call == Call::Meet);
         if !guests.is_empty() {
             let organizer = self
                 .row(calendar)
@@ -320,27 +420,23 @@ impl CalendarView {
                 .iter()
                 .map(|g| (g.email.clone(), g.name.clone()))
                 .collect();
-            // A call where the calendar allows one and the settings want
-            // one: on every calendar, on work (Workspace) accounts only, or
-            // never.
-            let meet = self.row(calendar).is_some_and(|r| {
-                let work = calzero::auth::ClientKind::for_account(&r.account)
-                    == calzero::auth::ClientKind::Acme;
-                r.allows_meet && self.prefs.auto_meet.adds(work)
-            });
-            let request = new_event_id().ok().filter(|_| meet);
-            create::with_guests(&mut body, &organizer, &names, request.as_deref());
+            create::with_guests(&mut body, &organizer, &names, None);
+        }
+        if let Some(id) = request {
+            body["conferenceData"] =
+                calzero::view::panel::meet_added(&id)["conferenceData"].clone();
         }
         let meeting = NewMeeting {
             calendar,
             body,
             time,
             title,
+            teams: call == Call::Teams,
         };
         if guests.is_empty() {
-            self.insert_meeting(meeting, SendUpdates::None, cx);
+            self.insert_meeting(meeting, SendUpdates::None, cx)
         } else {
-            self.ask_invite(meeting, window, cx);
+            self.ask_invite(meeting, window, cx)
         }
     }
 
@@ -351,26 +447,103 @@ impl CalendarView {
         m: NewMeeting,
         send: SendUpdates,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        if m.teams {
+            return self.insert_with_teams(m, send, cx);
+        }
         let since = self.next_request;
         let shown = m.shown_title();
-        if let Some(id) = self.send_insert(m.calendar, m.body, m.time, m.title, send, cx) {
-            let undo = vec![Planned {
-                key: EventKey {
-                    cal: m.calendar,
-                    id: id.clone(),
-                },
-                cal: m.calendar,
-                event_id: id.clone(),
-                op: WriteOp::Delete {
-                    etag: None,
-                    gone: serde_json::json!({"id": id, "status": "cancelled"}),
-                },
-                shown: Shown::Removed,
-                title: shown,
-            }];
-            self.push_undo(undo, since, send);
+        let Some(id) = self.send_insert(m.calendar, m.body, m.time, m.title, send, cx) else {
+            return false;
+        };
+        self.push_undo(vec![deleting_again(m.calendar, id, shown)], since, send);
+        true
+    }
+
+    /// A new event with a Teams meeting: that is made first (through Graph,
+    /// off the UI thread), so the event reaches Google with its link in it.
+    /// The event is drawn at once; when no meeting comes, it is not created
+    /// and its form can be brought back.
+    fn insert_with_teams(
+        &mut self,
+        m: NewMeeting,
+        send: SendUpdates,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(account) = self.microsoft.clone() else {
+            self.status.write_errors.insert("event", NO_TEAMS.into());
+            cx.notify();
+            return false;
+        };
+        let Some((start, end)) = self.call_times(&m.time) else {
+            self.status
+                .write_errors
+                .insert("event", "this event has no time for a meeting".into());
+            cx.notify();
+            return false;
+        };
+        let shown = m.shown_title();
+        let Some(write) = self.new_write(m.calendar, m.body, send, cx) else {
+            return false;
+        };
+        self.status.write_errors.remove("event");
+        self.status.notice = Some(MAKING_TEAMS.into());
+        self.show_pending(&write, m.time, m.title.clone(), true);
+        let undo = deleting_again(write.calendar, write.event_id.clone(), shown);
+        self.push_undo_of(vec![undo], write.request, send);
+        self.quit_held = false;
+        let make = self.ms_ops.create_meeting(account, m.title, start, end);
+        cx.spawn(async move |this, cx| {
+            let timer = cx.background_executor().timer(TEAMS_TIMEOUT);
+            let late = async {
+                timer.await;
+                Err("Microsoft did not answer in a minute".to_owned())
+            };
+            let made = cx.background_executor().spawn(make).or(late);
+            let result = made.await;
+            let _ = this.update(cx, |v, cx| v.new_teams_made(write, result, cx));
+        })
+        .detach();
+        cx.notify();
+        true
+    }
+
+    /// The Teams meeting of a new event came back (or failed).
+    fn new_teams_made(
+        &mut self,
+        mut write: Write,
+        result: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.status.notice.as_deref() == Some(MAKING_TEAMS) {
+            self.status.notice = None;
         }
+        let request = write.request;
+        // Called off, or the sync stopped meanwhile: given up then.
+        let Some(at) = self.pending.iter().position(|p| p.request == request) else {
+            cx.notify();
+            return;
+        };
+        let join = match result {
+            Ok(join) => join,
+            Err(e) => {
+                self.insert_failed(request, &format!("no Teams meeting: {e}"), false);
+                cx.notify();
+                return;
+            }
+        };
+        if let WriteOp::Insert { body } = &mut write.op {
+            create::with_teams(body, &join);
+        }
+        self.pending[at].waits = false;
+        // The account may have signed out meanwhile. (The meeting made is
+        // then nobody's: it invites and tells no one.)
+        if self.row(write.calendar).is_none() {
+            self.insert_failed(request, "its calendar is gone", false);
+        } else if !self.send_write(write) {
+            self.insert_failed(request, "the sync is not running", false);
+        }
+        cx.notify();
     }
 
     /// Meet with's draft is gone: so are the people's lanes it kept.
@@ -398,6 +571,30 @@ impl CalendarView {
         send: SendUpdates,
         cx: &mut Context<Self>,
     ) -> Option<String> {
+        let write = self.new_write(calendar, body, send, cx)?;
+        let id = write.event_id.clone();
+        if !self.send_write(write.clone()) {
+            self.status.write_errors.insert(
+                "event",
+                "the sync is not running; nothing was created".into(),
+            );
+            cx.notify();
+            return None;
+        }
+        self.show_pending(&write, time, title, false);
+        cx.notify();
+        Some(id)
+    }
+
+    /// The insert of `body` into `calendar`, numbered and under a new id;
+    /// `None` when there can be none (the toolbar says why).
+    fn new_write(
+        &mut self,
+        calendar: CalendarKey,
+        body: serde_json::Value,
+        send: SendUpdates,
+        cx: &mut Context<Self>,
+    ) -> Option<Write> {
         let Some(row) = self.snapshot.rows.iter().find(|r| r.key == calendar) else {
             self.status.write_errors.insert(
                 "event",
@@ -418,39 +615,81 @@ impl CalendarView {
             }
         };
         self.next_request += 1;
-        let request = self.next_request;
-        let insert = Write {
-            request,
+        Some(Write {
+            request: self.next_request,
             account: row.account.clone(),
             calendar: row.key,
             calendar_id: row.calendar_id.clone(),
-            event_id: event_id.clone(),
+            event_id,
             op: WriteOp::Insert { body },
             send,
             seen: None,
-        };
-        let sent = self
-            .commands
+        })
+    }
+
+    /// Hands `write` to the poller; `false` when none runs.
+    fn send_write(&self, write: Write) -> bool {
+        self.commands
             .as_ref()
-            .is_some_and(|c| c.try_send(Command::Write(Box::new(insert))).is_ok());
-        if !sent {
-            self.status.write_errors.insert(
-                "event",
-                "the sync is not running; nothing was created".into(),
-            );
-            cx.notify();
-            return None;
-        }
+            .is_some_and(|c| c.try_send(Command::Write(Box::new(write))).is_ok())
+    }
+
+    /// The new event is drawn from now on.
+    fn show_pending(&mut self, write: &Write, time: EventTime, title: String, waits: bool) {
         self.pending.push(Pending {
-            request,
-            calendar,
-            event_id: event_id.clone(),
+            request: write.request,
+            calendar: write.calendar,
+            event_id: write.event_id.clone(),
             time,
             title,
             shown_by_load: None,
+            waits,
         });
-        cx.notify();
-        Some(event_id)
+    }
+
+    /// New event `request` is not created after all, if it still waits for
+    /// its Teams meeting; its form can be brought back.
+    pub(super) fn call_off(&mut self, request: u64) -> bool {
+        let waiting = |p: &Pending| p.waits && p.request == request;
+        let Some(at) = self.pending.iter().position(waiting) else {
+            return false;
+        };
+        self.pending.remove(at);
+        if let Some(i) = self.sent_drafts.iter().position(|(r, _)| *r == request) {
+            self.last_draft = Some(self.sent_drafts.remove(i).1);
+        }
+        self.status.notice = Some("Not created · C, Alt+L brings it back".into());
+        true
+    }
+
+    /// `Ctrl+Q`: a new event waiting for its Teams meeting would be lost,
+    /// so the first press says so.
+    pub(super) fn quit(&mut self, cx: &mut Context<Self>) {
+        if self.pending.iter().any(|p| p.waits) && !std::mem::replace(&mut self.quit_held, true) {
+            self.status.notice = Some(
+                "A new event waits for its Teams meeting; Ctrl+Q again quits without it".into(),
+            );
+            cx.notify();
+            return;
+        }
+        cx.quit();
+    }
+
+    /// New event `request` was not created: it goes from the grid, the
+    /// toolbar says why, and all that was filled in comes back when the
+    /// user says so; nothing is sent again by itself.
+    fn insert_failed(&mut self, request: u64, why: &str, outcome_unknown: bool) {
+        let Some(at) = self.pending.iter().position(|p| p.request == request) else {
+            return;
+        };
+        self.forget_undo(request);
+        let pending = self.pending.remove(at);
+        let mut message = failed_message(&pending.title, why, outcome_unknown);
+        if let Some(i) = self.sent_drafts.iter().position(|(r, _)| *r == request) {
+            self.last_draft = Some(self.sent_drafts.remove(i).1);
+            message.push_str(" · C, Alt+L brings it back");
+        }
+        self.status.write_errors.insert("event", message);
     }
 
     /// Google answered write `request`: the event is in the store (reload
@@ -476,15 +715,11 @@ impl CalendarView {
         match result {
             Ok(()) => {
                 self.status.write_errors.remove("event");
+                self.sent_drafts.retain(|(r, _)| *r != request);
                 // It stays drawn until a load that started now shows it.
                 self.pending[at].shown_by_load = Some(self.load_seq + 1);
             }
-            Err(e) => {
-                self.forget_undo(request);
-                let pending = self.pending.remove(at);
-                let message = failed_message(&pending.title, &e.to_string(), e.outcome_unknown());
-                self.status.write_errors.insert("event", message);
-            }
+            Err(e) => self.insert_failed(request, &e.to_string(), e.outcome_unknown()),
         }
         self.reload(cx);
         cx.notify();
@@ -493,12 +728,27 @@ impl CalendarView {
     /// The poller stopped: what was still on its way may or may not have
     /// reached Google, and nothing will answer for it now.
     pub(super) fn writes_orphaned(&mut self, cx: &mut Context<Self>) {
+        // Those waiting for a Teams meeting never went out, for certain.
+        let unsent: Vec<u64> = self
+            .pending
+            .iter()
+            .filter(|p| p.waits)
+            .map(|p| p.request)
+            .collect();
+        for request in &unsent {
+            self.insert_failed(*request, "the sync stopped", false);
+        }
         let waiting: Vec<Pending> = self
             .pending
             .drain(..)
             .filter(|p| p.shown_by_load.is_none())
             .collect();
-        if let Some(p) = waiting.last() {
+        let sent = self.sent_drafts.drain(..).next_back();
+        // The one that is certainly lost is the one kept.
+        if let Some((_, draft)) = sent.filter(|_| unsent.is_empty()) {
+            self.last_draft = Some(draft);
+        }
+        if let Some(p) = waiting.last().filter(|_| unsent.is_empty()) {
             self.status
                 .write_errors
                 .insert("event", failed_message(&p.title, "the sync stopped", true));
@@ -905,6 +1155,33 @@ pub fn ghost_block(view: &CalendarView, g: &Ghost, hour_px: f32, p: &Palette) ->
         .child(div().text_color(p.muted).child(g.when.clone()))
 }
 
+/// Teams was asked for with no Microsoft account connected.
+pub(super) const NO_TEAMS: &str =
+    "connect a Microsoft account in Settings › Conferencing to add Teams";
+
+const MAKING_TEAMS: &str = "Creating the Teams meeting…";
+
+/// How long a new event waits for its Teams meeting.
+const TEAMS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The undoing of new event `id`.
+fn deleting_again(cal: CalendarKey, id: String, title: String) -> Planned {
+    Planned {
+        key: EventKey {
+            cal,
+            id: id.clone(),
+        },
+        cal,
+        event_id: id.clone(),
+        op: WriteOp::Delete {
+            etag: None,
+            gone: serde_json::json!({"id": id, "status": "cancelled"}),
+        },
+        shown: Shown::Removed,
+        title,
+    }
+}
+
 /// What the toolbar says about a new event Google did not confirm.
 fn failed_message(title: &str, why: &str, outcome_unknown: bool) -> String {
     let what = if title.is_empty() {
@@ -919,142 +1196,8 @@ fn failed_message(title: &str, why: &str, outcome_unknown: bool) -> String {
     }
 }
 
-/// What a draft's time reads as in the panel.
-fn when_text(time: &DraftTime) -> String {
-    match time {
-        DraftTime::Timed { start, end } => {
-            if start.date() == end.date()
-                || (end.date() == start.date().tomorrow().unwrap_or(end.date())
-                    && end.hour() == 0
-                    && end.minute() == 0)
-            {
-                format!(
-                    "{} {}–{}",
-                    start.strftime("%a %-d %b"),
-                    super::style::time(start),
-                    super::style::time(end)
-                )
-            } else {
-                format!(
-                    "{} {} – {} {}",
-                    start.strftime("%a %-d %b"),
-                    super::style::time(start),
-                    end.strftime("%a %-d %b"),
-                    super::style::time(end)
-                )
-            }
-        }
-        DraftTime::AllDay { start, end } => {
-            let last = end.yesterday().unwrap_or(*end);
-            if last == *start {
-                format!("{} · all day", start.strftime("%a %-d %b"))
-            } else {
-                format!(
-                    "{} – {} · all day",
-                    start.strftime("%a %-d %b"),
-                    last.strftime("%a %-d %b")
-                )
-            }
-        }
-    }
-}
-
-/// The draft's panel, while one is open.
-pub fn panel(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<AnyElement> {
-    let draft = view.draft.as_ref()?;
-    let p = palette();
-    let row = view.snapshot.rows.iter().find(|r| r.key == draft.calendar);
-    let calendar = row.map_or_else(String::new, |r| format!("{} · {}", r.name, r.account));
-    let color = style::color(row.and_then(|r| r.color), p.fallback_event);
-    let input = draft.input.clone();
-    // The zone the times are in, when it is not the system's (travel, or
-    // another primary zone), so 09:00 is not misread.
-    let zone_text = match (view.zone.iana_name(), view.system_zone.iana_name()) {
-        (Some(zone), system)
-            if Some(zone) != system && matches!(draft.time, DraftTime::Timed { .. }) =>
-        {
-            zone.replace('_', " ")
-        }
-        _ => String::new(),
-    };
-    Some(
-        div()
-            .key_context(NEW_EVENT_CONTEXT)
-            .absolute()
-            .inset_0()
-            .pt(px(style::TOOLBAR_PX + 8.0))
-            .flex()
-            .justify_center()
-            .items_start()
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |_, _, window, cx| input.update(cx, |s, cx| s.focus(window, cx))),
-            )
-            .child(
-                widgets::panel(&p)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("New event"))
-                    .child(Input::new(&draft.input))
-                    .when(!draft.guests.is_empty(), |e| {
-                        e.child(div().text_color(p.muted).child(format!(
-                            "With {} · creating asks about invitations",
-                            draft
-                                .guests
-                                .iter()
-                                .map(|g| g.label())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_size(px(12.0))
-                            .child(div().size(px(10.0)).rounded(px(2.0)).bg(color))
-                            .child(calendar)
-                            .child(div().flex_1())
-                            .child(div().text_color(p.muted).child(zone_text))
-                            .child(div().text_color(p.muted).child(when_text(&draft.time))),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(p.muted)
-                            .child("Alt+↑/↓ move · Ctrl+↑/↓ length · Alt/Ctrl+PgUp/PgDn by a day · Alt+A all day"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_1()
-                            .child(widgets::button(
-                                "draft-save",
-                                "Create",
-                                "Enter",
-                                &p,
-                                cx,
-                                |v, w, cx| v.submit_draft(w, cx),
-                            ))
-                            .child(widgets::button(
-                                "draft-cancel",
-                                "Cancel",
-                                "Esc",
-                                &p,
-                                cx,
-                                |v, w, cx| v.cancel_draft(w, cx),
-                            )),
-                    ),
-            )
-            .into_any_element(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use jiff::civil::date;
-    use jiff::tz::TimeZone;
 
     use super::*;
 
@@ -1068,16 +1211,5 @@ mod tests {
             failed_message("", "no answer", true)
                 .starts_with("The new event may have been created")
         );
-    }
-
-    #[::core::prelude::v1::test]
-    fn a_drafts_time_reads_plainly() {
-        let z = TimeZone::get("Europe/Prague").unwrap();
-        let t = create::at_click(date(2026, 11, 17), 9 * 60, &z).unwrap();
-        assert_eq!(when_text(&t), "Tue 17 Nov 09:00–09:30");
-        let t = create::at_click(date(2026, 11, 17), 23 * 60 + 30, &z).unwrap();
-        assert_eq!(when_text(&t), "Tue 17 Nov 23:30–00:00");
-        let t = create::all_day(date(2026, 12, 24), date(2026, 12, 26)).unwrap();
-        assert_eq!(when_text(&t), "Thu 24 Dec – Sat 26 Dec · all day");
     }
 }

@@ -132,7 +132,7 @@ impl CalendarView {
             self.close_inbox(window, cx);
             return;
         }
-        if self.question_pending(cx) {
+        if self.form_or_question_open(cx) {
             return;
         }
         let back = window
@@ -173,8 +173,12 @@ impl CalendarView {
             self.depart(|g| &mut g.inbox, d, cx);
         }
         self.go_to_day(day, cx);
+        self.leave_card(&EventKey::of(&o), window, cx);
         self.selection.only(EventKey::of(&o));
-        window.focus(&self.grid_focus(), cx);
+        if self.ask.is_none() {
+            window.focus(&self.grid_focus(), cx);
+        }
+        self.focus_floating_card(window, cx);
         cx.notify();
     }
 

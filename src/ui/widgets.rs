@@ -1,5 +1,6 @@
 //! Small pieces the dialogs share.
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::calendar::CalendarView;
@@ -12,8 +13,8 @@ pub fn keep_out_of_titlebar_drag(_: &MouseDownEvent, _: &mut Window, cx: &mut Ap
     cx.stop_propagation();
 }
 
-/// A button that names its key: "Sign out  Del". A click does what the
-/// key does.
+/// A button that names its key: "Sign out  Del" (none when the label is
+/// it). A click does what the key does.
 pub fn button(
     id: impl Into<ElementId>,
     label: &'static str,
@@ -51,7 +52,9 @@ pub fn button(
             on_click(v, window, cx);
         }))
         .child(label)
-        .child(div().text_color(p.muted).child(key))
+        .when(!key.is_empty(), |e| {
+            e.child(div().text_color(p.muted).child(key))
+        })
 }
 
 /// A borderless square button with an icon, for the toolbar.

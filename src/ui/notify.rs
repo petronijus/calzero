@@ -223,8 +223,12 @@ impl CalendarView {
         window.activate_window();
         let day = o.start(&self.zone).to_zoned(self.zone.clone()).date();
         self.go_to_day(day, cx);
+        self.leave_card(&EventKey::of(o), window, cx);
         self.selection.only(EventKey::of(o));
-        window.focus(&self.grid_focus(), cx);
+        if self.ask.is_none() {
+            window.focus(&self.grid_focus(), cx);
+        }
+        self.focus_floating_card(window, cx);
         cx.notify();
     }
 }

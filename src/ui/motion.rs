@@ -41,7 +41,7 @@ pub struct Departures {
     pub zones: Option<Gone<usize>>,
     pub picker: Option<Gone<super::zones::Picker>>,
     pub go_to: Option<Gone<Entity<gpui_kit::component::input::InputState>>>,
-    pub draft: Option<Gone<super::create::Draft>>,
+    pub draft: Option<Gone<super::draft::Draft>>,
     pub ask: Option<Gone<super::ask::Ask>>,
     pub panel: Option<Gone<super::panel::EventPanel>>,
     pub side: Option<Gone<super::people::Side>>,
