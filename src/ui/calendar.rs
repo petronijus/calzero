@@ -95,6 +95,9 @@ pub struct CalendarView {
     /// The hour height of the last frame, to keep the top hour when it
     /// changes.
     pub(super) last_hour_px: f32,
+    /// The period's width (the month's height) at the last frame, for a
+    /// slide started where no window is at hand.
+    pub(super) last_period_px: f32,
     /// The month the sidebar's mini month shows when the user moved it
     /// away from the period's month.
     pub(super) mini_month: Option<Date>,
@@ -409,6 +412,7 @@ impl CalendarView {
             scroll: ScrollHandle::new(),
             scroll_pending: Some(Instant::now()),
             last_hour_px: 0.0,
+            last_period_px: 0.0,
             mini_month: None,
             selected_calendar: None,
             palette_open: None,
@@ -734,29 +738,45 @@ impl CalendarView {
     /// Shows the period of the current kind that contains `date`.
     pub(super) fn go_to_day(&mut self, date: Date, cx: &mut Context<Self>) {
         let p = self.period.go_to(date);
-        self.set_period(p, cx);
+        self.travel_to(p, cx);
     }
 
     fn go_to_today(&mut self, _: &GoToToday, _: &mut Window, cx: &mut Context<Self>) {
         self.tick_clock(cx);
         let p = self.period.today(self.today);
         self.scroll_pending = Some(Instant::now());
-        self.set_period(p, cx);
+        self.travel_to(p, cx);
     }
 
     fn next_period(&mut self, _: &NextPeriod, _: &mut Window, cx: &mut Context<Self>) {
         let p = self.period.next();
-        self.set_period(p, cx);
+        self.travel_to(p, cx);
     }
 
     fn previous_period(&mut self, _: &PreviousPeriod, _: &mut Window, cx: &mut Context<Self>) {
         let p = self.period.prev();
-        self.set_period(p, cx);
+        self.travel_to(p, cx);
     }
 
     fn move_horizontally(&mut self, forward: bool, cx: &mut Context<Self>) {
         let p = self.period.nudge(forward);
-        self.set_period(p, cx);
+        self.travel_to(p, cx);
+    }
+
+    /// Goes to `target` as a key, a button or a date asks (next or previous
+    /// period, an arrow, Today, a day picked): the period changes at once,
+    /// so the keyboard never waits, and the old days slide out toward their
+    /// side while the new ones slide in ([`calzero::view::pan::slide_from`]).
+    /// Without motion, or in the agenda, it simply changes.
+    pub(super) fn travel_to(&mut self, target: Period, cx: &mut Context<Self>) {
+        let from = if self.animates(cx) && !self.agenda {
+            calzero::view::pan::slide_from(&self.period, &target, self.last_period_px)
+        } else {
+            0.0
+        };
+        self.set_period(target, cx);
+        self.pan.slide(from, Instant::now());
+        cx.notify();
     }
 
     /// Up and down: an hour in the time grid, a month in the month view.
@@ -1106,7 +1126,7 @@ impl CalendarView {
                 } else {
                     (f32::from(d.y), f32::from(d.x))
                 };
-                if along.abs() <= across.abs() && !self.pan.is_moving() {
+                if along.abs() <= across.abs() && !self.pan.is_gesture() {
                     return;
                 }
                 // A positive delta moves the content toward later; the
@@ -1474,6 +1494,7 @@ impl CalendarView {
     fn render_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step_sidebar(window, cx);
         let period_px = self.period_px(window);
+        self.last_period_px = period_px;
         let steps = self.pan.tick(period_px, Instant::now());
         if steps != 0 {
             self.step(steps, cx);

@@ -12,6 +12,11 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ### Added
 
+- The next or previous period, an arrow, Today and a day picked slide the
+  days in from their side, as a touchpad swipe does (a quarter second;
+  off with Settings › Animations). The period changes at once, so the
+  keyboard never waits for it.
+
 - An event's location opens in Google Maps: `E G`, the command menu, or
   the button beside the address in the event card; a video call or a web
   address in the location opens as itself.
