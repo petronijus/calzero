@@ -68,6 +68,30 @@ fn new_database_is_at_the_latest_version() {
 }
 
 #[test]
+fn a_file_mostly_of_free_room_is_compacted_and_keeps_its_data() {
+    let dir = std::env::temp_dir().join(format!("calzero-compact-{}", std::process::id()));
+    let path = dir.join("calzero.sqlite3");
+    let big = "x".repeat(8 << 20);
+    {
+        let mut s = Store::open(&path).unwrap();
+        s.add_account(ACCOUNT).unwrap();
+        s.set_setting("big", &big).unwrap();
+        s.set_setting("kept", "yes").unwrap();
+    }
+    assert!(!Store::compact(&path).unwrap(), "nothing to give back");
+    // A reader beside it, as the views are.
+    let mut reader = Store::open(&path).unwrap();
+    reader.set_setting("big", "").unwrap();
+    assert!(Store::compact(&path).unwrap());
+    assert!(std::fs::metadata(&path).unwrap().len() < 1 << 20);
+    assert_eq!(reader.setting("kept").unwrap().as_deref(), Some("yes"));
+    assert_eq!(reader.accounts().unwrap(), [ACCOUNT]);
+    reader.set_setting("kept", "still").unwrap();
+    assert!(!Store::compact(&path).unwrap(), "once");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn file_database_reopens_with_its_data_and_refuses_a_newer_schema() {
     let dir = std::env::temp_dir().join(format!("calzero-store-{}", std::process::id()));
     let path = dir.join("nested").join("calzero.sqlite3");

@@ -59,6 +59,9 @@ use crate::event::{
 
 pub use schema::LATEST as SCHEMA_VERSION;
 
+/// The free pages (of 4 KB) worth writing the file again for: 4 MB.
+const COMPACT_PAGES: i64 = 1024;
+
 /// How long a connection waits for another one's write lock.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -318,6 +321,29 @@ impl Store {
         Self::init(conn)
     }
 
+    /// Gives back the room deleted events left in the file at `path`, when
+    /// it is much: at least [`COMPACT_PAGES`] and a quarter of the file.
+    /// Whether it did. Takes a moment (the file is written again) and the
+    /// write lock: call it off the UI thread and not in a hurry. Nothing
+    /// stored changes.
+    pub fn compact(path: &Path) -> Result<bool, Error> {
+        let store = Self::open(path)?;
+        let count = |pragma| -> rusqlite::Result<i64> {
+            store.conn.pragma_query_value(None, pragma, |r| r.get(0))
+        };
+        let (free, pages) = (count("freelist_count")?, count("page_count")?);
+        if free < COMPACT_PAGES || free * 4 < pages {
+            return Ok(false);
+        }
+        store.conn.execute_batch("VACUUM")?;
+        // The whole file went through the log: into the file, and the log
+        // emptied, unless someone reads just now (then at a later commit).
+        store
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(true)
+    }
+
     /// The store at `path` for reading only, from another process than
     /// the app's (the bar's `calzero --next`): nothing is created, changed
     /// or migrated. A store of another schema version (calzero was updated
@@ -443,7 +469,9 @@ impl Store {
         account: &str,
         entries: &[CalendarEntry],
     ) -> Result<Vec<CalendarKey>, Error> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let known = tx
             .query_row("SELECT 1 FROM accounts WHERE email = ?1", [account], |_| {
                 Ok(())
@@ -572,7 +600,9 @@ impl Store {
     /// Makes `cal` the calendar new events go to, the only one. A
     /// calendar the account may only read is refused.
     pub fn set_default_calendar(&mut self, cal: CalendarKey) -> Result<(), Error> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         known_calendar(&tx, cal)?;
         let role: String = tx.query_row(
             "SELECT access_role FROM calendars WHERE cal = ?1",
@@ -618,7 +648,9 @@ impl Store {
         column: &'static str,
         value: rusqlite::types::Value,
     ) -> Result<(), Error> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         known_calendar(&tx, cal)?;
         tx.execute(
             &format!(
