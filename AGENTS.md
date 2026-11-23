@@ -127,7 +127,8 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                notify.rs (reminders, the meeting alert, new invitations on the
                desktop),
                draft.rs (the form of a new event),
-               wheel.rs (the mouse wheel glides),
+               wheel.rs (the mouse wheel glides), art.rs (the event card's
+               illustrations, `assets/events/`; which one: view/art.rs),
                about.rs (About dialog, `Ctrl+Shift+I`), places.rs (address
                suggestions under the location field), quickadd.rs, search.rs, settings.rs (`Ctrl+,`), motion.rs
                (overlays fade and slide in and out), export.rs

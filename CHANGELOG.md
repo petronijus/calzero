@@ -23,6 +23,10 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 - Working hours (Settings › General): the hours outside them are shaded in
   the grid, 9 to 18 from Monday to Friday by default; the times Meet with
   suggests keep to them.
+- The card of an event of a known kind (a flight, a dinner, a concert, the
+  dentist, a vacation, … 42 of them) opens with an illustration, told from
+  Google's event type and from the title in English, Czech or German. Off
+  with Settings › General › Illustrations.
 - The calendar list is quieter: faded names, a dot of the calendar's colour
   instead of a box. The dot opens the colours (it hid the calendar before;
   the eye does), and three dots (or a right click, `O`) open a menu with
