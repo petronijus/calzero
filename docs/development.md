@@ -129,7 +129,7 @@ Personal overrides go into `lefthook-local.yml` (gitignored).
 
 ## Rendering benchmark
 
-`CALZERO_BENCH=week,month,days3,card,scroll cargo run --release` opens the
+`CALZERO_BENCH=week,month,days3,card,scroll,pan,monthpan cargo run --release` opens the
 window on the real store, sets each scenario up, draws every frame for six
 seconds (`CALZERO_BENCH_SECONDS`) and prints, per scenario, the time the
 element tree takes to build (median, 95th percentile), the process's CPU

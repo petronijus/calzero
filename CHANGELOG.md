@@ -27,6 +27,12 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
   dentist, a vacation, … 42 of them) opens with an illustration, told from
   Google's event type and from the title in English, Czech or German. Off
   with Settings › General › Illustrations.
+- Faster: only the days and weeks in sight are built, a block is fewer
+  elements, and the sidebar is kept from frame to frame while nothing in it
+  changes. A frame takes about 40 % less CPU in the week, half in its pan
+  and a third of it in the month's. The installed program is optimised as
+  a whole (54 to 45 MB), and the local store gives back the room deleted
+  events left (61 to 41 MB).
 - The calendar list is quieter: faded names, a dot of the calendar's colour
   instead of a box. The dot opens the colours (it hid the calendar before;
   the eye does), and three dots (or a right click, `O`) open a menu with

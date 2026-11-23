@@ -865,6 +865,16 @@ series, 16 calendars), release build:
   the month, all of it on the main thread. (The frame rate on the virtual
   monitor, about 27 fps, is the compositor's pacing of a window nobody
   sees, not the app's.)
+- 2026-11-23, the same benchmark with `pan` and `monthpan` (1880×1000, a
+  loaded machine, the process kept on the performance cores): the week 6.9
+  → 4.1 ms of CPU a frame, scrolling 7.3 → 4.3 ms, the month 9.6 → 5.1 ms,
+  a month on its way to the next 17.5 → 5.8 ms. Columns and weeks out of
+  sight are not built, a week of the month takes its own events by instant
+  before any wall clock, a block's texts are one element, the sidebar is a
+  cached view (`ui::sidebar::Shown` is all it draws from), and the package
+  is built with the `dist` profile (fat LTO, one codegen unit: about 8 %).
+  mimalloc would take another tenth for some 12 MB more; left out. The
+  idle app's 100 wake-ups a second are a thread of the NVIDIA driver.
 - Left as it is: polling. With focus every calendar is asked every 10 s
   (16 calendars, about 80 requests a minute, holiday calendars hourly),
   without it every minute. Small `syncToken` reads, far under Google's
