@@ -140,6 +140,7 @@ examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, p
 tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
                with-oauth.sh (OAuth clients, the Mapy.com key and the
                Microsoft Entra app ids from 1Password into the build),
+               macos-run.sh (cargo's runner on macOS: signs, then runs),
                package.sh (the Arch package), release.py (`just release`)
 CHANGELOG.md   what changed in each release
 docs/          PLAN.md (phases, status), development.md, research/

@@ -31,6 +31,15 @@ pre-push hook runs the fast lane on every push.
 brew install just lefthook gitleaks uv cargo-sweep rustup && rustup-init
 ```
 
+`cargo run` (so `just run` and the spikes) signs the binary before starting
+it (`tools/dev/macos-run.sh`, cargo's runner from `.cargo/config.toml`) with
+the first "Apple Development" certificate in the keychain and the identifier
+`com.petronijus.calzero`. The Keychain grants the tokens to that signature:
+answer its question once per account with "Always Allow", and later builds
+are the same program to it. `CALZERO_SIGN_IDENTITY` names another
+certificate. Without any, the binary runs unsigned and the Keychain asks
+after every build.
+
 ### Linux
 
 Arch / Omarchy:
@@ -125,6 +134,7 @@ Personal overrides go into `lefthook-local.yml` (gitignored).
 |---|---|
 | `docs-check` names a path or recipe that is right in context (another repo's file, a future file in a plan) | write the reference so it cannot be misread, or put `<!-- docs-check: ignore -->` on that line (above a code fence: the whole block); docs that record history go to `EXCLUDE` in `tools/dev/docs-check.py` |
 | `rust-toolchain.toml` seems ignored | Arch's `rust` package has no rustup; the file only matters on rustup machines. `just doctor` checks the minimum version |
+| macOS asks for the login password several times when calzero starts | the Keychain, once per token, for a program it does not know: choose "Always Allow". After every build again: the binary is not signed (`codesign -dr - target/debug/calzero`), see [macOS](#macos). 1Password's own question is apart (`op-cache` keeps its answers 30 minutes) |
 | `gpui-component` and `gpui` versions do not line up | `gpui-component` 0.9.x depends on its own `gpui-pre` fork, not crates.io `gpui`; the choice is phase 0 in `docs/PLAN.md` |
 
 ## Rendering benchmark

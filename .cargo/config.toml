@@ -1,0 +1,4 @@
+# macOS only: what `cargo run` starts is signed first, so the Keychain knows
+# calzero from one build to the next (docs/development.md, macOS).
+[target.'cfg(target_os = "macos")']
+runner = "tools/dev/macos-run.sh"
