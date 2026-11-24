@@ -266,6 +266,13 @@ fn open_full(cx: &mut TestAppContext, fake: FakeAccounts, motion: bool) -> Harne
         )
     });
     cx.update(|window, cx| {
+        // No Teams unless a test brings it (`with_teams`), whatever app the
+        // build carries: a package is tested with the real one compiled in.
+        let ms: Rc<dyn MsOps> = Rc::new(FakeMs {
+            configured: false,
+            ..FakeMs::default()
+        });
+        view.update(cx, |v, _| v.set_microsoft(ms, None));
         let focus = view.read(cx).grid_focus();
         window.focus(&focus, cx);
     });
