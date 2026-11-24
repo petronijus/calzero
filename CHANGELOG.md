@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-11-24
+
 ### Changed
 
 - The call a new event gets with its first guest is the default call of its
