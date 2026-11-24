@@ -167,6 +167,9 @@ pub struct CalendarView {
     pub(super) asked_draft: Option<Draft>,
     /// Drafts sent to Google, by request, until it answers.
     pub(super) sent_drafts: Vec<(u64, Draft)>,
+    /// The quick-add texts on their way, and the one `Q`, `Alt+L` brings back.
+    pub(super) sent_quick: Vec<(u64, String)>,
+    pub(super) last_quick: Option<String>,
     /// The last draft dropped or not taken (`Alt+L` brings it back).
     pub(super) last_draft: Option<Draft>,
     /// `Ctrl+Q` was held back once (see [`Self::quit`]).
@@ -481,6 +484,8 @@ impl CalendarView {
             draft: None,
             asked_draft: None,
             sent_drafts: Vec::new(),
+            sent_quick: Vec::new(),
+            last_quick: None,
             last_draft: None,
             quit_held: false,
             last_chord: None,
@@ -2030,6 +2035,7 @@ impl CalendarView {
                 cx.notify();
             }))
             .on_action(cx.listener(|v, _: &CloseQuickAdd, w, cx| v.close_quick_add(w, cx)))
+            .on_action(cx.listener(|v, _: &QuickAddBringBack, w, cx| v.quick_bring_back(w, cx)))
             .on_action(cx.listener(|v, _: &SearchEvents, w, cx| v.open_search(w, cx)))
             .on_action(cx.listener(|v, _: &SearchUp, _, cx| v.search_step(-1, cx)))
             .on_action(cx.listener(|v, _: &SearchDown, _, cx| v.search_step(1, cx)))

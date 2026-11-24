@@ -199,7 +199,7 @@ impl Row {
             Row::Invites => "Invitations",
             Row::BarAhead => "Next meeting in the bar",
             Row::CallProvider => "Default call",
-            Row::AutoMeet => "Google Meet",
+            Row::AutoMeet => "Automatic call",
             Row::MicrosoftAccount => "Microsoft account",
             Row::OpenAccounts => "Accounts",
             Row::OpenShortcuts => "Keyboard shortcuts",
@@ -308,7 +308,9 @@ impl Row {
             Row::CallProvider => Some(
                 "The call E J offers first. An account or a calendar (Calendars) can prefer another.",
             ),
-            Row::AutoMeet => Some("A new event gets Google Meet when its first guest is added."),
+            Row::AutoMeet => Some(
+                "A new event gets its calendar's default call with its first guest; Google Meet when that is Teams with no account.",
+            ),
             Row::MicrosoftAccount => {
                 Some("A Microsoft 365 account, so E J can create Microsoft Teams meetings.")
             }

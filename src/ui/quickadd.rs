@@ -132,6 +132,17 @@ impl CalendarView {
         cx.notify();
     }
 
+    /// `Alt+L`: the text whose event was not created, in place of this one.
+    pub(super) fn quick_bring_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.quick_add.as_ref().map(|b| b.input.clone()) else {
+            return;
+        };
+        if let Some(text) = self.last_quick.take() {
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
+            cx.notify();
+        }
+    }
+
     /// What the field's text says now.
     pub(super) fn quick_reading(&self, text: &str) -> Reading {
         let parsed = quickadd::parse(text, self.today);
@@ -235,6 +246,7 @@ impl CalendarView {
             title,
             &r.guests,
             None,
+            Some(text),
             window,
             cx,
         );
@@ -390,7 +402,14 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                             .px_2()
                             .text_color(p.muted)
                             .text_size(px(style::TEXT_HINT_PX))
-                            .child(format!("On {calendar} · Enter creates · Esc closes")),
+                            .child(format!(
+                                "On {calendar} · Enter creates{} · Esc closes",
+                                if view.last_quick.is_some() {
+                                    " · Alt+L brings the last one back"
+                                } else {
+                                    ""
+                                }
+                            )),
                     ),
             )
             .into_any_element(),

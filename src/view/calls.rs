@@ -212,8 +212,7 @@ pub enum CallChoice {
 
 /// What `E J` offers: the preferred call first, then the others that can be
 /// had; what the event has already is not offered again, and can be
-/// removed (last, so `Enter` at once never takes a call away unless
-/// nothing else can be done).
+/// removed (last).
 pub fn offers(
     calls: &Calls,
     preferred: CallProvider,

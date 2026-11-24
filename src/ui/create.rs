@@ -19,6 +19,7 @@ use calzero::view::create::{
     self, Call, Candidate, DraftTime, Snap, at_key, default_calendar, minutes_on,
 };
 use calzero::view::occurrence::Occurrence;
+use calzero::view::prefs::CallProvider;
 use calzero::view::selection::EventKey;
 use futures_lite::FutureExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -55,6 +56,10 @@ pub struct NewMeeting {
     pub title: String,
     /// It gets a Teams meeting, made just before it goes to Google.
     pub teams: bool,
+    /// The call's name, for the question.
+    pub call: Option<String>,
+    /// The text it was read from (quick add), for when it is not created.
+    pub typed: Option<String>,
 }
 
 impl NewMeeting {
@@ -322,6 +327,7 @@ impl CalendarView {
             title,
             &draft.guests,
             draft.call,
+            None,
             window,
             cx,
         );
@@ -361,29 +367,49 @@ impl CalendarView {
     }
 
     /// The call a new event on `calendar` gets: as `chosen` (Google Meet
-    /// only where the calendar allows one); else Google Meet with guests,
-    /// if the settings want one: on every calendar, on work (Workspace)
+    /// only where the calendar allows one); else, with guests, the one the
+    /// calendar prefers, if none was typed (`has_call`) and the settings
+    /// want one: on every calendar, on work (Workspace)
     /// accounts only, or never.
     pub(super) fn call_for(
         &self,
         calendar: CalendarKey,
         chosen: Option<Call>,
         guests: bool,
+        has_call: bool,
     ) -> Call {
         let row = self.row(calendar);
         let call = chosen.unwrap_or_else(|| {
             let auto = guests
+                && !has_call
                 && row.is_some_and(|r| {
                     let work = calzero::auth::ClientKind::for_account(&r.account)
                         == calzero::auth::ClientKind::Acme;
                     self.prefs.auto_meet.adds(work)
                 });
-            if auto { Call::Meet } else { Call::None }
+            if !auto {
+                return Call::None;
+            }
+            match Call::from(self.preferred_call(calendar)) {
+                // Nobody chose Teams here: without an account to make the
+                // meeting, the event still gets a call and is not refused.
+                Call::Teams if self.microsoft.is_none() => Call::Meet,
+                call => call,
+            }
         });
         if call == Call::Meet && !row.is_some_and(|r| r.allows_meet) {
             return Call::None;
         }
         call
+    }
+
+    /// Whether a call to join is in one of `texts` (a location, a
+    /// description).
+    pub(super) fn call_typed(&self, texts: &[&str]) -> bool {
+        texts.iter().any(|t| {
+            calzero::view::panel::call_link(t).is_some()
+                || calzero::view::calls::custom_in(t, &self.calls.links).is_some()
+        })
     }
 
     /// A new event `body` on `calendar`: at once when it has no guests
@@ -400,10 +426,13 @@ impl CalendarView {
         title: String,
         guests: &[calzero::people::Found],
         call: Option<Call>,
+        typed: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let call = self.call_for(calendar, call, !guests.is_empty());
+        let text = |name: &str| body[name].as_str().unwrap_or_default();
+        let has_call = self.call_typed(&[text("location"), text("description")]);
+        let call = self.call_for(calendar, call, !guests.is_empty(), has_call);
         // Said before any question is asked.
         let link = match call {
             Call::Link(id) => match self.calls.link(id) {
@@ -424,6 +453,14 @@ impl CalendarView {
             return false;
         }
         let request = new_event_id().ok().filter(|_| call == Call::Meet);
+        let call_name = match call {
+            Call::None => None,
+            Call::Meet => request
+                .is_some()
+                .then(|| self.calls.name(CallProvider::Meet)),
+            Call::Teams => Some(self.calls.name(CallProvider::Teams)),
+            Call::Link(id) => Some(self.calls.name(CallProvider::Link(id))),
+        };
         if !guests.is_empty() {
             let organizer = self
                 .row(calendar)
@@ -448,6 +485,8 @@ impl CalendarView {
             time,
             title,
             teams: call == Call::Teams,
+            call: call_name,
+            typed,
         };
         if guests.is_empty() {
             self.insert_meeting(meeting, SendUpdates::None, cx)
@@ -460,10 +499,21 @@ impl CalendarView {
     /// about; `Ctrl+Z` deletes it again (telling the guests the same way).
     pub(super) fn insert_meeting(
         &mut self,
-        m: NewMeeting,
+        mut m: NewMeeting,
         send: SendUpdates,
         cx: &mut Context<Self>,
     ) -> bool {
+        let typed = m.typed.take();
+        let sent = self.insert_now(m, send, cx);
+        match typed {
+            Some(text) if sent => self.sent_quick.push((self.next_request, text)),
+            Some(text) => self.last_quick = Some(text),
+            None => {}
+        }
+        sent
+    }
+
+    fn insert_now(&mut self, m: NewMeeting, send: SendUpdates, cx: &mut Context<Self>) -> bool {
         if m.teams {
             return self.insert_with_teams(m, send, cx);
         }
@@ -671,10 +721,8 @@ impl CalendarView {
             return false;
         };
         self.pending.remove(at);
-        if let Some(i) = self.sent_drafts.iter().position(|(r, _)| *r == request) {
-            self.last_draft = Some(self.sent_drafts.remove(i).1);
-        }
-        self.status.notice = Some("Not created · C, Alt+L brings it back".into());
+        let back = self.keep_unsent(request).unwrap_or_default();
+        self.status.notice = Some(format!("Not created{back}"));
         true
     }
 
@@ -701,11 +749,25 @@ impl CalendarView {
         self.forget_undo(request);
         let pending = self.pending.remove(at);
         let mut message = failed_message(&pending.title, why, outcome_unknown);
-        if let Some(i) = self.sent_drafts.iter().position(|(r, _)| *r == request) {
-            self.last_draft = Some(self.sent_drafts.remove(i).1);
-            message.push_str(" · C, Alt+L brings it back");
+        // One that may exist is not put under Enter again.
+        if outcome_unknown {
+            self.sent_quick.retain(|(r, _)| *r != request);
+        }
+        if let Some(back) = self.keep_unsent(request) {
+            message.push_str(back);
         }
         self.status.write_errors.insert("event", message);
+    }
+
+    /// Keeps what was filled in for new event `request`; how to get it back.
+    fn keep_unsent(&mut self, request: u64) -> Option<&'static str> {
+        if let Some(i) = self.sent_drafts.iter().position(|(r, _)| *r == request) {
+            self.last_draft = Some(self.sent_drafts.remove(i).1);
+            return Some(" · C, Alt+L brings it back");
+        }
+        let i = self.sent_quick.iter().position(|(r, _)| *r == request)?;
+        self.last_quick = Some(self.sent_quick.remove(i).1);
+        Some(" · Q, Alt+L brings it back")
     }
 
     /// Google answered write `request`: the event is in the store (reload
@@ -732,6 +794,7 @@ impl CalendarView {
             Ok(()) => {
                 self.status.write_errors.remove("event");
                 self.sent_drafts.retain(|(r, _)| *r != request);
+                self.sent_quick.retain(|(r, _)| *r != request);
                 // It stays drawn until a load that started now shows it.
                 self.pending[at].shown_by_load = Some(self.load_seq + 1);
             }
@@ -759,6 +822,7 @@ impl CalendarView {
             .drain(..)
             .filter(|p| p.shown_by_load.is_none())
             .collect();
+        self.sent_quick.clear();
         let sent = self.sent_drafts.drain(..).next_back();
         // The one that is certainly lost is the one kept.
         if let Some((_, draft)) = sent.filter(|_| unsent.is_empty()) {

@@ -36,8 +36,8 @@ pub const KEY_SNOOZE: &str = "notify.snooze_minutes";
 pub const KEY_INVITES: &str = "notify.invites";
 pub const KEY_BAR_AHEAD: &str = "notify.bar_ahead";
 
-/// Which new meetings (events with guests) get a Google Meet call by
-/// themselves, where their calendar allows one.
+/// Which new meetings (events with guests) get a call by themselves:
+/// the one their calendar prefers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AutoMeet {
     /// On every calendar.

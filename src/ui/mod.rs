@@ -263,6 +263,7 @@ actions!(
         ExportEvents,
         QuickAdd,
         CloseQuickAdd,
+        QuickAddBringBack,
         SearchEvents,
         SearchUp,
         SearchDown,
@@ -552,6 +553,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("e x", ExportEvents, grid),
         KeyBinding::new("e x", ExportEvents, panel_keys),
         KeyBinding::new("escape", CloseQuickAdd, Some("QuickAdd > Input")),
+        KeyBinding::new("alt-l", QuickAddBringBack, Some("QuickAdd > Input")),
         KeyBinding::new("ctrl-f", SearchEvents, None),
         // A text field has its own Ctrl+F (find in the text): the event
         // search wins, the way Ctrl+F works everywhere else in calzero.

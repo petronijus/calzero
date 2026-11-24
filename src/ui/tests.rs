@@ -298,6 +298,10 @@ impl Harness<'_> {
         self.cx.update(|_, cx| f(self.view.read(cx)))
     }
 
+    fn draft_call(&mut self) -> calzero::view::create::Call {
+        self.cx.update(|_, cx| self.view.read(cx).draft_call(cx))
+    }
+
     fn ids(&mut self) -> Vec<String> {
         self.read(|v| {
             v.snapshot
@@ -1569,7 +1573,7 @@ fn a_new_event_with_teams_goes_out_with_its_link(cx: &mut TestAppContext) {
     use calzero::view::create::Call;
     for call in [Call::Teams, Call::Meet, Call::None, Call::Teams] {
         h.keys("alt-j");
-        assert_eq!(h.read(|v| v.draft_call()), call);
+        assert_eq!(h.draft_call(), call);
     }
     assert!(ms.meetings.borrow().is_empty(), "nothing is made yet");
     h.keys("ctrl-enter");
@@ -1598,8 +1602,9 @@ fn a_teams_meeting_is_made_only_after_the_question(cx: &mut TestAppContext) {
     h.keys("c tab tab tab tab tab");
     h.cx.simulate_input("pat@example.com");
     h.keys("enter");
-    // Guests bring Google Meet along; round to Teams.
-    h.keys("alt-j alt-j ctrl-enter");
+    // Guests bring the preferred call along.
+    assert_eq!(h.draft_call(), calzero::view::create::Call::Teams);
+    h.keys("ctrl-enter");
     let detail = h.read(|v| v.ask.as_ref().unwrap().detail.clone().unwrap());
     assert!(detail.ends_with(", with Microsoft Teams"), "{detail}");
     assert!(ms.meetings.borrow().is_empty());
@@ -1612,6 +1617,69 @@ fn a_teams_meeting_is_made_only_after_the_question(cx: &mut TestAppContext) {
     assert_eq!(body(&insert)["location"], JOIN);
     assert_eq!(body(&insert)["attendees"][1]["email"], "pat@example.com");
     assert_eq!(ms.meetings.borrow().len(), 1);
+}
+
+#[gpui::test]
+fn guests_bring_the_call_the_calendar_prefers(cx: &mut TestAppContext) {
+    use calzero::view::create::Call;
+    let mut h = open(cx);
+    h.activate();
+    let room = add_room(&mut h);
+    let cal = h.keys[0];
+    let with_guests = |h: &mut Harness| h.read(|v| v.call_for(cal, None, true, false));
+    assert_eq!(with_guests(&mut h), Call::Meet);
+    // Teams that nobody can make: Google Meet, so the event is not refused.
+    with_teams(&mut h, FakeMs::default(), None);
+    assert_eq!(with_guests(&mut h), Call::Meet);
+    with_teams(&mut h, FakeMs::default(), Some("pat@example.com"));
+    assert_eq!(with_guests(&mut h), Call::Teams);
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.prefs.call_provider = room));
+    assert_eq!(with_guests(&mut h), Call::from(room));
+    assert_eq!(h.read(|v| v.call_for(cal, None, false, false)), Call::None);
+    // A call typed already is enough; one chosen is added all the same.
+    assert!(h.read(|v| v.call_typed(&["", "at https://zoom.us/j/9"])));
+    assert!(h.read(|v| v.call_typed(&[ROOM])));
+    assert_eq!(h.read(|v| v.call_for(cal, None, true, true)), Call::None);
+    let chosen = h.read(|v| v.call_for(cal, Some(Call::Meet), true, true));
+    assert_eq!(chosen, Call::Meet);
+    h.keys("c tab tab tab tab tab");
+    h.cx.simulate_input("pat@example.com");
+    h.keys("enter ctrl-enter");
+    let detail = h.read(|v| v.ask.as_ref().unwrap().detail.clone().unwrap());
+    assert!(detail.ends_with(", with Room"), "{detail}");
+    h.keys("enter");
+    let insert = next_insert(&mut h);
+    assert_eq!(insert.send, calzero::google::write::SendUpdates::None);
+    assert_eq!(body(&insert)["location"], ROOM);
+    assert!(body(&insert).get("conferenceData").is_none());
+}
+
+#[gpui::test]
+fn a_quick_add_whose_teams_meeting_fails_comes_back(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    met_anna(&mut h);
+    let refusing = FakeMs {
+        refuses: Some("not allowed".into()),
+        ..FakeMs::default()
+    };
+    with_teams(&mut h, refusing, Some("pat@example.com"));
+    const TEXT: &str = "Sync w/ anna fri 10";
+    h.keys("q");
+    h.cx.run_until_parked();
+    h.cx.simulate_input(TEXT);
+    h.cx.run_until_parked();
+    h.keys("enter");
+    let detail = h.read(|v| v.ask.as_ref().unwrap().detail.clone().unwrap());
+    assert!(detail.ends_with(", with Microsoft Teams"), "{detail}");
+    h.keys("enter");
+    h.cx.run_until_parked();
+    assert!(h.writes().is_empty(), "nothing reached Google");
+    let error = h.read(|v| v.status.write_errors.get("event").cloned().unwrap());
+    assert!(error.contains("Q, Alt+L brings it back"), "{error}");
+    h.keys("q alt-l");
+    let input = h.read(|v| v.quick_add.as_ref().unwrap().input.clone());
+    let text = h.cx.update(|_, cx| input.read(cx).value().to_string());
+    assert_eq!(text, TEXT);
 }
 
 #[gpui::test]
@@ -1636,7 +1704,7 @@ fn no_teams_meeting_no_event_and_the_form_comes_back(cx: &mut TestAppContext) {
     // Back with the call still chosen; without it, it goes.
     h.keys("c alt-l");
     use calzero::view::create::Call;
-    assert_eq!(h.read(|v| v.draft_call()), Call::Teams);
+    assert_eq!(h.draft_call(), Call::Teams);
     h.keys("alt-j alt-j ctrl-enter");
     assert_eq!(body(&next_insert(&mut h))["summary"], "Sync");
 }
@@ -1773,11 +1841,11 @@ fn the_form_without_a_microsoft_account_says_so(cx: &mut TestAppContext) {
     h.cx.simulate_input("Sync");
     click(&mut h, "draft-call-Teams");
     use calzero::view::create::Call;
-    assert_eq!(h.read(|v| v.draft_call()), Call::None);
+    assert_eq!(h.draft_call(), Call::None);
     let error = h.read(|v| v.draft.as_ref().unwrap().error.clone().unwrap());
     assert!(error.contains("Microsoft account"), "{error}");
     h.keys("alt-j");
-    assert_eq!(h.read(|v| v.draft_call()), Call::Meet, "what can be had");
+    assert_eq!(h.draft_call(), Call::Meet, "what can be had");
     assert!(h.writes().is_empty());
 }
 
@@ -4991,7 +5059,7 @@ fn a_new_meeting_starts_late_and_ends_early_as_set(cx: &mut TestAppContext) {
 fn a_meeting_on_a_personal_calendar_gets_no_call_when_set_to_work_only(cx: &mut TestAppContext) {
     let mut h = open(cx);
     let _asks = lookups(&mut h);
-    // Conferencing (4): the second row is Google Meet auto-add; one step
+    // Conferencing (4): the second row is the automatic call; one step
     // forward takes it from every calendar to work accounts only.
     h.keys("ctrl-, 4 down right escape");
     assert_eq!(
@@ -5552,8 +5620,13 @@ fn a_call_link_is_offered_by_e_j_joined_swapped_and_removed(cx: &mut TestAppCont
     );
     h.keys("e l escape");
     assert!(h.commands.try_recv().is_err(), "nothing is written over it");
-    // Swapped for Google Meet in one change.
+    // Enter at once never swaps the call it has.
     h.keys("e j enter");
+    h.cx.run_until_parked();
+    assert!(h.commands.try_recv().is_err(), "nothing is chosen yet");
+    assert!(h.read(|v| v.panel.as_ref().unwrap().picker.is_some()));
+    // Swapped for Google Meet in one change.
+    h.keys("down enter");
     let w = next_write(&mut h);
     let changes = patch_changes(&w).clone();
     assert_eq!(changes["location"], "");
@@ -5567,6 +5640,38 @@ fn a_call_link_is_offered_by_e_j_joined_swapped_and_removed(cx: &mut TestAppCont
     h.keys("enter");
     let w = next_write(&mut h);
     assert_eq!(patch_changes(&w), &json!({"conferenceData": null}));
+}
+
+#[gpui::test]
+fn e_j_preselects_nothing_beside_somebody_elses_call(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("enter e l");
+    h.cx.simulate_input("https://zoom.us/j/9");
+    h.keys("enter");
+    let w = next_write(&mut h);
+    answer(&mut h, w.request, Ok(()));
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| {
+            let p = v.panel.as_mut().unwrap();
+            p.details.join = Some("https://zoom.us/j/9".into());
+        })
+    });
+    h.keys("escape e j enter");
+    assert!(h.read(|v| v.panel.as_ref().unwrap().picker.is_some()));
+    assert!(h.writes().is_empty(), "nothing chosen, nothing sent");
+    // The call changed under the open list: what is chosen is refused.
+    h.keys("down");
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| {
+            v.panel.as_mut().unwrap().details.conference = true;
+        })
+    });
+    h.keys("enter");
+    assert!(h.writes().is_empty());
+    let error = h.read(|v| v.status.write_errors.get("event").cloned().unwrap());
+    assert!(error.contains("just changed"), "{error}");
 }
 
 #[gpui::test]
@@ -5592,11 +5697,15 @@ fn a_calendar_and_an_account_prefer_their_own_call(cx: &mut TestAppContext) {
     });
     h.keys("up left escape escape");
     assert_eq!(h.read(|v| v.preferred_call(cal)), room);
+    assert_eq!(
+        h.read(|v| v.call_for(cal, None, true, false)),
+        Call::Link(id)
+    );
     // A new event's first call by key is it, and goes out with it.
     h.keys("c");
     h.cx.simulate_input("Sync");
     h.keys("alt-j");
-    assert_eq!(h.read(|v| v.draft_call()), Call::Link(id));
+    assert_eq!(h.draft_call(), Call::Link(id));
     h.keys("ctrl-enter");
     let insert = next_insert(&mut h);
     assert_eq!(body(&insert)["location"], ROOM);

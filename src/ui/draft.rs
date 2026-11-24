@@ -745,15 +745,20 @@ impl CalendarView {
     }
 
     /// The call creating the draft makes too.
-    pub(super) fn draft_call(&self) -> Call {
+    pub(super) fn draft_call(&self, cx: &App) -> Call {
         self.draft.as_ref().map_or(Call::None, |d| {
-            self.call_for(d.calendar, d.call, !d.guests.is_empty())
+            let (location, description) = (
+                d.location.read(cx).value().to_string(),
+                d.description.read(cx).value().to_string(),
+            );
+            let has_call = self.call_typed(&[location.as_str(), description.as_str()]);
+            self.call_for(d.calendar, d.call, !d.guests.is_empty(), has_call)
         })
     }
 
     pub(super) fn draft_switch(&mut self, switch: DraftSwitch, cx: &mut Context<Self>) {
         const NO_MEET: &str = "this calendar's events cannot have Google Meet";
-        let call = self.draft_call();
+        let call = self.draft_call(cx);
         let meet = self
             .draft
             .as_ref()
@@ -957,7 +962,7 @@ pub fn panel(
         .and_then(|c| EVENT_COLORS.iter().find(|x| x.0 == c))
         .map_or("Calendar's colour", |c| c.1);
     let allows_meet = row.is_some_and(|r| r.allows_meet);
-    let call = view.draft_call();
+    let call = view.draft_call(cx);
     let all_day = matches!(d.time, DraftTime::AllDay { .. });
     let length = match &d.time {
         DraftTime::Timed { start, end } => {

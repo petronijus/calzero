@@ -212,13 +212,11 @@ impl CalendarView {
                     .collect()
             })
             .unwrap_or_default();
-        let meet = if meeting.teams {
-            ", with Microsoft Teams"
-        } else if meeting.body.get("conferenceData").is_some() {
-            ", with Google Meet"
-        } else {
-            ""
-        };
+        let meet = meeting
+            .call
+            .as_ref()
+            .map(|name| format!(", with {name}"))
+            .unwrap_or_default();
         let when = match &meeting.time {
             calzero::event::EventTime::Timed { start, end, .. } => {
                 let (a, b) = (

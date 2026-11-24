@@ -10,6 +10,22 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Changed
+
+- The call a new event gets with its first guest is the default call of its
+  calendar or account, no longer always Google Meet (which stays the one
+  when that is Teams and no Microsoft account is connected). A call typed
+  into the location or description is enough: none is added to it.
+
+### Fixed
+
+- `E J` on an event that has a call preselects nothing, so `E J Enter` no
+  longer swaps the call by accident: an arrow chooses first.
+- A choice of the call list made for a call that has changed meanwhile is
+  refused, not applied to the new one.
+- A quick add that could not be created is not lost: `Q`, then `Alt+L`
+  brings its text back.
+
 ## [0.10.0] - 2026-11-24
 
 ### Added

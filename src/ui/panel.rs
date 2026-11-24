@@ -68,7 +68,8 @@ pub enum PanelList {
     Calendar(usize),
     Color(usize),
     Repeat(usize),
-    Call(usize),
+    /// The calls (`E J`); none is chosen yet on an event that has one.
+    Call(Option<usize>),
 }
 
 /// The open panel.
@@ -109,6 +110,8 @@ pub struct EventPanel {
     put: [Option<String>; 2],
     /// The calls the open list shows.
     offered: Vec<CallChoice>,
+    /// The call the event had when they were offered.
+    offered_on: Option<calls::Current>,
     /// A chord's action waiting for the JSON.
     pub waiting: Option<PanelAction>,
     /// Where the event was clicked: a floating panel sits beside it.
@@ -570,6 +573,7 @@ impl CalendarView {
             window: window.window_handle(),
             put: [None, None],
             offered: Vec::new(),
+            offered_on: None,
             waiting: None,
             anchor: None,
             all_guests: false,
@@ -1112,10 +1116,15 @@ impl CalendarView {
                     );
                     cx.notify();
                 } else {
+                    let on = self.call_now();
+                    // `Enter` at once adds a call to an event without any,
+                    // somebody else's (Zoom, …) included.
+                    let at = (on.is_none() && d.join.is_none()).then_some(0);
                     if let Some(p) = &mut self.panel {
                         p.offered = offered;
+                        p.offered_on = on;
                     }
-                    self.open_list(PanelList::Call(0), window, cx);
+                    self.open_list(PanelList::Call(at), window, cx);
                 }
                 return;
             }
@@ -1313,6 +1322,14 @@ impl CalendarView {
         let Some(read) = self.call_text(&key, cx) else {
             return;
         };
+        // Another calendar's copy of the event may know the call otherwise
+        // than the one shown: its own text alone counts then.
+        let is_shown = self
+            .panel
+            .as_ref()
+            .and_then(|p| p.target.as_ref().ok())
+            .is_some_and(|t| t.cal == key.cal && t.id == key.id);
+        let on = is_shown.then(|| self.call_now());
         cx.spawn_in(window, async move |this, cx| {
             let raw = read.await;
             let _ = this.update_in(cx, |v, window, cx| {
@@ -1321,6 +1338,14 @@ impl CalendarView {
                     return;
                 }
                 if let Some(raw) = v.call_raw(&key, raw, cx) {
+                    // Chosen for another call than the event has by now.
+                    let links = &v.calls.links;
+                    let d = Details::with_links(&raw, links);
+                    if on.is_some_and(|on| calls::current(place_of(&d), links) != on) {
+                        v.panel_reread(&key, cx);
+                        v.call_refused(CALL_CHANGED, cx);
+                        return;
+                    }
                     v.call_chosen(choice, &key, raw, window, cx);
                 }
             });
@@ -1364,7 +1389,7 @@ impl CalendarView {
         });
         if !same {
             self.panel_reread(key, cx);
-            self.call_refused("the event has just changed; E J again", cx);
+            self.call_refused(CALL_CHANGED, cx);
             return None;
         }
         raw
@@ -1903,13 +1928,25 @@ impl CalendarView {
             }
             Some(PanelList::Color(at)) => Some(PanelList::Color(step(at, EVENT_COLORS.len() + 1))),
             Some(PanelList::Repeat(at)) => Some(PanelList::Repeat(step(at, Repeat::ALL.len()))),
-            Some(PanelList::Call(at)) => Some(PanelList::Call(step(at, offers))),
+            Some(PanelList::Call(Some(at))) => Some(PanelList::Call(Some(step(at, offers)))),
+            Some(PanelList::Call(None)) => Some(PanelList::Call(if down {
+                Some(0)
+            } else {
+                offers.checked_sub(1)
+            })),
             None => None,
         };
         cx.notify();
     }
 
     pub(super) fn list_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Nothing chosen yet: the list stays open.
+        if matches!(
+            self.panel.as_ref().and_then(|p| p.picker),
+            Some(PanelList::Call(None))
+        ) {
+            return;
+        }
         let Some(picker) = self.panel.as_mut().and_then(|p| p.picker.take()) else {
             return;
         };
@@ -1926,7 +1963,16 @@ impl CalendarView {
             PanelList::Repeat(at) => {
                 PanelAction::Repeat(Repeat::ALL[at.min(Repeat::ALL.len() - 1)])
             }
-            PanelList::Call(at) => match self.panel.as_ref().and_then(|p| p.offered.get(at)) {
+            PanelList::Call(_)
+                if self
+                    .panel
+                    .as_ref()
+                    .is_some_and(|p| p.offered_on != self.call_now()) =>
+            {
+                self.call_refused(CALL_CHANGED, cx);
+                return;
+            }
+            PanelList::Call(at) => match self.panel.as_ref().and_then(|p| p.offered.get(at?)) {
                 Some(choice) => PanelAction::Call(*choice),
                 None => return,
             },
@@ -1951,6 +1997,8 @@ impl CalendarView {
             .collect()
     }
 }
+
+const CALL_CHANGED: &str = "the event has just changed; E J again";
 
 const TEAMS_DROPPED: &str =
     "the Teams meeting was not added: the event was changed meanwhile; E J again";
@@ -3030,7 +3078,8 @@ pub(super) fn chip(
 }
 
 /// A list with the row `at` highlighted.
-pub(super) fn list(p: &Palette, items: Vec<String>, at: usize) -> Div {
+pub(super) fn list(p: &Palette, items: Vec<String>, at: impl Into<Option<usize>>) -> Div {
+    let at = at.into();
     div()
         .flex()
         .flex_col()
@@ -3041,7 +3090,7 @@ pub(super) fn list(p: &Palette, items: Vec<String>, at: usize) -> Div {
             div()
                 .px_2()
                 .py(px(2.0))
-                .when(i == at, |e| e.bg(p.selection))
+                .when(Some(i) == at, |e| e.bg(p.selection))
                 .child(label)
         }))
 }

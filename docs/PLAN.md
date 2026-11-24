@@ -587,8 +587,8 @@ The two things that can sink the project are checked before anything else.
     new event with guests as its draft opens (so it shows and can still
     be moved); a meeting left under 10 minutes, an all-day one and a time
     typed in quick add stay as they are.
-  - Which new meetings get a Google Meet call by themselves: `Ctrl+,`
-    "Google Meet", on every calendar (the default), on work (Workspace)
+  - Which new meetings get their calendar's default call by themselves:
+    `Ctrl+,` "Automatic call", on every calendar (the default), on work (Workspace)
     accounts only, or by hand (`E J`).
   - The toolbar has buttons for what the keys do, as the old app's
     header: Today (`T`), the previous and next period (`←`/`→`; `Shift`

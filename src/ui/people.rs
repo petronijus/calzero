@@ -13,7 +13,7 @@
 //! - **Meet with** (`F`): people are picked on the right; their busy times
 //!   are shown and the times when everyone (and the user) is free are
 //!   suggested. `Enter` on a suggestion opens a new event there with them
-//!   as guests and a Google Meet call; creating it asks whether to e-mail
+//!   as guests and the calendar's call; creating it asks whether to e-mail
 //!   the invitations.
 //! - **Teammates** (`P`): a dialog that pins someone's calendar to the
 //!   calendar list (`pin.rs`), so it syncs and can be coloured, hidden and
@@ -1177,7 +1177,7 @@ impl CalendarView {
     }
 
     /// `Enter` on a suggested time: a new event there, with the people as
-    /// guests and a Google Meet call; the side panel closes.
+    /// guests and the calendar's call; the side panel closes.
     fn side_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tick_clock(cx);
         let Some(s) = &self.people.side else {
