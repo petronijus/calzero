@@ -18,6 +18,7 @@
 use calzero::event::EventTime;
 use calzero::google::write::{SendUpdates, new_event_id};
 use calzero::sync::poller::WriteOp;
+use calzero::view::calls::{self, CallChoice, Intent};
 use calzero::view::edit::{self, Target};
 use calzero::view::occurrence::Occurrence;
 use calzero::view::panel::{
@@ -66,6 +67,7 @@ pub enum PanelList {
     Calendar(usize),
     Color(usize),
     Repeat(usize),
+    Call(usize),
 }
 
 /// The open panel.
@@ -99,6 +101,13 @@ pub struct EventPanel {
     pub guest_at: Option<usize>,
     pub description: Entity<TextareaState>,
     pub picker: Option<PanelList>,
+    /// The window its fields are in.
+    window: AnyWindowHandle,
+    /// Texts a change other than typing put into the location and the
+    /// description: what the field shows as long as it is not typed over.
+    put: [Option<String>; 2],
+    /// The calls the open list shows.
+    offered: Vec<CallChoice>,
     /// A chord's action waiting for the JSON.
     pub waiting: Option<PanelAction>,
     /// Where the event was clicked: a floating panel sits beside it.
@@ -135,6 +144,39 @@ impl super::motion::Leave for EventPanel {
         self._load = None;
         self._reread = None;
         self.places.close();
+    }
+}
+
+impl EventPanel {
+    /// The location and the description fields that still show `shown`
+    /// show what the event has now; one typed in keeps its text.
+    fn put_texts(&mut self, shown: [Option<String>; 2], cx: &mut Context<CalendarView>) {
+        let [was_location, was_description] = shown;
+        let now = &self.details;
+        if was_location.is_some_and(|w| w.trim() == self.location.read(cx).value().trim())
+            && now.location.trim() != self.location.read(cx).value().trim()
+        {
+            let (field, text) = (self.location.clone(), now.location.clone());
+            self.put[0] = Some(text.clone());
+            let window = self.window;
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    field.update(cx, |s, cx| s.set_value(text, window, cx));
+                });
+            });
+        }
+        if was_description.is_some_and(|w| w.trim() == self.description.read(cx).value().trim())
+            && now.description.trim() != self.description.read(cx).value().trim()
+        {
+            let (field, text) = (self.description.clone(), now.description.clone());
+            self.put[1] = Some(text.clone());
+            let window = self.window;
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    field.update(cx, |s, cx| s.set_value(text, window, cx));
+                });
+            });
+        }
     }
 }
 
@@ -524,6 +566,9 @@ impl CalendarView {
             guest_at: None,
             description,
             picker: None,
+            window: window.window_handle(),
+            put: [None, None],
+            offered: Vec::new(),
             waiting: None,
             anchor: None,
             all_guests: false,
@@ -541,7 +586,12 @@ impl CalendarView {
     /// field left afterwards (a blur after `Enter`) compares with what was
     /// sent and sends nothing again. The store's copy replaces it when
     /// Google has answered ([`Self::panel_reread`]).
-    pub(super) fn panel_patched(&mut self, key: &EventKey, changes: &Value) {
+    pub(super) fn panel_patched(
+        &mut self,
+        key: &EventKey,
+        changes: &Value,
+        cx: &mut Context<Self>,
+    ) {
         let Some(p) = self.panel.as_mut().filter(|p| &p.key == key) else {
             return;
         };
@@ -554,9 +604,16 @@ impl CalendarView {
         // A patch replaces the fields it names (an array whole).
         for (name, value) in changes {
             raw.insert(name.clone(), value.clone());
+            // Google's link goes with Google's call.
+            if name == "conferenceData" {
+                raw.remove("hangoutLink");
+            }
         }
         if let Some(raw) = &p.raw {
-            p.details = Details::of(raw);
+            let before =
+                std::mem::replace(&mut p.details, Details::with_links(raw, &self.calls.links));
+            // Not typed in: a call put in, swapped or taken out.
+            p.put_texts([Some(before.location), Some(before.description)], cx);
         }
     }
 
@@ -587,9 +644,11 @@ impl CalendarView {
                 .await;
             let _ = this.update(cx, |v, cx| {
                 if let (Some(raw), Some(p)) = (raw, v.panel.as_mut().filter(|p| p.key == reread)) {
-                    p.details = Details::of(&raw);
+                    p.details = Details::with_links(&raw, &v.calls.links);
                     p.raw = Some(raw);
                     p._reread = None;
+                    let put = p.put.clone();
+                    p.put_texts(put, cx);
                     cx.notify();
                 }
             });
@@ -611,7 +670,7 @@ impl CalendarView {
             return;
         };
         let raw = raw.unwrap_or_else(|| json!({}));
-        let details = Details::of(&raw);
+        let details = Details::with_links(&raw, &self.calls.links);
         let guests: Vec<String> = details
             .guests
             .iter()
@@ -781,6 +840,7 @@ impl CalendarView {
             series_rule: false,
             asks_notify: false,
             detail: None,
+            call: None,
         };
         let edit = match field {
             Field::Title => {
@@ -994,6 +1054,7 @@ impl CalendarView {
             series_rule: true,
             asks_notify: false,
             detail: None,
+            call: None,
         };
         self.change_fields(EventKey::of(o), edit, window, cx);
     }
@@ -1025,6 +1086,7 @@ impl CalendarView {
             series_rule: false,
             asks_notify: false,
             detail: None,
+            call: None,
         };
         let edit = match action {
             PanelAction::Busy => plain(
@@ -1035,27 +1097,32 @@ impl CalendarView {
                 json!({"visibility": d.visibility.next().as_str()}),
                 undo_of("visibility"),
             ),
-            PanelAction::Meet => {
-                if self.prefs.call_provider == CallProvider::Teams {
-                    self.teams_call(&key, &raw, &d, window, cx);
+            PanelAction::CallList => {
+                if !self.call_ready(&key, window, cx) {
                     return;
                 }
-                let changes = if d.conference || d.conference_pending {
-                    fields::meet_removed()
-                } else if !self.row(o.cal).is_some_and(|r| r.allows_meet) {
+                let offered = self.call_offers();
+                if offered.is_empty() {
                     self.status.write_errors.insert(
                         "event",
-                        "this calendar's events cannot have Google Meet".into(),
+                        "this calendar's events cannot have Google Meet, and there is no \
+                         other call (Settings › Conferencing)"
+                            .into(),
                     );
                     cx.notify();
-                    return;
                 } else {
-                    match new_event_id() {
-                        Ok(id) => fields::meet_added(&id),
-                        Err(_) => return,
+                    if let Some(p) = &mut self.panel {
+                        p.offered = offered;
                     }
-                };
-                plain(changes, undo_of("conferenceData"))
+                    self.open_list(PanelList::Call(0), window, cx);
+                }
+                return;
+            }
+            PanelAction::Call(choice) => {
+                if self.call_ready(&key, window, cx) {
+                    self.call_reread(choice, key, window, cx);
+                }
+                return;
             }
             PanelAction::RemoveGuest(i) => {
                 let Some(g) = d.guests.get(i) else {
@@ -1174,118 +1241,357 @@ impl CalendarView {
         self.change_fields(key, edit, window, cx);
     }
 
-    /// `E J` with the Teams provider: add a Teams meeting (created through
-    /// Graph, off the UI thread) or remove the one the event already has.
-    fn teams_call(
+    /// The call events of `cal` prefer.
+    pub(super) fn preferred_call(&self, cal: calzero::store::CalendarKey) -> CallProvider {
+        let general = self.prefs.call_provider;
+        match self.row(cal) {
+            Some(r) => self.calls.preferred(&r.account, &r.calendar_id, general),
+            None => self.calls.standing(general),
+        }
+    }
+
+    /// The call the open event has that can be swapped or removed.
+    fn call_now(&self) -> Option<calls::Current> {
+        let d = &self.panel.as_ref()?.details;
+        calls::current(place_of(d), &self.calls.links)
+    }
+
+    /// What `E J` offers for the open event.
+    pub(super) fn call_offers(&self) -> Vec<CallChoice> {
+        let Some(cal) = self.panel.as_ref().map(|p| p.key.cal) else {
+            return Vec::new();
+        };
+        let preferred = self.preferred_call(cal);
+        // Offered without an account too when it is wanted: choosing it
+        // says where to connect one.
+        let teams = self.microsoft.is_some()
+            || self.ms_ops.configured()
+            || preferred == CallProvider::Teams;
+        let meet = self.row(cal).is_some_and(|r| r.allows_meet);
+        let has = self.call_now().map(|c| c.provider);
+        calls::offers(&self.calls, preferred, has, meet, teams)
+    }
+
+    /// Whether the open event's call can be changed now: its JSON is here
+    /// (a text not read yet must not read as empty), and what is being
+    /// typed in its fields went out first.
+    fn call_ready(&mut self, key: &EventKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.commit_focused(window, cx);
+        if self.question_pending(cx) {
+            return false;
+        }
+        let loaded = self
+            .panel
+            .as_ref()
+            .is_some_and(|p| &p.key == key && is_event(p.raw.as_ref()));
+        if !loaded {
+            self.call_refused("the event is not read yet; try again", cx);
+            return false;
+        }
+        // Nothing is made for an event that cannot be changed.
+        let may = !self.targets(std::slice::from_ref(key)).is_empty();
+        cx.notify();
+        may
+    }
+
+    fn call_refused(&mut self, why: &str, cx: &mut Context<Self>) {
+        self.status.write_errors.insert("event", why.into());
+        cx.notify();
+    }
+
+    /// Reads the copy the change goes to as the store has it now (a sync may
+    /// have brought another's edit since the card opened), off the UI
+    /// thread, then makes the choice on that.
+    fn call_reread(
         &mut self,
-        key: &EventKey,
-        raw: &Value,
-        d: &Details,
+        choice: CallChoice,
+        key: EventKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Already has a Teams call: take it out (no network).
-        if fields::teams_link(&d.location).is_some() || fields::teams_link(&d.description).is_some()
-        {
-            let changes = fields::teams_call_change(&d.location, &d.description, None);
-            let edit = self.teams_edit(raw, changes);
-            self.change_fields(key.clone(), edit, window, cx);
-            return;
-        }
-        // One create at a time: a second E J does not make a second meeting.
-        if self.teams_pending.is_some() {
-            return;
-        }
-        let Some(account) = self.microsoft.clone() else {
-            self.status
-                .write_errors
-                .insert("event", super::create::NO_TEAMS.into());
-            cx.notify();
+        let Some(read) = self.call_text(&key, cx) else {
             return;
         };
-        let Some(o) = self.shown(key) else {
-            return;
-        };
-        let Some((start, end)) = self.call_times(&o.time) else {
-            self.status
-                .write_errors
-                .insert("event", "this event has no time for a meeting".into());
-            cx.notify();
-            return;
-        };
-        self.status.write_errors.remove("event");
-        self.teams_pending = Some(key.clone());
-        let make = self
-            .ms_ops
-            .create_meeting(account, d.title.clone(), start, end);
-        let key = key.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(make).await;
-            let _ = this.update(cx, |v, cx| v.teams_meeting_made(key, result, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let raw = read.await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                // Closed, turned to another event, or being asked about.
+                if v.panel.as_ref().is_none_or(|p| p.key != key) || v.question_pending(cx) {
+                    return;
+                }
+                if let Some(raw) = v.call_raw(&key, raw, cx) {
+                    v.call_chosen(choice, &key, raw, window, cx);
+                }
+            });
         })
         .detach();
     }
 
-    /// The Teams meeting came back (or failed): put its join link into the
-    /// event the action was for, or show why none came.
-    fn teams_meeting_made(
-        &mut self,
-        key: EventKey,
-        result: Result<String, String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.teams_pending = None;
-        let join = match result {
-            Ok(join) => join,
-            Err(e) => {
-                self.status
-                    .write_errors
-                    .insert("event", format!("no Teams meeting: {e}"));
-                cx.notify();
-                return;
-            }
-        };
-        let Some(p) = &self.panel else {
-            return;
-        };
-        // The card may have moved to another event meanwhile.
-        if p.key != key {
-            return;
+    /// The JSON of the copy a change of `key` goes to. While a change of
+    /// its own is on its way the panel knows better than the store.
+    fn call_text(&self, key: &EventKey, cx: &mut Context<Self>) -> Option<Task<Option<Value>>> {
+        let panel = self.panel.as_ref().filter(|p| &p.key == key)?;
+        let on_its_way = self
+            .changes
+            .iter()
+            .any(|c| &c.key == key && c.shown_by_load.is_none());
+        if on_its_way {
+            return Some(Task::ready(panel.raw.clone()));
         }
-        let raw = p.raw.clone().unwrap_or_else(|| json!({}));
-        let d = p.details.clone();
-        let changes = fields::teams_call_change(&d.location, &d.description, Some(&join));
-        let edit = self.teams_edit(&raw, changes);
-        let Some((key, o, t)) = self.targets(std::slice::from_ref(&key)).into_iter().next() else {
-            cx.notify();
-            return;
-        };
-        self.commit_fields(vec![(key, o, t)], edit, SendUpdates::None, cx);
+        let t = panel.target.as_ref().ok()?;
+        let (cal, id, master) = (t.cal, t.id.clone(), t.master_id.clone());
+        let library = self.library.clone()?;
+        Some(
+            cx.background_executor()
+                .spawn(read_raw(library, cal, id, master)),
+        )
     }
 
-    /// A field edit for a Teams location/description change; its undo is the
-    /// original of each field it touches.
-    fn teams_edit(&self, raw: &Value, changes: Value) -> FieldEdit {
-        let undo = changes
-            .as_object()
-            .map(|o| {
-                o.keys()
-                    .map(|k| (k.clone(), raw.get(k).cloned().unwrap_or(Value::Null)))
-                    .collect()
-            })
-            .map(Value::Object)
-            .unwrap_or(Value::Null);
-        FieldEdit {
-            changes,
-            undo,
-            shown: Shown::Fields {
-                summary: None,
-                color_id: None,
-            },
-            series_rule: false,
-            asks_notify: false,
-            detail: None,
+    /// `raw`, when it is the version the views show (whose etag the change
+    /// would send): an older text must not go out under a newer etag, nor
+    /// the other way round.
+    fn call_raw(
+        &mut self,
+        key: &EventKey,
+        raw: Option<Value>,
+        cx: &mut Context<Self>,
+    ) -> Option<Value> {
+        let raw = raw.filter(|r| is_event(Some(r)));
+        let (_, _, t) = self.targets(std::slice::from_ref(key)).into_iter().next()?;
+        let same = raw.as_ref().is_some_and(|r| {
+            r["id"].as_str() != Some(t.id.as_str()) || r["etag"].as_str() == t.etag.as_deref()
+        });
+        if !same {
+            self.panel_reread(key, cx);
+            self.call_refused("the event has just changed; E J again", cx);
+            return None;
         }
+        raw
+    }
+
+    /// A choice of the list of calls: put in, swapped or removed in one
+    /// change.
+    fn call_chosen(
+        &mut self,
+        choice: CallChoice,
+        key: &EventKey,
+        raw: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let d = Details::with_links(&raw, &self.calls.links);
+        if !calls::removable(place_of(&d), &self.calls.links) {
+            self.call_refused(
+                "the call is inside the description: change it there (W)",
+                cx,
+            );
+            return;
+        }
+        let intent = match choice {
+            CallChoice::Remove => Intent::Remove,
+            CallChoice::Add(CallProvider::Teams) => {
+                // One create at a time: a second E J makes no second one.
+                if self.teams_pending.is_some() {
+                    self.call_refused(TEAMS_BUSY, cx);
+                    return;
+                }
+                if self.microsoft.is_none() {
+                    self.call_refused(super::create::NO_TEAMS, cx);
+                    return;
+                }
+                Intent::Teams
+            }
+            CallChoice::Add(CallProvider::Meet) => {
+                if !self.row(key.cal).is_some_and(|r| r.allows_meet) {
+                    self.call_refused("this calendar's events cannot have Google Meet", cx);
+                    return;
+                }
+                let Ok(id) = new_event_id() else {
+                    return;
+                };
+                Intent::Meet(fields::meet_added(&id)["conferenceData"].clone())
+            }
+            CallChoice::Add(CallProvider::Link(id)) => match self.calls.link(id) {
+                Some(l) => Intent::Link(l.url.clone()),
+                None => {
+                    self.call_refused("that call link was removed", cx);
+                    return;
+                }
+            },
+        };
+        // A Teams meeting still being made for it is not wanted any more.
+        if self.teams_pending.as_ref().is_some_and(|t| t.key == *key) {
+            self.teams_pending = None;
+        }
+        let changes = calls::change(place_of(&d), &self.calls.links, &intent);
+        self.status.write_errors.remove("event");
+        let edit = call_edit(&raw, changes, intent);
+        self.change_fields(key.clone(), edit, window, cx);
+    }
+
+    /// `intent` on the series' master, worked out on its own fields.
+    pub(super) fn series_call(&self, master: &Value, intent: &Intent) -> Result<Value, String> {
+        let links = &self.calls.links;
+        let d = Details::with_links(master, links);
+        if !calls::removable(place_of(&d), links) {
+            return Err("the call is inside the series' description: change it there".into());
+        }
+        let changes = calls::change(place_of(&d), links, intent);
+        if changes.as_object().is_none_or(|c| c.is_empty()) {
+            return Err("the series itself has no such call".into());
+        }
+        Ok(changes)
+    }
+
+    /// A change of the call went to the series of the open event: its
+    /// untouched fields follow what is read when Google has answered.
+    pub(super) fn panel_call_sent(&mut self, key: &EventKey) {
+        if let Some(p) = self.panel.as_mut().filter(|p| &p.key == key) {
+            p.put = [
+                Some(p.details.location.clone()),
+                Some(p.details.description.clone()),
+            ];
+        }
+    }
+
+    /// Every question is answered: the Teams meeting is created (through
+    /// Graph, off the UI thread), then the change goes on with its link.
+    pub(super) fn teams_first(
+        &mut self,
+        plan: Vec<(EventKey, Occurrence, Target)>,
+        edit: FieldEdit,
+        scope: Option<super::ask::Scope>,
+        send: SendUpdates,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((key, o, _)) = plan.first().cloned() else {
+            return;
+        };
+        if self.teams_pending.is_some() {
+            self.call_refused(TEAMS_BUSY, cx);
+            return;
+        }
+        let Some(account) = self.microsoft.clone() else {
+            self.call_refused(super::create::NO_TEAMS, cx);
+            return;
+        };
+        let Some((start, end)) = self.call_times(&o.time) else {
+            self.call_refused("this event has no time for a meeting", cx);
+            return;
+        };
+        self.teams_seq += 1;
+        let seq = self.teams_seq;
+        self.teams_pending = Some(TeamsPending {
+            seq,
+            key: key.clone(),
+            had: self.call_now(),
+        });
+        let title = o.summary.clone().unwrap_or_default();
+        let make = self.ms_ops.create_meeting(account, title, start, end);
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(make).await;
+            let _ = this.update(cx, |v, cx| {
+                // Another call was chosen meanwhile: that one stands.
+                if v.teams_pending.as_ref().is_none_or(|t| t.seq != seq) {
+                    return;
+                }
+                let had = v.teams_pending.take().and_then(|t| t.had);
+                match result {
+                    Ok(join) => v.teams_meeting_made(plan, edit, scope, send, had, join, cx),
+                    Err(e) => v.call_refused(&format!("no Teams meeting: {e}"), cx),
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The Teams meeting came back: the change it was for goes out with its
+    /// join link.
+    #[allow(clippy::too_many_arguments)]
+    fn teams_meeting_made(
+        &mut self,
+        plan: Vec<(EventKey, Occurrence, Target)>,
+        edit: FieldEdit,
+        scope: Option<super::ask::Scope>,
+        send: SendUpdates,
+        had: Option<calls::Current>,
+        join: String,
+        cx: &mut Context<Self>,
+    ) {
+        let intent = Intent::Link(join);
+        // The event as it is now: what was asked about must still be it.
+        let keys: Vec<EventKey> = plan.iter().map(|(key, _, _)| key.clone()).collect();
+        let now = self.targets(&keys);
+        let same = now.len() == plan.len()
+            && plan.iter().zip(&now).all(|((k, o, t), (k2, o2, t2))| {
+                k == k2
+                    && o.time == o2.time
+                    && t.cal == t2.cal
+                    && t.id == t2.id
+                    && t.master_id == t2.master_id
+                    && t.original_start == t2.original_start
+                    && t.unexpanded_series == t2.unexpanded_series
+            });
+        if !same {
+            self.call_refused(TEAMS_DROPPED, cx);
+            return;
+        }
+        if let Some(scope) = scope {
+            let edit = FieldEdit {
+                call: Some(intent),
+                ..edit
+            };
+            self.series_fields(now, edit, scope, send, cx);
+            return;
+        }
+        let Some(key) = keys.into_iter().next() else {
+            return;
+        };
+        let Some(read) = self.call_text(&key, cx) else {
+            self.call_refused("the Teams meeting was not added: its event was closed", cx);
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let raw = read.await;
+            let _ = this.update(cx, |v, cx| v.teams_link_in(key, raw, had, intent, send, cx));
+        })
+        .detach();
+    }
+
+    /// Puts a Teams meeting's link into the single event it was made for.
+    fn teams_link_in(
+        &mut self,
+        key: EventKey,
+        raw: Option<Value>,
+        had: Option<calls::Current>,
+        intent: Intent,
+        send: SendUpdates,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.panel.as_ref().filter(|p| p.key == key) else {
+            self.call_refused("the Teams meeting was not added: its event was closed", cx);
+            return;
+        };
+        // A text half typed would drop the link when it is left.
+        let typed = p.location.read(cx).value().trim() != p.details.location.trim()
+            || p.description.read(cx).value().trim() != p.details.description.trim();
+        let Some(raw) = self.call_raw(&key, raw, cx) else {
+            return;
+        };
+        let links = &self.calls.links;
+        let d = Details::with_links(&raw, links);
+        if typed
+            || calls::current(place_of(&d), links) != had
+            || !calls::removable(place_of(&d), links)
+        {
+            self.call_refused(TEAMS_DROPPED, cx);
+            return;
+        }
+        let changes = calls::change(place_of(&d), links, &intent);
+        // Asked about already.
+        let now = self.targets(std::slice::from_ref(&key));
+        self.commit_fields(now, call_edit(&raw, changes, intent), send, cx);
     }
 
     /// The start and end instants of an event's time for a Teams meeting
@@ -1539,7 +1845,7 @@ impl CalendarView {
             action,
             PanelAction::Busy
                 | PanelAction::Visibility
-                | PanelAction::Meet
+                | PanelAction::Call(_)
                 | PanelAction::AllDay
                 | PanelAction::Answer(_)
         );
@@ -1574,6 +1880,7 @@ impl CalendarView {
 
     pub(super) fn list_step(&mut self, down: bool, cx: &mut Context<Self>) {
         let calendars = self.move_choices().len();
+        let offers = self.panel.as_ref().map_or(0, |p| p.offered.len());
         let Some(p) = &mut self.panel else {
             return;
         };
@@ -1595,6 +1902,7 @@ impl CalendarView {
             }
             Some(PanelList::Color(at)) => Some(PanelList::Color(step(at, EVENT_COLORS.len() + 1))),
             Some(PanelList::Repeat(at)) => Some(PanelList::Repeat(step(at, Repeat::ALL.len()))),
+            Some(PanelList::Call(at)) => Some(PanelList::Call(step(at, offers))),
             None => None,
         };
         cx.notify();
@@ -1617,6 +1925,10 @@ impl CalendarView {
             PanelList::Repeat(at) => {
                 PanelAction::Repeat(Repeat::ALL[at.min(Repeat::ALL.len() - 1)])
             }
+            PanelList::Call(at) => match self.panel.as_ref().and_then(|p| p.offered.get(at)) {
+                Some(choice) => PanelAction::Call(*choice),
+                None => return,
+            },
         };
         self.panel_action(action, window, cx);
     }
@@ -1639,6 +1951,58 @@ impl CalendarView {
     }
 }
 
+const TEAMS_DROPPED: &str =
+    "the Teams meeting was not added: the event was changed meanwhile; E J again";
+
+const TEAMS_BUSY: &str = "a Teams meeting is being made already; try again when it is there";
+
+/// A Teams meeting being made for an event that exists.
+pub struct TeamsPending {
+    seq: u64,
+    pub key: EventKey,
+    /// The call the event had when it was asked for.
+    had: Option<calls::Current>,
+}
+
+/// An event's JSON was read (not the empty one of an event not stored).
+fn is_event(raw: Option<&Value>) -> bool {
+    raw.is_some_and(|r| r.get("id").is_some())
+}
+
+fn place_of(d: &Details) -> calls::Place<'_> {
+    calls::Place {
+        location: &d.location,
+        description: &d.description,
+        conference: d.conference || d.conference_pending,
+    }
+}
+
+/// A field edit that changes the call; its undo is the original of each
+/// field it touches.
+fn call_edit(raw: &Value, changes: Value, intent: Intent) -> FieldEdit {
+    let undo = changes
+        .as_object()
+        .map(|o| {
+            o.keys()
+                .map(|k| (k.clone(), raw.get(k).cloned().unwrap_or(Value::Null)))
+                .collect()
+        })
+        .map(Value::Object)
+        .unwrap_or(Value::Null);
+    FieldEdit {
+        changes,
+        undo,
+        shown: Shown::Fields {
+            summary: None,
+            color_id: None,
+        },
+        series_rule: false,
+        asks_notify: false,
+        detail: None,
+        call: Some(intent),
+    }
+}
+
 /// The same key again this soon, never let go, is held down.
 const HELD: std::time::Duration = std::time::Duration::from_millis(700);
 
@@ -1647,7 +2011,9 @@ const HELD: std::time::Duration = std::time::Duration::from_millis(700);
 pub enum PanelAction {
     Busy,
     Visibility,
-    Meet,
+    /// The list of calls (`E J`).
+    CallList,
+    Call(CallChoice),
     AllDay,
     RemoveGuest(usize),
     ToggleOptional(usize),
@@ -2129,7 +2495,14 @@ pub fn render(
     let mut call = section(&p);
     call = match (&d.join, d.conference_pending) {
         (Some(url), _) => {
-            let service = calzero::view::panel::call_service(url).unwrap_or("Video call");
+            let service = view
+                .calls
+                .links
+                .iter()
+                .find(|l| l.url == *url)
+                .map(|l| l.name.clone())
+                .or_else(|| calzero::view::panel::call_service(url).map(str::to_owned))
+                .unwrap_or_else(|| "Video call".into());
             let code = calzero::view::panel::meeting_code(url);
             call.child(line(
                 &p,
@@ -2145,9 +2518,9 @@ pub fn render(
                     .child(primary(&p, "Join", cx, |v, w, cx| {
                         v.panel_action(PanelAction::Join, w, cx)
                     }))
-                    .when(d.conference && editable, |e| {
+                    .when(view.call_now().is_some() && editable, |e| {
                         e.child(icon_button(&p, "x", cx, |v, w, cx| {
-                            v.panel_action(PanelAction::Meet, w, cx)
+                            v.panel_action(PanelAction::Call(CallChoice::Remove), w, cx)
                         }))
                     }),
             ))
@@ -2164,11 +2537,25 @@ pub fn render(
             &p,
             "video",
             "J",
-            chip(&p, "Add Google Meet".into(), cx, |v, w, cx| {
-                v.panel_action(PanelAction::Meet, w, cx)
+            chip(&p, "Add a call".into(), cx, |v, w, cx| {
+                v.panel_action(PanelAction::CallList, w, cx)
             }),
         )),
     };
+    if let Some(PanelList::Call(at)) = panel.picker {
+        call = call.child(list(
+            &p,
+            panel
+                .offered
+                .iter()
+                .map(|c| match c {
+                    CallChoice::Add(provider) => view.calls.name(*provider),
+                    CallChoice::Remove => "Remove the call".into(),
+                })
+                .collect(),
+            at,
+        ));
+    }
     col = col.child(call);
 
     // The agenda (the description), then where and the links.

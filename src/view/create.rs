@@ -12,6 +12,7 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
 use serde_json::{Value, json};
 
+use super::calls::Calls;
 use super::clock::{Clock, Typed, read};
 use super::panel::{Repeat, Visibility, link_added, reminders_from};
 use super::prefs::CallProvider;
@@ -461,18 +462,31 @@ pub enum Call {
     None,
     Meet,
     Teams,
+    /// A link of the user's own.
+    Link(u32),
+}
+
+impl From<CallProvider> for Call {
+    fn from(p: CallProvider) -> Self {
+        match p {
+            CallProvider::Meet => Call::Meet,
+            CallProvider::Teams => Call::Teams,
+            CallProvider::Link(id) => Call::Link(id),
+        }
+    }
 }
 
 impl Call {
-    /// The next one by key: the call the settings prefer, the other one,
-    /// none, and round; only those that can be had.
-    pub fn next(self, preferred: CallProvider, meet: bool, teams: bool) -> Call {
-        let order = match preferred {
-            CallProvider::Meet => [Call::None, Call::Meet, Call::Teams],
-            CallProvider::Teams => [Call::None, Call::Teams, Call::Meet],
-        };
+    /// The next one by key: the preferred call, the others, none, and
+    /// round; only those that can be had.
+    pub fn next(self, calls: &Calls, preferred: CallProvider, meet: bool, teams: bool) -> Call {
+        let mut providers = calls.providers();
+        providers.sort_by_key(|p| *p != preferred);
+        let order: Vec<Call> = std::iter::once(Call::None)
+            .chain(providers.into_iter().map(Call::from))
+            .collect();
         let can = |c: &Call| match c {
-            Call::None => true,
+            Call::None | Call::Link(_) => true,
             Call::Meet => meet,
             Call::Teams => teams,
         };
@@ -484,10 +498,10 @@ impl Call {
     }
 }
 
-/// `body` with the Teams join link: in its location when that is empty,
+/// `body` with a call's link (Teams, the user's own): in its location when that is empty,
 /// else on a line of its own after the description. Nothing that was typed
 /// is replaced.
-pub fn with_teams(body: &mut Value, join: &str) {
+pub fn with_call_link(body: &mut Value, join: &str) {
     let text = |name: &str| body[name].as_str().unwrap_or_default().trim().to_owned();
     if text("location").is_empty() {
         body["location"] = json!(join);
@@ -1183,7 +1197,7 @@ mod tests {
         let round = |p, meet, teams| {
             let mut c = Call::None;
             [(); 3].map(|()| {
-                c = c.next(p, meet, teams);
+                c = c.next(&Calls::default(), p, meet, teams);
                 c
             })
         };
@@ -1194,23 +1208,32 @@ mod tests {
         assert_eq!(round(P::Meet, false, true), [Teams, None, Teams]);
         assert_eq!(round(P::Meet, false, false), [None, None, None]);
         // One that cannot be had any more still leads on.
-        assert_eq!(Teams.next(P::Teams, false, false), None);
+        assert_eq!(Teams.next(&Calls::default(), P::Teams, false, false), None);
+        // The user's own links too, the preferred one first.
+        let mut calls = Calls::default();
+        calls
+            .put_link(Option::None, "Room", "https://a.example/1")
+            .unwrap();
+        let id = calls.links[0].id;
+        assert_eq!(None.next(&calls, P::Link(id), true, false), Link(id));
+        assert_eq!(Link(id).next(&calls, P::Link(id), true, false), Meet);
+        assert_eq!(Meet.next(&calls, P::Meet, true, false), Link(id));
     }
 
     #[test]
     fn a_teams_link_never_replaces_a_place() {
         let join = "https://teams.microsoft.com/l/meetup-join/abc";
         let mut body = json!({"summary": "X"});
-        with_teams(&mut body, join);
+        with_call_link(&mut body, join);
         assert_eq!(body, json!({"summary": "X", "location": join}));
         let mut body = json!({"location": "Rudolfinum", "description": "Agenda"});
-        with_teams(&mut body, join);
+        with_call_link(&mut body, join);
         assert_eq!(body["location"], "Rudolfinum");
         assert_eq!(body["description"], format!("Agenda\n{join}"));
         // Nor any call link that was typed.
         let old = "https://teams.microsoft.com/l/meetup-join/old";
         let mut body = json!({"location": "https://zoom.us/j/9", "description": old});
-        with_teams(&mut body, join);
+        with_call_link(&mut body, join);
         assert_eq!(body["location"], "https://zoom.us/j/9");
         assert_eq!(body["description"], format!("{old}\n{join}"));
     }

@@ -5,6 +5,7 @@
 
 use jiff::civil::Weekday;
 
+use super::calls::Calls;
 use super::clock::Clock;
 use super::prefs::{
     AutoMeet, BarAhead, CallProvider, DEFAULT_LENGTHS, MeetingAlert, Prefs, SNOOZES, TRIMS, Theme,
@@ -269,6 +270,8 @@ impl Row {
             Row::CallProvider => match p.call_provider {
                 CallProvider::Meet => "Google Meet",
                 CallProvider::Teams => "Microsoft Teams",
+                // Its name is the window's to fill in.
+                CallProvider::Link(_) => "A link of yours",
             }
             .into(),
             Row::AutoMeet => match p.auto_meet {
@@ -302,9 +305,9 @@ impl Row {
             Row::StartLate | Row::EndEarly => {
                 Some("A new event with guests is trimmed so meetings don't run back to back.")
             }
-            Row::CallProvider => {
-                Some("Which call E J adds to a meeting. Teams needs a Microsoft account below.")
-            }
+            Row::CallProvider => Some(
+                "The call E J offers first. An account or a calendar (Calendars) can prefer another.",
+            ),
             Row::AutoMeet => Some("A new event gets Google Meet when its first guest is added."),
             Row::MicrosoftAccount => {
                 Some("A Microsoft 365 account, so E J can create Microsoft Teams meetings.")
@@ -408,7 +411,8 @@ impl Row {
                 Effect::Stored
             }
             Row::CallProvider => {
-                p.call_provider = cycle(&CallProvider::ALL, p.call_provider, forward, 0);
+                // The window goes through the user's own links too.
+                p.call_provider = Calls::default().step_provider(p.call_provider, forward);
                 Effect::Stored
             }
             Row::AutoMeet => {

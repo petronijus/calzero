@@ -804,9 +804,14 @@ only links to in Google (a calendar's default reminders) is edited here.
   Meet or Microsoft Teams) in Settings › Conferencing, with Google Meet's
   auto-add kept; `E J` uses the chosen provider. The Microsoft account is
   connected or disconnected from the same section.
-  - [ ] Still open: custom-link providers (a name and a URL), and a
+  - [x] Custom-link providers (a name and a URL), and a
     default per account and per calendar; a provider picker on `E J`
-    instead of one default.
+    instead of one default (done 2026-11-24: `view::calls`; a calendar's
+    default before its account's before the general one; a swap is one
+    patch; only the exact stored address counts as a call).
+  - [ ] Manual run of custom links on a test calendar: `E J` adds one to
+    a timed event, swaps it for Google Meet and removes it; a 412 shows
+    as a conflict; no guest is e-mailed unasked.
 - [x] **Microsoft Teams through Microsoft Graph** (done 2026-11-21): a
   Microsoft 365 account connected with PKCE + loopback (the shared
   `oauth` core, as Google), the refresh token in the keyring

@@ -76,6 +76,9 @@ pub struct FieldEdit {
     pub asks_notify: bool,
     /// What the question says it does beyond the title ("Invite …").
     pub detail: Option<String>,
+    /// A change of the call: worked out again on the fields it goes to (a
+    /// series' own).
+    pub call: Option<calzero::view::calls::Intent>,
 }
 
 /// One write, prepared: to take a change back (`Ctrl+Z`), or a delete
@@ -397,6 +400,10 @@ impl CalendarView {
         send: SendUpdates,
         cx: &mut Context<Self>,
     ) {
+        if edit.call == Some(calzero::view::calls::Intent::Teams) {
+            self.teams_first(plan, edit, None, send, cx);
+            return;
+        }
         let since = self.next_request;
         let mut undo = Vec::new();
         for (key, o, t) in plan {
@@ -415,7 +422,7 @@ impl CalendarView {
                 cx,
             );
             if sent {
-                self.panel_patched(&key, &edit.changes);
+                self.panel_patched(&key, &edit.changes, cx);
                 undo.push(Planned {
                     key,
                     cal: t.cal,

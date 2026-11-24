@@ -11,10 +11,15 @@
 //! colour, default calendar, and the reminders its events get by default,
 //! typed as in an event (`10m, 1h email`, `none`) and sent to Google
 //! (`calendarList.patch`) by `Enter`. `Esc` goes back to the list.
+//!
+//! Conferencing goes on, under its preferences, with the call each account
+//! prefers and the user's own call links: `Enter` edits one (a name, then
+//! an address; `Enter` saves), `Delete` removes it.
 
 use calzero::store::CalendarKey;
 use calzero::view::color::next_in_palette;
 use calzero::view::panel::default_reminders_text;
+use calzero::view::prefs::CallProvider;
 use calzero::view::settings::{Effect, Link, Row, Section};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -39,14 +44,44 @@ enum CalendarSetting {
     Colour,
     Default,
     Reminders,
+    Call,
 }
 
-const CALENDAR_SETTINGS: [CalendarSetting; 4] = [
+const CALENDAR_SETTINGS: [CalendarSetting; 5] = [
     CalendarSetting::Shown,
     CalendarSetting::Colour,
     CalendarSetting::Default,
     CalendarSetting::Reminders,
+    CalendarSetting::Call,
 ];
+
+/// A row of the Conferencing section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CallRow {
+    Pref(Row),
+    /// The call an account prefers.
+    Account(String),
+    Link(u32),
+    AddLink,
+}
+
+fn call_rows(view: &CalendarView) -> Vec<CallRow> {
+    let mut rows: Vec<CallRow> = Section::Conferencing
+        .rows()
+        .iter()
+        .map(|r| CallRow::Pref(*r))
+        .collect();
+    let mut accounts: Vec<String> = Vec::new();
+    for r in &view.snapshot.rows {
+        if !accounts.contains(&r.account) {
+            accounts.push(r.account.clone());
+        }
+    }
+    rows.extend(accounts.into_iter().map(CallRow::Account));
+    rows.extend(view.calls.links.iter().map(|l| CallRow::Link(l.id)));
+    rows.push(CallRow::AddLink);
+    rows
+}
 
 /// The open dialog.
 pub struct SettingsDialog {
@@ -61,14 +96,18 @@ pub struct SettingsDialog {
     pub reminders: Entity<InputState>,
     /// What the last change of a calendar said (an error, a note).
     pub message: Option<String>,
+    /// The call link being typed: a new one (`Some(None)`) or that one.
+    pub link: Option<Option<u32>>,
+    pub link_name: Entity<InputState>,
+    pub link_url: Entity<InputState>,
     pub focus: FocusHandle,
     back: FocusHandle,
-    _subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl super::motion::Leave for SettingsDialog {
     fn leave(&mut self) {
-        self._subscription = Subscription::new(|| {});
+        self._subscriptions.clear();
     }
 }
 
@@ -94,6 +133,7 @@ impl CalendarView {
             s.section = section;
             s.at = 0;
             s.calendar = None;
+            s.link = None;
             s.message = None;
             window.focus(&s.focus.clone(), cx);
             cx.notify();
@@ -113,6 +153,20 @@ impl CalendarView {
                 v.settings_save_reminders(window, cx);
             }
         });
+        let link_name = cx.new(|cx| InputState::new(window, cx).placeholder("Name, Enter"));
+        let link_url =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://… · Enter saves"));
+        let name_sub = cx.subscribe_in(&link_name, window, |v, _, e: &InputEvent, window, cx| {
+            if let (InputEvent::PressEnter { .. }, Some(s)) = (e, &v.settings) {
+                let url = s.link_url.clone();
+                url.update(cx, |f, cx| f.focus(window, cx));
+            }
+        });
+        let url_sub = cx.subscribe_in(&link_url, window, |v, _, e: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = e {
+                v.settings_save_link(window, cx);
+            }
+        });
         window.focus(&focus, cx);
         self.settings = Some(SettingsDialog {
             section,
@@ -121,9 +175,12 @@ impl CalendarView {
             calendar_at: 0,
             reminders,
             message: None,
+            link: None,
+            link_name,
+            link_url,
             focus,
             back,
-            _subscription: sub,
+            _subscriptions: vec![sub, name_sub, url_sub],
         });
         cx.notify();
     }
@@ -150,6 +207,9 @@ impl CalendarView {
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(s) = &mut self.settings {
             if !s.focus.is_focused(window) {
+                // What was typed of a link is let go.
+                s.link = None;
+                s.message = None;
                 window.focus(&s.focus.clone(), cx);
                 cx.notify();
                 return;
@@ -173,6 +233,7 @@ impl CalendarView {
             s.section = s.section.step(forward);
             s.at = 0;
             s.calendar = None;
+            s.link = None;
             s.message = None;
             cx.notify();
         }
@@ -186,6 +247,7 @@ impl CalendarView {
         match (s.section, s.calendar) {
             (Section::Calendars, Some(_)) => CALENDAR_SETTINGS.len(),
             (Section::Calendars, None) => self.snapshot.rows.len(),
+            (Section::Conferencing, _) => call_rows(self).len(),
             (section, _) => section.rows().len(),
         }
     }
@@ -238,6 +300,12 @@ impl CalendarView {
             }
             return;
         }
+        if section == Section::Conferencing
+            && let Some(row) = call_rows(self).get(at).cloned()
+            && self.call_row_change(row, forward, window, cx)
+        {
+            return;
+        }
         let Some(row) = section.rows().get(at).copied() else {
             return;
         };
@@ -270,6 +338,126 @@ impl CalendarView {
             }
         }
         self.prefs_changed(cx);
+    }
+
+    /// A change of a Conferencing row that is not only a preference; `false`
+    /// when it is.
+    fn call_row_change(
+        &mut self,
+        row: CallRow,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match row {
+            CallRow::Pref(Row::CallProvider) => {
+                let now = self.calls.standing(self.prefs.call_provider);
+                self.prefs.call_provider = self.calls.step_provider(now, forward);
+                self.prefs_changed(cx);
+            }
+            CallRow::Pref(_) => return false,
+            CallRow::Account(account) => {
+                let next = self.calls.step(self.calls.of_account(&account), forward);
+                self.change_calls(|c| c.set_account(&account, next), cx);
+            }
+            CallRow::Link(id) if forward => self.settings_edit_link(Some(id), window, cx),
+            CallRow::AddLink if forward => self.settings_edit_link(None, window, cx),
+            CallRow::Link(_) | CallRow::AddLink => {}
+        }
+        true
+    }
+
+    /// Changes the call links or defaults and stores them, off the UI
+    /// thread. Before the store is open nothing changes: what it holds is
+    /// not known yet.
+    fn change_calls(
+        &mut self,
+        change: impl FnOnce(&mut calzero::view::calls::Calls),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(library) = self.library.clone() else {
+            self.ms_message("The calendar is still opening.", cx);
+            return false;
+        };
+        change(&mut self.calls);
+        library.want_calls(self.calls.clone());
+        self.save_settings(cx);
+        // An open event's call may be one of these.
+        if let Some(p) = &mut self.panel
+            && let Some(raw) = &p.raw
+        {
+            p.details = calzero::view::panel::Details::with_links(raw, &self.calls.links);
+        }
+        cx.notify();
+        true
+    }
+
+    /// The fields of link `id`, or of a new one.
+    fn settings_edit_link(&mut self, id: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, url) = id
+            .and_then(|id| self.calls.link(id))
+            .map(|l| (l.name.clone(), l.url.clone()))
+            .unwrap_or_default();
+        if let Some(s) = &mut self.settings {
+            s.link = Some(id);
+            s.message = None;
+            let (name_field, url_field) = (s.link_name.clone(), s.link_url.clone());
+            url_field.update(cx, |f, cx| f.set_value(url, window, cx));
+            name_field.update(cx, |f, cx| {
+                f.set_value(name, window, cx);
+                f.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// `Enter` in the link's address.
+    fn settings_save_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, name, url)) = self.settings.as_ref().and_then(|s| {
+            Some((
+                s.link?,
+                s.link_name.read(cx).value().to_string(),
+                s.link_url.read(cx).value().to_string(),
+            ))
+        }) else {
+            return;
+        };
+        let mut said = Ok(());
+        if !self.change_calls(|c| said = c.put_link(id, &name, &url), cx) {
+            return;
+        }
+        if let Some(s) = &mut self.settings {
+            s.message = said.as_ref().err().cloned();
+            if said.is_ok() {
+                s.link = None;
+                window.focus(&s.focus.clone(), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// `Delete` on a call link's row.
+    pub(super) fn settings_remove(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self
+            .settings
+            .as_ref()
+            .filter(|s| s.section == Section::Conferencing)
+            .map(|s| s.at)
+        else {
+            return;
+        };
+        if let Some(CallRow::Link(id)) = call_rows(self).get(at) {
+            let id = *id;
+            let was = self.calls.link(id).cloned();
+            if self.change_calls(|c| c.remove_link(id), cx)
+                && let Some(was) = was
+            {
+                if let Some(s) = &mut self.settings {
+                    s.link = None;
+                }
+                self.ms_message(format!("{} ({}) was removed.", was.name, was.url), cx);
+            }
+        }
     }
 
     /// Enter on the Microsoft account row: connect an account, or disconnect
@@ -448,6 +636,14 @@ impl CalendarView {
                 }
                 cx.notify();
             }
+            Some(CalendarSetting::Call) => {
+                let now = self.calls.of_calendar(&row.account, &row.calendar_id);
+                let mut next = self.calls.step(now, forward);
+                if next == Some(CallProvider::Meet) && !row.allows_meet {
+                    next = self.calls.step(next, forward);
+                }
+                self.change_calls(|c| c.set_calendar(&row.account, &row.calendar_id, next), cx);
+            }
             None => {}
         }
     }
@@ -543,9 +739,14 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
     let body = match (s.section, s.calendar) {
         (Section::Calendars, Some(key)) => calendar_page(view, s, key, &p, cx),
         (Section::Calendars, None) => calendar_list(view, s, &p, cx),
+        (Section::Conferencing, _) => calls_page(view, s, &p, cx),
         (section, _) => rows_page(view, s, section, &p, cx),
     };
-    let keys = if s.calendar.is_some() {
+    let keys = if s.link.is_some() {
+        "Enter goes on and saves · Esc lets go"
+    } else if s.section == Section::Conferencing {
+        "↑↓ choose · ←→ or Enter change · Delete removes a link · Tab or 1–7 section · Esc closes"
+    } else if s.calendar.is_some() {
         "↑↓ choose · ←→ or Enter change · Esc back to the calendars"
     } else {
         "↑↓ choose · ←→ or Enter change · Tab or 1–7 section · Esc closes"
@@ -719,6 +920,84 @@ fn rows_page(
         })
 }
 
+/// Conferencing: its preferences, the accounts' calls, the user's links.
+fn calls_page(
+    view: &CalendarView,
+    s: &SettingsDialog,
+    p: &Palette,
+    cx: &mut Context<CalendarView>,
+) -> Div {
+    let section = Section::Conferencing;
+    let rows = call_rows(view)
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let (label, value, hint) = match &row {
+                CallRow::Pref(row) => (row.label().to_owned(), row_value(view, *row), row.hint()),
+                CallRow::Account(account) => (
+                    account.clone(),
+                    match view.calls.of_account(account) {
+                        Some(c) => view.calls.name(c),
+                        None => "The default call".into(),
+                    },
+                    None,
+                ),
+                CallRow::Link(id) => {
+                    let link = view.calls.link(*id);
+                    (
+                        link.map(|l| l.name.clone()).unwrap_or_default(),
+                        link.map(|l| l.url.clone()).unwrap_or_default(),
+                        None,
+                    )
+                }
+                CallRow::AddLink => (
+                    "Add a call link".into(),
+                    "Enter".into(),
+                    Some("A name and an address of your own, as a Zoom room: E J offers it too."),
+                ),
+            };
+            let edited = match (&row, s.link) {
+                (CallRow::Link(id), Some(Some(e))) => *id == e,
+                (CallRow::AddLink, Some(None)) => true,
+                _ => false,
+            };
+            let line = row_line(("settings-call", i), label, value, hint, i == s.at, p)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |v, _, w, cx| {
+                        cx.stop_propagation();
+                        if let Some(s) = &mut v.settings {
+                            s.at = i;
+                        }
+                        v.settings_change(true, w, cx);
+                    }),
+                );
+            div().child(line).when(edited, |e| {
+                e.child(
+                    div()
+                        .key_context(SETTINGS_FIELD_CONTEXT)
+                        .pl(px(182.0))
+                        .py_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(Input::new(&s.link_name))
+                        .child(Input::new(&s.link_url)),
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(heading(section.title(), section.description(), p))
+        .children(rows)
+        .when_some(s.message.clone(), |e, m| {
+            e.child(div().pt_2().text_color(p.foreground).child(m))
+        })
+}
+
 /// A row's value, with the live connection state filled in for the Microsoft
 /// account row (which the library-side [`Row::value`] cannot know).
 fn row_value(view: &CalendarView, row: Row) -> String {
@@ -728,6 +1007,9 @@ fn row_value(view: &CalendarView, row: Row) -> String {
             None if view.ms_busy => "Working…".to_owned(),
             None => "Not connected · Enter to connect".to_owned(),
         },
+        Row::CallProvider => view
+            .calls
+            .name(view.calls.standing(view.prefs.call_provider)),
         _ => row.value(&view.prefs),
     }
 }
@@ -848,6 +1130,15 @@ fn calendar_page(
                     "What its events with \"default\" reminders get. 10m, 1h email, 1d, \
                      none · Enter saves at Google",
                 ),
+            ),
+            CalendarSetting::Call => (
+                "Default call",
+                match view.calls.of_calendar(&row.account, &row.calendar_id) {
+                    Some(c) => view.calls.name(c),
+                    None => "Its account's".into(),
+                }
+                .into_any_element(),
+                Some("The call E J offers first for its events."),
             ),
         };
         div()

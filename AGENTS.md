@@ -112,7 +112,7 @@ src/view/      views' logic without a window: periods (hidden days), occurrences
                (snapping, default calendar, the insert body), selection,
                edits (the copy a change goes to, times, series cuts) and the
                event panel's fields, the agenda list, 12/24-hour clock,
-               the command list, quick-add parsing and event search, motion (durations,
+               the command list, quick-add parsing and event search, calls (call links, defaults per account and calendar, what `E J` offers and changes), motion (durations,
                placement and exit progress of overlays), smooth scrolling (glide.rs), the settings' sections
                and rows (settings.rs)
 src/main.rs    entry point; starts the GPUI app in src/ui/

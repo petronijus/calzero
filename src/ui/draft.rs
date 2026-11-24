@@ -760,13 +760,16 @@ impl CalendarView {
             .and_then(|d| self.row(d.calendar))
             .is_some_and(|r| r.allows_meet);
         let teams = self.microsoft.is_some();
-        let preferred = self.prefs.call_provider;
+        let Some(cal) = self.draft.as_ref().map(|d| d.calendar) else {
+            return;
+        };
+        let preferred = self.preferred_call(cal);
         let Some(d) = &mut self.draft else {
             return;
         };
         match switch {
             DraftSwitch::Call => {
-                let next = call.next(preferred, meet, teams);
+                let next = call.next(&self.calls, preferred, meet, teams);
                 d.call = Some(next);
                 // Not the one the settings prefer: why.
                 d.error = match preferred {
@@ -1105,30 +1108,29 @@ pub fn panel(
             .flex_wrap()
             .gap_1()
             .children(
-                [
-                    (Call::Meet, "Google Meet", allows_meet),
-                    (
-                        Call::Teams,
-                        "Microsoft Teams",
-                        view.ms_ops.configured() || call == Call::Teams,
-                    ),
-                ]
-                .into_iter()
-                .filter(|(_, _, offered)| *offered)
-                .map(|(c, name, _)| {
-                    chip(
-                        &p,
-                        if c == call {
-                            format!("With {name}  ×")
-                        } else {
-                            format!("Add {name}")
-                        },
-                        cx,
-                        move |v, _, cx| v.draft_switch(DraftSwitch::ThisCall(c), cx),
-                    )
-                    .when(c == call, |e| e.bg(p.selection))
-                    .debug_selector(move || format!("draft-call-{c:?}"))
-                }),
+                view.calls
+                    .providers()
+                    .into_iter()
+                    .map(|provider| (Call::from(provider), view.calls.name(provider)))
+                    .filter(|(c, _)| match c {
+                        Call::Meet => allows_meet,
+                        Call::Teams => view.ms_ops.configured() || call == Call::Teams,
+                        _ => true,
+                    })
+                    .map(|(c, name)| {
+                        chip(
+                            &p,
+                            if c == call {
+                                format!("With {name}  ×")
+                            } else {
+                                format!("Add {name}")
+                            },
+                            cx,
+                            move |v, _, cx| v.draft_switch(DraftSwitch::ThisCall(c), cx),
+                        )
+                        .when(c == call, |e| e.bg(p.selection))
+                        .debug_selector(move || format!("draft-call-{c:?}"))
+                    }),
             )
             .when(!allows_meet, |e| {
                 e.child(

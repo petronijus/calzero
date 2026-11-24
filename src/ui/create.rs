@@ -405,6 +405,19 @@ impl CalendarView {
     ) -> bool {
         let call = self.call_for(calendar, call, !guests.is_empty());
         // Said before any question is asked.
+        let link = match call {
+            Call::Link(id) => match self.calls.link(id) {
+                Some(l) => Some(l.url.clone()),
+                None => {
+                    self.status
+                        .write_errors
+                        .insert("event", "that call link was removed".into());
+                    cx.notify();
+                    return false;
+                }
+            },
+            _ => None,
+        };
         if call == Call::Teams && self.microsoft.is_none() {
             self.status.write_errors.insert("event", NO_TEAMS.into());
             cx.notify();
@@ -425,6 +438,9 @@ impl CalendarView {
         if let Some(id) = request {
             body["conferenceData"] =
                 calzero::view::panel::meet_added(&id)["conferenceData"].clone();
+        }
+        if let Some(url) = link {
+            create::with_call_link(&mut body, &url);
         }
         let meeting = NewMeeting {
             calendar,
@@ -533,7 +549,7 @@ impl CalendarView {
             }
         };
         if let WriteOp::Insert { body } = &mut write.op {
-            create::with_teams(body, &join);
+            create::with_call_link(body, &join);
         }
         self.pending[at].waits = false;
         // The account may have signed out meanwhile. (The meeting made is

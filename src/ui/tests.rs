@@ -5439,7 +5439,7 @@ fn e_j_with_teams_creates_a_meeting_and_puts_its_link_in(cx: &mut TestAppContext
     let mine = at_hour(&mut h, "2026-11-16", 9.5);
     h.cx.simulate_click(mine, gpui::Modifiers::none());
     h.keys("enter");
-    h.keys("e j");
+    h.keys("e j enter");
     let w = next_write(&mut h);
     let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
         panic!("a patch")
@@ -5464,7 +5464,7 @@ fn e_j_with_teams_but_no_account_asks_to_connect(cx: &mut TestAppContext) {
     let mine = at_hour(&mut h, "2026-11-16", 9.5);
     h.cx.simulate_click(mine, gpui::Modifiers::none());
     h.keys("enter");
-    h.keys("e j");
+    h.keys("e j enter");
     h.cx.run_until_parked();
     assert!(h.commands.try_recv().is_err(), "nothing is sent to Google");
     assert!(
@@ -5475,6 +5475,292 @@ fn e_j_with_teams_but_no_account_asks_to_connect(cx: &mut TestAppContext) {
             .is_some_and(|m| m.contains("Microsoft"))),
         "a notice points to Settings › Conferencing"
     );
+}
+
+const ROOM: &str = "https://acme.example/room/1";
+
+/// A call link made in the settings, from the keyboard.
+fn add_room(h: &mut Harness) -> calzero::view::prefs::CallProvider {
+    // The last row of Conferencing adds one.
+    h.keys("g m up enter");
+    h.cx.simulate_input("Room");
+    h.keys("enter");
+    h.cx.simulate_input("http://plain.example");
+    h.keys("enter");
+    assert!(h.read(|v| v.settings.as_ref().unwrap().message.is_some()));
+    h.keys("secondary-a");
+    h.cx.simulate_input(ROOM);
+    h.keys("enter");
+    let link = h.read(|v| v.calls.links[0].clone());
+    assert_eq!((link.name.as_str(), link.url.as_str()), ("Room", ROOM));
+    assert!(
+        h.setting("conferencing.calls")
+            .is_some_and(|s| s.contains(ROOM))
+    );
+    h.keys("escape");
+    assert!(h.read(|v| v.settings.is_none()));
+    calzero::view::prefs::CallProvider::Link(link.id)
+}
+
+#[gpui::test]
+fn a_call_link_is_offered_by_e_j_joined_swapped_and_removed(cx: &mut TestAppContext) {
+    use calzero::view::calls::CallChoice;
+    use calzero::view::prefs::CallProvider::Meet;
+    let mut h = open(cx);
+    let room = add_room(&mut h);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("e j");
+    assert!(
+        h.commands.try_recv().is_err(),
+        "opening the list sends nothing"
+    );
+    let offers = h.read(|v| v.call_offers());
+    assert_eq!(offers[0], CallChoice::Add(Meet));
+    let at = offers
+        .iter()
+        .position(|c| *c == CallChoice::Add(room))
+        .unwrap();
+    for _ in 0..at {
+        h.keys("down");
+    }
+    h.keys("enter");
+    let w = next_write(&mut h);
+    assert_eq!(patch_changes(&w), &json!({"location": ROOM}));
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
+    assert!(
+        matches!(&w.op, calzero::sync::poller::WriteOp::Patch { etag, .. } if etag.is_some()),
+        "guarded by the version seen"
+    );
+    // The field shows it, so leaving the field takes nothing out again.
+    let shown = h.cx.update(|_, cx| {
+        let p = h.view.read(cx).panel.as_ref().unwrap().location.clone();
+        p.read(cx).value().to_string()
+    });
+    assert_eq!(shown, ROOM);
+    assert_eq!(
+        h.read(|v| v.panel.as_ref().unwrap().details.join.clone())
+            .as_deref(),
+        Some(ROOM)
+    );
+    h.keys("e l escape");
+    assert!(h.commands.try_recv().is_err(), "nothing is written over it");
+    // Swapped for Google Meet in one change.
+    h.keys("e j enter");
+    let w = next_write(&mut h);
+    let changes = patch_changes(&w).clone();
+    assert_eq!(changes["location"], "");
+    assert!(changes["conferenceData"]["createRequest"].is_object());
+    // And removed: the last choice.
+    let n = h.read(|v| v.call_offers().len());
+    h.keys("e j");
+    for _ in 0..n {
+        h.keys("down");
+    }
+    h.keys("enter");
+    let w = next_write(&mut h);
+    assert_eq!(patch_changes(&w), &json!({"conferenceData": null}));
+}
+
+#[gpui::test]
+fn a_calendar_and_an_account_prefer_their_own_call(cx: &mut TestAppContext) {
+    use calzero::view::create::Call;
+    use calzero::view::prefs::CallProvider::{Meet, Teams};
+    let mut h = open(cx);
+    let room = add_room(&mut h);
+    let id = match room {
+        calzero::view::prefs::CallProvider::Link(id) => id,
+        _ => unreachable!(),
+    };
+    let cal = h.keys[0];
+    assert_eq!(h.read(|v| v.preferred_call(cal)), Meet);
+    // The first account: the row after the three preferences.
+    h.keys("g m down down down right right");
+    h.keys("escape");
+    assert_eq!(h.read(|v| v.preferred_call(cal)), Teams);
+    // The calendar's own, the last of its rows, wins.
+    h.cx.update(|w, cx| {
+        h.view
+            .update(cx, |v, cx| v.open_calendar_settings(cal, w, cx))
+    });
+    h.keys("up left escape escape");
+    assert_eq!(h.read(|v| v.preferred_call(cal)), room);
+    // A new event's first call by key is it, and goes out with it.
+    h.keys("c");
+    h.cx.simulate_input("Sync");
+    h.keys("alt-j");
+    assert_eq!(h.read(|v| v.draft_call()), Call::Link(id));
+    h.keys("ctrl-enter");
+    let insert = next_insert(&mut h);
+    assert_eq!(body(&insert)["location"], ROOM);
+    assert!(body(&insert).get("conferenceData").is_none());
+    // Removed in the settings: the account's is next.
+    h.keys("g m up up delete escape");
+    assert!(h.read(|v| v.calls.links.is_empty()));
+    assert_eq!(h.read(|v| v.preferred_call(cal)), Teams);
+}
+
+#[gpui::test]
+fn a_call_for_a_whole_series_keeps_the_series_own_texts(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let ms = with_teams(&mut h, FakeMs::default(), Some("pat@example.com"));
+    let cal = h.keys[0];
+    let mut weekly = timed(
+        "weekly",
+        "2026-11-02T16:00:00+01:00",
+        "2026-11-02T17:00:00+01:00",
+    );
+    weekly["recurrence"] = json!(["RRULE:FREQ=WEEKLY;COUNT=6"]);
+    weekly["start"]["timeZone"] = json!("Europe/Prague");
+    weekly["end"]["timeZone"] = json!("Europe/Prague");
+    weekly["location"] = json!("Hall");
+    weekly["description"] = json!("Series agenda");
+    let mut own = timed(
+        "weekly_20261116T150000Z",
+        "2026-11-16T16:00:00+01:00",
+        "2026-11-16T17:00:00+01:00",
+    );
+    own["recurringEventId"] = json!("weekly");
+    own["originalStartTime"] = json!({"dateTime": "2026-11-16T16:00:00+01:00"});
+    own["location"] = json!("Attic");
+    own["description"] = json!("Only today");
+    h.library.with_store_mut(|s| {
+        s.put_written(cal, weekly).expect("put");
+        s.put_written(cal, own).expect("put");
+    });
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-16", 16.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("e j enter");
+    // Asked first: no meeting is made for a question not answered.
+    assert!(h.read(|v| v.ask.as_ref().is_some_and(|a| a.recurring)));
+    assert!(ms.meetings.borrow().is_empty());
+    h.keys("escape");
+    assert!(ms.meetings.borrow().is_empty() && h.commands.try_recv().is_err());
+    h.keys("e j enter");
+    h.keys("a enter");
+    let w = next_write(&mut h);
+    assert_eq!(w.event_id, "weekly");
+    assert_eq!(
+        patch_changes(&w),
+        &json!({"description": format!("Series agenda\n{JOIN}")})
+    );
+    assert_eq!(ms.meetings.borrow().len(), 1);
+}
+
+#[gpui::test]
+fn a_late_teams_meeting_never_undoes_a_newer_choice(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let (go, held) = async_channel::bounded(1);
+    with_teams(
+        &mut h,
+        FakeMs {
+            held: Some(held),
+            ..FakeMs::default()
+        },
+        Some("pat@example.com"),
+    );
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("e j enter");
+    assert!(h.commands.try_recv().is_err(), "still being made");
+    // Google Meet instead.
+    h.keys("e j down enter");
+    let w = next_write(&mut h);
+    assert!(patch_changes(&w)["conferenceData"]["createRequest"].is_object());
+    go.try_send(()).unwrap();
+    h.cx.run_until_parked();
+    assert!(h.commands.try_recv().is_err(), "the newer choice stands");
+}
+
+#[gpui::test]
+fn a_call_is_not_added_to_an_event_not_read_yet(cx: &mut TestAppContext) {
+    use calzero::view::calls::CallChoice;
+    use calzero::view::prefs::CallProvider::Meet;
+    let mut h = open(cx);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.cx.update(|w, cx| {
+        h.view.update(cx, |v, cx| {
+            v.panel.as_mut().unwrap().raw = Some(json!({}));
+            v.panel_action(
+                super::panel::PanelAction::Call(CallChoice::Add(Meet)),
+                w,
+                cx,
+            );
+        })
+    });
+    h.cx.run_until_parked();
+    assert!(h.commands.try_recv().is_err());
+    assert!(h.read(|v| v.status.write_errors.contains_key("event")));
+}
+
+#[gpui::test]
+fn a_call_is_added_to_the_text_a_sync_brought_meanwhile(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    add_room(&mut h);
+    let cal = h.keys[0];
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("e j down");
+    let raw = h.read(|v| v.panel.as_ref().unwrap().raw.clone().unwrap());
+    let mut theirs = raw.clone();
+    theirs["location"] = json!("Hall");
+    theirs["description"] = json!("Their agenda");
+    theirs["etag"] = json!("\"v9\"");
+    h.library
+        .with_store_mut(|s| s.put_written(cal, theirs).expect("put"));
+    // In the store, not shown yet: nothing goes out.
+    h.keys("enter");
+    assert!(h.commands.try_recv().is_err());
+    assert!(h.read(|v| v.status.write_errors.contains_key("event")));
+    // Shown: on their text, under their version.
+    h.reload();
+    h.keys("e j down enter");
+    let w = next_write(&mut h);
+    assert_eq!(
+        patch_changes(&w),
+        &json!({"description": format!("Their agenda\n{ROOM}")})
+    );
+    assert!(matches!(
+        &w.op,
+        calzero::sync::poller::WriteOp::Patch { etag, .. } if etag.as_deref() == Some("\"v9\"")
+    ));
+}
+
+#[gpui::test]
+fn a_late_teams_meeting_of_a_deleted_series_is_dropped(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let (go, held) = async_channel::bounded(1);
+    with_teams(
+        &mut h,
+        FakeMs {
+            held: Some(held),
+            ..FakeMs::default()
+        },
+        Some("pat@example.com"),
+    );
+    let cal = h.keys[0];
+    let mut weekly = timed(
+        "weekly",
+        "2026-11-02T16:00:00+01:00",
+        "2026-11-02T17:00:00+01:00",
+    );
+    weekly["recurrence"] = json!(["RRULE:FREQ=WEEKLY;COUNT=6"]);
+    weekly["start"]["timeZone"] = json!("Europe/Prague");
+    weekly["end"]["timeZone"] = json!("Europe/Prague");
+    h.store_put(cal, weekly.clone());
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-16", 16.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("e j enter");
+    h.keys("a enter");
+    weekly["status"] = json!("cancelled");
+    h.store_put(cal, weekly);
+    h.reload();
+    go.try_send(()).unwrap();
+    h.cx.run_until_parked();
+    assert!(h.commands.try_recv().is_err(), "nothing for what is gone");
 }
 
 #[gpui::test]

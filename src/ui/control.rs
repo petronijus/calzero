@@ -400,6 +400,7 @@ fn ahead(
         .map_err(|e| format!("cannot read the store: {e}"))?;
     let items = &snapshot.occurrences.items;
     let ahead = upcoming::next(items, now, Span::new().hours(BAR_AHEAD_HOURS));
+    let links = library.call_links();
     let list = ahead
         .into_iter()
         .filter_map(|i| {
@@ -416,7 +417,7 @@ fn ahead(
             }
             let join = raw
                 .as_ref()
-                .and_then(|r| calzero::view::panel::Details::of(r).join);
+                .and_then(|r| calzero::view::panel::Details::with_links(r, &links).join);
             let calendar = snapshot
                 .rows
                 .iter()

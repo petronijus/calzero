@@ -733,6 +733,10 @@ impl CalendarView {
         send: SendUpdates,
         cx: &mut Context<Self>,
     ) {
+        if edit.call == Some(calzero::view::calls::Intent::Teams) {
+            self.teams_first(plan, edit, Some(scope), send, cx);
+            return;
+        }
         let Some(library) = self.library.clone() else {
             return;
         };
@@ -794,6 +798,27 @@ impl CalendarView {
             return;
         };
         let (master, excluded, changed) = (parts.master, parts.cancelled, parts.changed);
+        // A call goes in and out of the series' own texts, not those of the
+        // instance it was chosen on.
+        let on_series = match &edit.call {
+            None => edit.clone(),
+            Some(intent) => match self.series_call(&master, intent) {
+                Ok(changes) => FieldEdit {
+                    changes,
+                    ..edit.clone()
+                },
+                Err(why) => {
+                    self.status
+                        .write_errors
+                        .insert("event", format!("{title} was not changed: {why}"));
+                    return;
+                }
+            },
+        };
+        let edit = &on_series;
+        if edit.call.is_some() {
+            self.panel_call_sent(&key);
+        }
         let master_id = master_id(&t);
         let etag = master
             .get("etag")

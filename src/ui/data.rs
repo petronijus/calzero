@@ -20,6 +20,7 @@ use calzero::ms;
 use calzero::secrets::TokenStore;
 use calzero::store::{self, CalendarKey, Store};
 use calzero::sync::poller;
+use calzero::view::calls::{Calls, CustomLink, KEY_CALLS};
 use calzero::view::color::Rgb;
 use calzero::view::occurrence::{Occurrences, is_shown, occurrences, shown_calendars};
 use calzero::view::period::start_of_day;
@@ -144,6 +145,8 @@ pub struct Library {
     wanted: Arc<Mutex<Option<Prefs>>>,
     /// The time zone list to store next, like `wanted`.
     wanted_zones: Arc<Mutex<Option<Zones>>>,
+    /// The call links and defaults to store next, like `wanted`.
+    wanted_calls: Arc<Mutex<Option<Calls>>>,
     /// Calendar changes to store, oldest first. Each save drains it under
     /// the store's lock, so quick changes land in the order they were made.
     changes: Arc<Mutex<VecDeque<CalendarChange>>>,
@@ -156,6 +159,8 @@ pub struct Opened {
     pub prefs: Prefs,
     /// The stored time zone columns.
     pub zones: Zones,
+    /// The user's call links and the calls accounts and calendars prefer.
+    pub calls: Calls,
     pub poller_store: Store,
     pub accounts: Vec<String>,
     /// The connected Microsoft account (Teams conferencing), if any.
@@ -177,13 +182,16 @@ pub fn open() -> Result<Opened, store::Error> {
         .ok()
         .flatten()
         .filter(|s| !s.is_empty());
+    let calls = Calls::load(views.setting(KEY_CALLS).ok().flatten().as_deref());
     Ok(Opened {
         prefs,
         zones,
+        calls,
         library: Library {
             store: Arc::new(Mutex::new(views)),
             wanted: Arc::new(Mutex::new(None)),
             wanted_zones: Arc::default(),
+            wanted_calls: Arc::default(),
             changes: Arc::default(),
         },
         poller_store,
@@ -213,6 +221,7 @@ impl Library {
             store: Arc::new(Mutex::new(store)),
             wanted: Arc::new(Mutex::new(None)),
             wanted_zones: Arc::default(),
+            wanted_calls: Arc::default(),
             changes: Arc::default(),
         }
     }
@@ -347,6 +356,7 @@ impl Library {
         let until = now
             .checked_add(jiff::Span::new().hours(hours))
             .unwrap_or(now);
+        let links = self.call_links();
         let mut out = Vec::new();
         for o in &snapshot.occurrences.items {
             // An all-day event starts at the start of its day here.
@@ -364,7 +374,7 @@ impl Library {
             };
             let empty = serde_json::Value::Null;
             let defaults = defaults.get(&o.cal).unwrap_or(&empty);
-            let join = calzero::view::panel::Details::of(&raw).join;
+            let join = calzero::view::panel::Details::with_links(&raw, &links).join;
             let timed_call =
                 join.is_some() && matches!(o.time, calzero::event::EventTime::Timed { .. });
             for (at, pops) in calzero::upcoming::plan(&raw, defaults, *start, timed_call, alerts) {
@@ -481,6 +491,23 @@ impl Library {
         }
     }
 
+    /// Marks the call links and defaults, as [`Library::want_zones`].
+    pub fn want_calls(&self, calls: Calls) {
+        if let Ok(mut wanted) = self.wanted_calls.lock() {
+            *wanted = Some(calls);
+        }
+    }
+
+    /// The user's own call links as stored. Blocking.
+    pub fn call_links(&self) -> Vec<CustomLink> {
+        let setting = self
+            .store
+            .lock()
+            .ok()
+            .and_then(|s| s.setting(KEY_CALLS).ok().flatten());
+        Calls::load(setting.as_deref()).links
+    }
+
     /// Stores the preferences and time zones last marked, if any, all at
     /// once. Blocking: call on the background executor.
     pub fn save_wanted(&self) -> Result<(), LoadError> {
@@ -494,6 +521,14 @@ impl Library {
         let mut settings: Vec<(&str, String)> = prefs.map(|p| p.to_settings()).unwrap_or_default();
         if let Some(zones) = zones {
             settings.push((KEY_ZONES, zones.to_setting()));
+        }
+        let calls = self
+            .wanted_calls
+            .lock()
+            .map_err(|_| LoadError::Poisoned)?
+            .take();
+        if let Some(calls) = calls {
+            settings.push((KEY_CALLS, calls.to_setting()));
         }
         if settings.is_empty() {
             return Ok(());

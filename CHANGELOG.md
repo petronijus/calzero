@@ -12,6 +12,13 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ### Added
 
+- Conferencing: call links of your own (a name and an https address,
+  Settings › Conferencing), a default call per account and per calendar,
+  and `E J` opens a list of calls, the preferred one first (`E J Enter`),
+  to add, swap or remove. Join, the meeting alert and the bar know the
+  links too; the form of a new event offers them (`Alt+J`).
+- The location and description fields of an open event show a call put in
+  or taken out, so leaving the field no longer writes the old text back.
 - The event panel docks and floats from the keyboard: `Ctrl+Shift+B`, or
   the command menu. A field being typed in keeps the keyboard.
 - The next or previous period, an arrow, Today and a day picked slide the

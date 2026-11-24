@@ -6,6 +6,7 @@
 pub mod accounts;
 pub mod agenda;
 pub mod art;
+pub mod calls;
 pub mod clock;
 pub mod color;
 pub mod commands;

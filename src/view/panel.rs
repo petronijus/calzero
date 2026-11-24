@@ -12,6 +12,7 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
 use serde_json::{Map, Value, json};
 
+use super::calls::{CustomLink, custom_in};
 use crate::event::EventTime;
 use crate::recurrence::Recurrence;
 
@@ -119,6 +120,11 @@ pub struct Details {
 impl Details {
     /// Read leniently: a field that is missing or odd reads as empty.
     pub fn of(raw: &Value) -> Self {
+        Self::with_links(raw, &[])
+    }
+
+    /// As [`Self::of`]; the user's own call links are calls to join too.
+    pub fn with_links(raw: &Value, links: &[CustomLink]) -> Self {
         let text = |k: &str| {
             raw.get(k)
                 .and_then(Value::as_str)
@@ -177,7 +183,12 @@ impl Details {
             // Anyone can send an event: only a web link is a call to open.
             .filter(|u| u.starts_with("https://"))
             .or_else(|| call_link(&text("location")))
-            .or_else(|| call_link(&text("description")));
+            .or_else(|| call_link(&text("description")))
+            .or_else(|| {
+                custom_in(&text("location"), links)
+                    .or_else(|| custom_in(&text("description"), links))
+                    .map(|l| l.url.clone())
+            });
         let conference_pending = conference
             .and_then(|c| c.get("createRequest"))
             .and_then(|r| r.get("status"))
@@ -358,78 +369,6 @@ pub fn location_link(location: &str) -> Option<String> {
     Some(format!(
         "https://www.google.com/maps/search/?api=1&query={query}"
     ))
-}
-
-/// A Microsoft Teams join link in `text`, if any.
-pub fn teams_link(text: &str) -> Option<String> {
-    let link = call_link(text)?;
-    (call_service(&link) == Some("Microsoft Teams")).then_some(link)
-}
-
-/// The field change that puts a Teams join link into an event, or takes one
-/// out again (`join` is `None`). The link goes into the location while that
-/// is free (empty or already a call link), else onto its own line at the end
-/// of the description, so a physical location is never overwritten. Removing
-/// it clears whichever field held it and leaves the rest intact.
-pub fn teams_call_change(location: &str, description: &str, join: Option<&str>) -> Value {
-    // The location is free only when it is empty or holds nothing but a call
-    // link; a location that mixes an address with a link keeps its address.
-    let trimmed = location.trim();
-    let only_a_call = call_link(location).as_deref() == Some(trimmed);
-    match join {
-        Some(url) => {
-            if trimmed.is_empty() || only_a_call {
-                json!({ "location": url })
-            } else {
-                let body = strip_teams_lines(description);
-                let body = body.trim_end();
-                let joined = if body.is_empty() {
-                    url.to_owned()
-                } else {
-                    format!("{body}\n{url}")
-                };
-                json!({ "description": joined })
-            }
-        }
-        None => {
-            let mut change = serde_json::Map::new();
-            if let Some(url) = teams_link(location) {
-                let left = if only_a_call {
-                    String::new()
-                } else {
-                    strip_call_link(location, &url)
-                };
-                change.insert("location".into(), left.into());
-            }
-            if teams_link(description).is_some() {
-                let left = strip_teams_lines(description).trim_end().to_owned();
-                change.insert("description".into(), left.into());
-            }
-            Value::Object(change)
-        }
-    }
-}
-
-/// `description` without any line that holds a Teams link.
-fn strip_teams_lines(description: &str) -> String {
-    description
-        .lines()
-        .filter(|line| teams_link(line).is_none())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// `text` without `url` and without any separator (`/`, `|`, `·`, …) left
-/// standing alone once it is gone, keeping the words around it.
-fn strip_call_link(text: &str, url: &str) -> String {
-    text.replace(url, " ")
-        .split_whitespace()
-        .filter(|w| {
-            !w.chars()
-                .all(|c| matches!(c, '/' | '|' | ',' | ';' | '-' | '·'))
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// The service a call link belongs to.
@@ -988,61 +927,6 @@ mod tests {
     use super::*;
     use crate::view::clock::Clock;
     use jiff::civil::date;
-
-    #[test]
-    fn a_teams_call_goes_into_a_free_location_or_the_description_and_comes_back_out() {
-        let url = "https://teams.microsoft.com/l/meetup-join/abc";
-        // A free location holds the call.
-        assert_eq!(
-            teams_call_change("", "", Some(url)),
-            json!({ "location": url })
-        );
-        assert_eq!(
-            teams_call_change("  ", "notes", Some(url)),
-            json!({ "location": url })
-        );
-        // A physical location is kept; the call goes to the description.
-        assert_eq!(
-            teams_call_change("Rudolfinum, Praha", "Agenda", Some(url)),
-            json!({ "description": format!("Agenda\n{url}") })
-        );
-        // Adding again replaces the old link rather than stacking it.
-        assert_eq!(
-            teams_call_change(
-                "Rudolfinum",
-                "Agenda\nhttps://teams.microsoft.com/l/meetup-join/old",
-                Some(url)
-            ),
-            json!({ "description": format!("Agenda\n{url}") })
-        );
-        // A location that mixes an address with a call link is kept: the
-        // Teams link goes to the description instead.
-        assert_eq!(
-            teams_call_change("Room 5 / https://zoom.us/j/9", "", Some(url)),
-            json!({ "description": url })
-        );
-        // Removing clears a location that was only the call.
-        assert_eq!(
-            teams_call_change(url, "Agenda", None),
-            json!({ "location": "" })
-        );
-        assert_eq!(
-            teams_call_change("Rudolfinum", &format!("Agenda\n{url}"), None),
-            json!({ "description": "Agenda" })
-        );
-        // Removing a Teams link from a mixed location keeps the address.
-        assert_eq!(
-            teams_call_change(&format!("Room 5 / {url}"), "", None),
-            json!({ "location": "Room 5" })
-        );
-        // When both fields hold a Teams link, both are cleared.
-        assert_eq!(
-            teams_call_change(url, &format!("Agenda\n{url}"), None),
-            json!({ "location": "", "description": "Agenda" })
-        );
-        assert_eq!(teams_link(url).as_deref(), Some(url));
-        assert_eq!(teams_link("https://meet.google.com/x"), None);
-    }
 
     #[test]
     fn avatars_calls_and_lengths_read_as_the_panel_shows_them() {

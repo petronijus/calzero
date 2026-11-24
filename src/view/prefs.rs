@@ -81,27 +81,29 @@ impl AutoMeet {
 
 /// The video-call provider a meeting gets when a call is added (`E J`):
 /// Google Meet (Google's own, on a calendar that allows it) or Microsoft
-/// Teams (through a connected Microsoft 365 account).
+/// Teams (through a connected Microsoft 365 account), or a link of the
+/// user's own (its id in [`super::calls::Calls`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CallProvider {
     #[default]
     Meet,
     Teams,
+    Link(u32),
 }
 
 impl CallProvider {
-    pub const ALL: [CallProvider; 2] = [CallProvider::Meet, CallProvider::Teams];
-
-    fn as_setting(self) -> &'static str {
+    pub(crate) fn to_setting(self) -> String {
         match self {
-            CallProvider::Meet => "meet",
-            CallProvider::Teams => "teams",
+            CallProvider::Meet => "meet".into(),
+            CallProvider::Teams => "teams".into(),
+            CallProvider::Link(id) => format!("link:{id}"),
         }
     }
 
-    fn from_setting(s: &str) -> Self {
-        match s {
-            "teams" => CallProvider::Teams,
+    pub(crate) fn from_setting(s: &str) -> Self {
+        match (s, s.strip_prefix("link:").and_then(|n| n.parse().ok())) {
+            (_, Some(id)) => CallProvider::Link(id),
+            ("teams", _) => CallProvider::Teams,
             _ => CallProvider::Meet,
         }
     }
@@ -634,10 +636,7 @@ impl Prefs {
             (KEY_START_LATE, self.start_late.to_string()),
             (KEY_END_EARLY, self.end_early.to_string()),
             (KEY_AUTO_MEET, self.auto_meet.as_setting().to_owned()),
-            (
-                KEY_CALL_PROVIDER,
-                self.call_provider.as_setting().to_owned(),
-            ),
+            (KEY_CALL_PROVIDER, self.call_provider.to_setting()),
             (
                 KEY_WORK_SHOWN,
                 if self.work_shown { "1" } else { "0" }.to_owned(),

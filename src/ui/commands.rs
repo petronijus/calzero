@@ -109,8 +109,8 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
         ),
         (
             "Event",
-            "Add or remove Google Meet",
-            "video call conference",
+            "Add, swap or remove a call",
+            "video call conference google meet microsoft teams zoom link",
             Box::new(EditCall),
         ),
         (

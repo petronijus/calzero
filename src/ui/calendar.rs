@@ -147,6 +147,8 @@ pub struct CalendarView {
     pub(super) ms_ops: Rc<dyn MsOps>,
     /// The connected Microsoft account (Teams conferencing), if any.
     pub(super) microsoft: Option<String>,
+    /// The user's call links, and the calls accounts and calendars prefer.
+    pub(super) calls: calzero::view::calls::Calls,
     /// A connect or disconnect is in flight (no second one meanwhile).
     pub(super) ms_busy: bool,
     /// Held while a connection waits for the browser; dropping it ends the
@@ -156,7 +158,9 @@ pub struct CalendarView {
     pub(super) ms_connect_seq: u64,
     /// An event a Teams meeting is being created for (`E J`), so a second
     /// press does not make a second meeting.
-    pub(super) teams_pending: Option<EventKey>,
+    pub(super) teams_pending: Option<super::panel::TeamsPending>,
+    /// Counts them, so one given up is not taken for a later one.
+    pub(super) teams_seq: u64,
     /// The new event being named, while its panel is open.
     pub(super) draft: Option<Draft>,
     /// A draft whose invitations are being asked about.
@@ -468,10 +472,12 @@ impl CalendarView {
             account_ops: Rc::new(GoogleAccounts),
             ms_ops: Rc::new(MicrosoftConferencing),
             microsoft: None,
+            calls: Default::default(),
             ms_busy: false,
             ms_connect_cancel: None,
             ms_connect_seq: 0,
             teams_pending: None,
+            teams_seq: 0,
             draft: None,
             asked_draft: None,
             sent_drafts: Vec::new(),
@@ -586,6 +592,7 @@ impl CalendarView {
                 // The Microsoft account connected last time, unless the user
                 // already connected or disconnected one while the store
                 // opened (then `microsoft` or `ms_busy` is set, and wins).
+                v.calls = opened.calls;
                 if v.microsoft.is_none() && !v.ms_busy {
                     v.microsoft = opened.microsoft;
                 }
@@ -1885,7 +1892,7 @@ impl CalendarView {
                 cx.listener(|v, _: &EditGuests, w, cx| v.open_selected(Some(Field::Guest), w, cx)),
             )
             .on_action(
-                cx.listener(|v, _: &EditCall, w, cx| v.chord_action(PanelAction::Meet, w, cx)),
+                cx.listener(|v, _: &EditCall, w, cx| v.chord_action(PanelAction::CallList, w, cx)),
             )
             .on_action(cx.listener(|v, _: &EditLocation, w, cx| {
                 v.open_selected(Some(Field::Location), w, cx)
@@ -1981,6 +1988,7 @@ impl CalendarView {
             .on_action(cx.listener(|v, _: &CloseInbox, w, cx| v.close_inbox(w, cx)))
             .on_action(cx.listener(|v, _: &OpenSettings, w, cx| v.open_settings(w, cx)))
             .on_action(cx.listener(|v, _: &SettingsUp, _, cx| v.settings_step(-1, cx)))
+            .on_action(cx.listener(|v, _: &SettingsRemove, w, cx| v.settings_remove(w, cx)))
             .on_action(cx.listener(|v, _: &SettingsDown, _, cx| v.settings_step(1, cx)))
             .on_action(cx.listener(|v, _: &SettingsBack, w, cx| v.settings_change(false, w, cx)))
             .on_action(cx.listener(|v, _: &SettingsForward, w, cx| v.settings_change(true, w, cx)))
