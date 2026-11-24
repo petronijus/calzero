@@ -230,11 +230,56 @@ impl CalendarView {
         cx.notify();
     }
 
-    /// The panel's header button: docked at the right, or floating.
+    /// The panel docked at the right, or floating (its header button); with
+    /// none open, how the next one opens. The keyboard moves only between
+    /// the days and the card itself: a floating card takes it from the days,
+    /// a docked one gives it back; a field or a dialog that has it keeps it.
     pub(super) fn toggle_panel_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prefs.panel_docked = !self.prefs.panel_docked;
-        self.focus_floating_card(window, cx);
+        let from_grid = self.grid_focus().is_focused(window);
+        match &self.panel {
+            Some(p) if self.prefs.panel_docked => {
+                if p.picker.is_none() && p.focus.is_focused(window) {
+                    window.focus(&self.grid_focus(), cx);
+                }
+            }
+            Some(_) if from_grid => self.focus_floating_card(window, cx),
+            Some(_) => {}
+            None => {
+                self.status.notice = Some(
+                    if self.prefs.panel_docked {
+                        "Events open docked at the right"
+                    } else {
+                        "Events open in a floating card"
+                    }
+                    .into(),
+                );
+            }
+        }
         self.prefs_changed(cx);
+    }
+
+    /// `Ctrl+Shift+B`. From the days it means what is selected there: a
+    /// docked panel of another event shows the selected one as it floats
+    /// (closes for several), so no key goes to an event the user has left.
+    pub(super) fn toggle_panel_dock_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prefs.panel_docked && self.grid_focus().is_focused(window) {
+            let other = self.panel.as_ref().is_some_and(|p| {
+                let keys = self.selection.keys();
+                !keys.is_empty() && keys != [p.key.clone()]
+            });
+            if other {
+                match self.selection.keys() {
+                    [key] => {
+                        let key = key.clone();
+                        self.open_panel(key, window, cx);
+                        window.focus(&self.grid_focus(), cx);
+                    }
+                    _ => self.close_panel(window, cx),
+                }
+            }
+        }
+        self.toggle_panel_dock(window, cx);
     }
 
     /// Where a floating panel goes: beside the day column of the point

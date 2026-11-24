@@ -22,6 +22,7 @@ signed in again and signed out in the app's accounts dialog (`A`); see
 | `/` or `Ctrl+F` | search events |
 | `Q` | quick add: type an event in one line |
 | `L` | toggle the agenda list |
+| `Ctrl+Shift+B` | dock the event panel at the right, or let it float |
 | `E X` | export the selected events as an iCalendar file |
 | `Ctrl+,` | settings |
 

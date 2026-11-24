@@ -393,6 +393,12 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
             "calendar list",
             Box::new(ToggleSidebar),
         ),
+        (
+            "View",
+            "Dock or float the event panel",
+            "undock card side",
+            Box::new(TogglePanelDock),
+        ),
         ("View", "Refresh", "sync reload poll", Box::new(Refresh)),
         (
             "People",

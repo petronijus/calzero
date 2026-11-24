@@ -1810,6 +1810,7 @@ impl CalendarView {
             .on_action(cx.listener(Self::toggle_declined))
             .on_action(cx.listener(Self::toggle_weekends))
             .on_action(cx.listener(|v, _: &ToggleSidebar, w, cx| v.toggle_sidebar(w, cx)))
+            .on_action(cx.listener(|v, _: &TogglePanelDock, w, cx| v.toggle_panel_dock_key(w, cx)))
             .on_action(cx.listener(|v, _: &FocusCalendarList, w, cx| v.focus_list(w, cx)))
             .on_action(cx.listener(|v, _: &FocusGrid, w, cx| {
                 v.set_palette(None, cx);

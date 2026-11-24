@@ -92,6 +92,7 @@ actions!(
         ResetHourZoom,
         CycleAllDayLane,
         ToggleSidebar,
+        TogglePanelDock,
         FocusCalendarList,
         FocusGrid,
         GoToDate,
@@ -346,6 +347,9 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("`", ToggleSidebar, grid_or_list),
         KeyBinding::new(";", ToggleSidebar, grid_or_list),
         KeyBinding::new("ctrl-b", ToggleSidebar, grid_or_list),
+        // From the days and from anywhere in the panel, its fields included.
+        KeyBinding::new("ctrl-shift-b", TogglePanelDock, grid),
+        KeyBinding::new("ctrl-shift-b", TogglePanelDock, Some(PANEL_CONTEXT)),
         KeyBinding::new(".", GoToDate, grid_or_list),
         KeyBinding::new("escape", CloseGoToDate, Some(GO_TO_CONTEXT)),
         KeyBinding::new("left", MoveLeft, grid),

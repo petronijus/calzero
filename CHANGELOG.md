@@ -12,6 +12,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ### Added
 
+- The event panel docks and floats from the keyboard: `Ctrl+Shift+B`, or
+  the command menu. A field being typed in keeps the keyboard.
 - The next or previous period, an arrow, Today and a day picked slide the
   days in from their side, as a touchpad swipe does (a quarter second;
   off with Settings › Animations). The period changes at once, so the

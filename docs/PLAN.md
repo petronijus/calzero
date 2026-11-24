@@ -913,8 +913,9 @@ series, 16 calendars), release build:
   (`Ctrl+Shift+I`, command menu) with the version in Settings' footer.
   `Esc` in the grid closes an event card a click opened before it lets go
   of the selection.
-- [ ] Dock/undock the event panel from the keyboard (today only the header
-  button does it; keyboard-first rule).
+- [x] Dock/undock the event panel from the keyboard (done 2026-11-24:
+  `Ctrl+Shift+B` and the command menu; a field being typed in keeps the
+  keyboard).
 
 - [x] `calzero --next` took about a second (2 s at worst). Measured
   2026-11-17: nearly all of it was reading each series' exceptions, which

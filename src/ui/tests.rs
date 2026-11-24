@@ -2941,6 +2941,125 @@ fn a_docked_card_leaves_the_keyboard_and_more_events_close_a_floating_one(cx: &m
 }
 
 #[gpui::test]
+fn the_panel_docks_and_floats_from_the_keyboard(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    let floating = h.cx.debug_bounds("event-panel-card").expect("the card");
+    // From a field: it keeps the keyboard, both ways.
+    h.keys("e t");
+    h.keys("ctrl-shift-b");
+    assert!(h.read(|v| v.prefs.panel_docked && v.panel.is_some()));
+    let docked = h.cx.debug_bounds("event-panel-card").expect("the panel");
+    assert!(docked.origin.x > floating.origin.x);
+    h.keys("ctrl-shift-b");
+    assert!(h.read(|v| !v.prefs.panel_docked));
+    h.cx.simulate_input("typed");
+    let title = h.cx.update(|_, cx| {
+        let v = h.view.read(cx);
+        v.panel.as_ref().unwrap().title.read(cx).value().to_string()
+    });
+    assert!(title.contains("typed"), "the title has it: {title}");
+    // From the days beside a docked panel: floating, it has the keyboard.
+    h.cx.update(|w, cx| {
+        h.view.update(cx, |v, cx| {
+            v.prefs.panel_docked = true;
+            w.focus(&v.grid_focus(), cx);
+        })
+    });
+    h.cx.run_until_parked();
+    h.keys("ctrl-shift-b");
+    assert!(h.cx.update(|w, cx| {
+        let v = h.view.read(cx);
+        v.panel.as_ref().unwrap().focus.is_focused(w)
+    }));
+    // In the command menu, with its key.
+    h.keys("ctrl-k");
+    h.cx.simulate_input("dock or float");
+    h.cx.run_until_parked();
+    let (found, keys) = h.read(|v| {
+        let m = v.commands_menu.as_ref().unwrap();
+        let e = &m.entries[m.shown[0]];
+        (e.title.clone(), e.keys.clone())
+    });
+    assert_eq!(found, "Dock or float the event panel");
+    assert!(!keys.is_empty());
+}
+
+#[gpui::test]
+fn docking_leaves_the_keyboard_where_it_belongs(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    let mut h = open(cx);
+    let _asks = lookups(&mut h);
+    h.activate();
+    let on_grid = |h: &mut Harness| {
+        h.cx.update(|w, cx| h.view.read(cx).grid_focus().is_focused(w))
+    };
+    let on_card = |h: &mut Harness| {
+        h.cx.update(|w, cx| {
+            let v = h.view.read(cx);
+            v.panel.as_ref().is_some_and(|p| p.focus.is_focused(w))
+        })
+    };
+    // None open: the next one's place, said.
+    h.keys("ctrl-shift-b");
+    assert!(h.read(|v| v.prefs.panel_docked && v.status.notice.is_some()));
+    h.keys("ctrl-shift-b");
+    // The card gives the keyboard back as it docks, and takes it floating.
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(on_card(&mut h));
+    h.keys("ctrl-shift-b");
+    assert!(on_grid(&mut h));
+    h.keys("ctrl-shift-b");
+    assert!(on_card(&mut h));
+    // An open list keeps it.
+    h.keys("e c");
+    h.keys("ctrl-shift-b");
+    assert!(on_card(&mut h) && h.read(|v| v.panel.as_ref().unwrap().picker.is_some()));
+    h.keys("escape");
+    // Docked on one event with another selected: floating, the selected one.
+    h.cx.update(|w, cx| h.view.update(cx, |v, cx| w.focus(&v.grid_focus(), cx)));
+    h.cx.run_until_parked();
+    h.keys("n");
+    let selected = h.read(|v| v.selection.keys().to_vec());
+    assert_eq!(selected.len(), 1);
+    assert!(h.read(|v| v.panel.as_ref().unwrap().key != selected[0]));
+    h.keys("ctrl-shift-b");
+    assert!(h.read(|v| v.panel.as_ref().unwrap().key == selected[0]));
+    assert!(on_card(&mut h));
+    // With several selected it closes.
+    h.keys("ctrl-shift-b");
+    h.keys("ctrl-a");
+    h.keys("ctrl-shift-b");
+    assert!(h.read(|v| v.panel.is_none() && !v.prefs.panel_docked));
+    // From another field, by the command menu: the field keeps it.
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.prefs.panel_docked = true));
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    h.keys("f");
+    h.keys("ctrl-k");
+    h.cx.simulate_input("dock or float");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    assert!(h.read(|v| !v.prefs.panel_docked && v.panel.is_some()));
+    assert!(h.cx.update(|w, cx| {
+        let v = h.view.read(cx);
+        v.people
+            .side
+            .as_ref()
+            .unwrap()
+            .input
+            .focus_handle(cx)
+            .is_focused(w)
+    }));
+    assert!(h.writes().is_empty());
+}
+
+#[gpui::test]
 fn alt_drag_ctrl_d_and_paste_make_copies_that_invite_nobody(cx: &mut TestAppContext) {
     let mut h = open(cx);
     let from = at_hour(&mut h, "2026-11-16", 9.5);
