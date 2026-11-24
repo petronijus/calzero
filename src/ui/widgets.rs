@@ -112,10 +112,14 @@ pub fn icon_button(
 }
 
 /// A dialog's backdrop, over the whole window: the views underneath take
-/// no clicks and dim, and a click anywhere keeps the keyboard in the
-/// dialog (`focus`).
-pub fn modal(focus: &FocusHandle, context: &'static str, cx: &mut Context<CalendarView>) -> Div {
-    let refocus = focus.clone();
+/// no clicks and dim, and a click beside the dialog (`dialog`) does
+/// `close`.
+pub fn modal(
+    focus: &FocusHandle,
+    context: &'static str,
+    cx: &mut Context<CalendarView>,
+    close: impl Fn(&mut CalendarView, &mut Window, &mut Context<CalendarView>) + 'static,
+) -> Div {
     div()
         .key_context(context)
         .track_focus(focus)
@@ -127,15 +131,38 @@ pub fn modal(focus: &FocusHandle, context: &'static str, cx: &mut Context<Calend
         .items_start()
         .bg(hsla(0.0, 0.0, 0.0, 0.35))
         .occlude()
-        .on_mouse_down(
-            MouseButton::Left,
-            // A field inside the dialog that took the press keeps it.
-            cx.listener(move |_, _, window, cx| {
-                if !window.default_prevented() {
-                    window.focus(&refocus, cx);
-                }
-            }),
-        )
+        .on_mouse_down(MouseButton::Left, press_beside(cx, close))
+}
+
+/// A press on a backdrop: `close`, but not for the second press of a
+/// double-click, whose first one opened what the backdrop is under.
+pub fn press_beside(
+    cx: &mut Context<CalendarView>,
+    close: impl Fn(&mut CalendarView, &mut Window, &mut Context<CalendarView>) + 'static,
+) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |v, e: &MouseDownEvent, window, cx| {
+        // The keyboard goes where `close` puts it, not to what is under
+        // the press.
+        window.prevent_default();
+        cx.stop_propagation();
+        if e.click_count == 1 {
+            close(v, window, cx);
+        }
+    })
+}
+
+/// A dialog's panel in its backdrop: a press on it keeps the keyboard in
+/// the dialog (`focus`) and is not one beside it.
+pub fn dialog(p: &Palette, focus: &FocusHandle) -> Div {
+    let refocus = focus.clone();
+    panel(p).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+        // A field inside the dialog that took the press keeps it.
+        if !window.default_prevented() {
+            window.focus(&refocus, cx);
+            window.prevent_default();
+        }
+        cx.stop_propagation();
+    })
 }
 
 /// A dialog's panel.

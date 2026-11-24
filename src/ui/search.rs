@@ -17,6 +17,7 @@ use gpui_kit::*;
 
 use super::calendar::CalendarView;
 use super::style::{self, palette};
+use super::widgets;
 
 /// The key context around the search field.
 pub const SEARCH_CONTEXT: &str = "EventSearch";
@@ -320,7 +321,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|v, _, w, cx| v.close_search(w, cx)),
+                widgets::press_beside(cx, |v, w, cx| v.close_search(w, cx)),
             )
             .child(
                 div()

@@ -111,6 +111,10 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ### Changed
 
+- A click beside any dialog closes it: Settings, About, Accounts, Time zones
+  and its search, the inbox, a new event (`Alt+L` brings it back), go to
+  date, and a question (dropped, nothing is sent). A sign-in waiting for
+  the browser is not cancelled by one.
 - One scale for the looks: five text sizes, two corner radii (and round),
   one size of icon button, round colour dots everywhere, the same title on
   every dialog and side panel, one red for today and for now.

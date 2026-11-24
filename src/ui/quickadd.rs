@@ -16,6 +16,7 @@ use jiff::{Span, Zoned};
 
 use super::calendar::CalendarView;
 use super::style::{self, palette};
+use super::widgets;
 
 /// The key context around the field.
 pub const QUICK_ADD_CONTEXT: &str = "QuickAdd";
@@ -365,7 +366,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|v, _, w, cx| v.close_quick_add(w, cx)),
+                widgets::press_beside(cx, |v, w, cx| v.close_quick_add(w, cx)),
             )
             .child(
                 div()

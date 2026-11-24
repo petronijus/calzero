@@ -115,6 +115,18 @@ impl CalendarView {
         cx.notify();
     }
 
+    /// A press beside the dialog: as `Esc`, but a stray one never cancels
+    /// a sign-in the browser is busy with.
+    pub(super) fn accounts_press_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .accounts_dialog
+            .as_ref()
+            .is_some_and(|d| !matches!(d.phase(), Phase::SigningIn { .. }))
+        {
+            self.accounts_escape(window, cx);
+        }
+    }
+
     pub(super) fn copy_sign_in_link(&mut self, cx: &mut Context<Self>) {
         if let Some(url) = &self.sign_in_url {
             cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
@@ -483,36 +495,38 @@ pub fn render(
     let confirming = matches!(phase, Phase::ConfirmSignOut(_));
 
     Some(
-        widgets::modal(&view.accounts_focus, ACCOUNTS_CONTEXT, cx)
-            .child(
-                widgets::panel(&p)
-                    .when(confirming, |e| e.border_color(p.warning))
-                    .child(widgets::heading("Accounts"))
-                    .child(list)
-                    .children(question.map(|q| {
-                        div()
-                            .text_size(px(style::TEXT_PX))
-                            .text_color(if confirming { p.warning } else { p.foreground })
-                            .child(q)
-                    }))
-                    .children(buttons)
-                    .children(message.map(|(text, failed)| {
-                        div()
-                            .text_size(px(style::TEXT_PX))
-                            .text_color(if failed { p.warning } else { p.foreground })
-                            .child(text)
-                    }))
-                    .when(browsing, |e| {
-                        e.child(div().flex().justify_end().child(widgets::button(
-                            "accounts-close",
-                            "Close",
-                            "Esc",
-                            &p,
-                            cx,
-                            |v, w, cx| v.accounts_escape(w, cx),
-                        )))
-                    }),
-            )
-            .into_any_element(),
+        widgets::modal(&view.accounts_focus, ACCOUNTS_CONTEXT, cx, |v, w, cx| {
+            v.accounts_press_beside(w, cx)
+        })
+        .child(
+            widgets::dialog(&p, &view.accounts_focus)
+                .when(confirming, |e| e.border_color(p.warning))
+                .child(widgets::heading("Accounts"))
+                .child(list)
+                .children(question.map(|q| {
+                    div()
+                        .text_size(px(style::TEXT_PX))
+                        .text_color(if confirming { p.warning } else { p.foreground })
+                        .child(q)
+                }))
+                .children(buttons)
+                .children(message.map(|(text, failed)| {
+                    div()
+                        .text_size(px(style::TEXT_PX))
+                        .text_color(if failed { p.warning } else { p.foreground })
+                        .child(text)
+                }))
+                .when(browsing, |e| {
+                    e.child(div().flex().justify_end().child(widgets::button(
+                        "accounts-close",
+                        "Close",
+                        "Esc",
+                        &p,
+                        cx,
+                        |v, w, cx| v.accounts_escape(w, cx),
+                    )))
+                }),
+        )
+        .into_any_element(),
     )
 }

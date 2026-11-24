@@ -220,6 +220,11 @@ impl CalendarView {
                 return;
             }
         }
+        self.dismiss_settings(window, cx);
+    }
+
+    /// Closed from wherever in them: what was typed and not saved is let go.
+    pub(super) fn dismiss_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(s) = self.settings.take() {
             window.focus(&s.back, cx);
             self.depart(|d| &mut d.settings, s, cx);
@@ -752,64 +757,66 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
         "↑↓ choose · ←→ or Enter change · Tab or 1–7 section · Esc closes"
     };
     Some(
-        widgets::modal(&s.focus, SETTINGS_CONTEXT, cx)
-            .child(
-                widgets::panel(&p)
-                    .w(px(820.0))
-                    .h(px(560.0))
-                    .p_0()
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .child(
-                                div()
-                                    .w(px(190.0))
-                                    .flex_none()
-                                    .p_3()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .border_r_1()
-                                    .border_color(p.border)
-                                    .child(widgets::heading("Settings").pb_2())
-                                    .children(nav),
-                            )
-                            .child(
-                                div()
-                                    .id("settings-body")
-                                    .flex_1()
-                                    .min_w_0()
-                                    .p_4()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .overflow_y_scroll()
-                                    .child(body),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .px_4()
-                            .py_2()
-                            .flex()
-                            .justify_between()
-                            .border_t_1()
-                            .border_color(p.border)
-                            .text_color(p.muted)
-                            .text_size(px(style::TEXT_SMALL_PX))
-                            .child(keys)
-                            .child(format!(
-                                "calzero {} · About: Ctrl+Shift+I",
-                                calzero::version::THIS.version
-                            )),
-                    ),
-            )
-            .into_any_element(),
+        widgets::modal(&s.focus, SETTINGS_CONTEXT, cx, |v, w, cx| {
+            v.dismiss_settings(w, cx)
+        })
+        .child(
+            widgets::dialog(&p, &s.focus)
+                .w(px(820.0))
+                .h(px(560.0))
+                .p_0()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .child(
+                            div()
+                                .w(px(190.0))
+                                .flex_none()
+                                .p_3()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .border_r_1()
+                                .border_color(p.border)
+                                .child(widgets::heading("Settings").pb_2())
+                                .children(nav),
+                        )
+                        .child(
+                            div()
+                                .id("settings-body")
+                                .flex_1()
+                                .min_w_0()
+                                .p_4()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .overflow_y_scroll()
+                                .child(body),
+                        ),
+                )
+                .child(
+                    div()
+                        .px_4()
+                        .py_2()
+                        .flex()
+                        .justify_between()
+                        .border_t_1()
+                        .border_color(p.border)
+                        .text_color(p.muted)
+                        .text_size(px(style::TEXT_SMALL_PX))
+                        .child(keys)
+                        .child(format!(
+                            "calzero {} · About: Ctrl+Shift+I",
+                            calzero::version::THIS.version
+                        )),
+                ),
+        )
+        .into_any_element(),
     )
 }
 

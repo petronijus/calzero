@@ -1421,16 +1421,7 @@ pub fn render_side(view: &CalendarView, cx: &mut Context<CalendarView>) -> Optio
         // A click on the dialog keeps the keyboard in its field (the
         // backdrop's own handler would take it to the dialog's frame and
         // typing would go nowhere); a click beside it closes the dialog.
-        let mut dialog = super::widgets::panel(&p)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|v, _, window, cx| {
-                    if let Some(s) = &v.people.side {
-                        window.focus(&s.input.focus_handle(cx), cx);
-                    }
-                    cx.stop_propagation();
-                }),
-            )
+        let mut dialog = widgets::dialog(&p, &s.input.focus_handle(cx))
             .child(widgets::heading("Add a calendar"))
             .child(div().text_color(p.muted).child(
                 "Someone's calendar joins your list, to colour, hide or remove. \
@@ -1444,14 +1435,12 @@ pub fn render_side(view: &CalendarView, cx: &mut Context<CalendarView>) -> Optio
             dialog = dialog.child(div().text_color(p.foreground).child(message.clone()));
         }
         return Some(
-            super::widgets::modal(&s.focus, PEOPLE_FIELD_CONTEXT, cx)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|v, _, window, cx| v.close_side(window, cx)),
-                )
-                .pt(px(0.0))
-                .items_center()
-                .child(dialog),
+            widgets::modal(&s.focus, PEOPLE_FIELD_CONTEXT, cx, |v, w, cx| {
+                v.close_side(w, cx)
+            })
+            .pt(px(0.0))
+            .items_center()
+            .child(dialog),
         );
     }
     let (title, keys) = match s.mode {

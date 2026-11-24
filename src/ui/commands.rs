@@ -14,6 +14,7 @@ use gpui_kit::*;
 
 use super::calendar::CalendarView;
 use super::style::{self, palette};
+use super::widgets;
 use super::*;
 
 /// The key context around the menu's field.
@@ -731,7 +732,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|v, _, w, cx| v.close_commands(w, cx)),
+                widgets::press_beside(cx, |v, w, cx| v.close_commands(w, cx)),
             )
             .child(
                 div()

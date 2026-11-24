@@ -6656,3 +6656,88 @@ fn the_bar_asks_the_running_app_what_is_next(cx: &mut TestAppContext) {
     });
     assert!(!has(&ask(&mut h), "Just added"));
 }
+
+/// A press and release low on the left, beside every dialog.
+fn click_beside(h: &mut Harness) {
+    let size = h.cx.update(|w, _| w.viewport_size());
+    let at = gpui::point(gpui::px(6.0), size.height - gpui::px(6.0));
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_click_beside_a_dialog_closes_it_and_gives_the_keyboard_back(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    type Open = fn(&CalendarView) -> bool;
+    let dialogs: [(&str, Open); 9] = [
+        ("ctrl-,", |v| v.settings.is_some()),
+        ("ctrl-shift-i", |v| v.about.is_some()),
+        ("a", |v| v.accounts_dialog.is_some()),
+        ("shift-z", |v| v.zones_dialog.is_some()),
+        ("ctrl-k", |v| v.commands_menu.is_some()),
+        ("ctrl-f", |v| v.search.is_some()),
+        ("c", |v| v.draft.is_some()),
+        (".", |v| v.go_to.is_some()),
+        ("i", |v| v.inbox.is_some()),
+    ];
+    for (keys, is_open) in dialogs {
+        h.keys(keys);
+        assert!(h.read(is_open), "{keys} opens");
+        click_beside(&mut h);
+        assert!(!h.read(is_open), "{keys}: closed");
+        assert!(h.read(|v| v.draft.is_none()), "{keys}: nothing made");
+        let view = h.view.clone();
+        assert!(
+            h.cx.update(|w, cx| view.read(cx).grid_focus().is_focused(w)),
+            "{keys}: the keyboard is back"
+        );
+    }
+    assert!(h.commands.try_recv().is_err(), "nothing is sent");
+}
+
+#[gpui::test]
+fn a_click_on_a_dialog_keeps_it_and_the_search_of_zones_closes_alone(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("shift-z");
+    click(&mut h, "zone-row-1");
+    assert!(h.read(|v| v.picker.is_some()));
+    click_beside(&mut h);
+    assert!(h.read(|v| v.picker.is_none() && v.zones_dialog.is_some()));
+    click(&mut h, "zone-row-0");
+    assert!(h.read(|v| v.zones_dialog.is_some()));
+}
+
+#[gpui::test]
+fn a_form_clicked_away_is_kept_for_alt_l(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("c");
+    h.cx.simulate_input("Lunch");
+    h.cx.run_until_parked();
+    click_beside(&mut h);
+    assert!(h.read(|v| v.draft.is_none() && v.last_draft.is_some()));
+    assert!(h.commands.try_recv().is_err());
+}
+
+#[gpui::test]
+fn a_click_beside_the_question_drops_it_and_sends_nothing(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let solo = met_anna(&mut h);
+    h.cx.simulate_click(solo, gpui::Modifiers::none());
+    h.keys("enter e p");
+    h.cx.simulate_input("zed@elsewhere.example");
+    h.cx.run_until_parked();
+    h.keys("enter");
+    assert!(h.read(|v| v.ask.is_some()));
+    // The second press of a double-click is not a press beside it.
+    let at = gpui::point(gpui::px(6.0), gpui::px(300.0));
+    h.cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: at,
+        click_count: 2,
+        ..Default::default()
+    });
+    assert!(h.read(|v| v.ask.is_some()));
+    click_beside(&mut h);
+    assert!(h.read(|v| v.ask.is_none()));
+    assert!(h.commands.try_recv().is_err(), "nothing is sent");
+}

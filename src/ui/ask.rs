@@ -1089,7 +1089,15 @@ impl CalendarView {
                 .justify_center()
                 .items_start()
                 .occlude()
-                .child(panel)
+                // A press beside it drops the change, as `Esc` does.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    widgets::press_beside(cx, |v, w, cx| v.ask_cancel(w, cx)),
+                )
+                .child(panel.on_mouse_down(MouseButton::Left, |_, w, cx| {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                }))
                 .into_any_element(),
         )
     }

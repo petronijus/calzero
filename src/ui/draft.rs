@@ -1240,7 +1240,6 @@ pub fn panel(
         ))
         .child(line(&p, "bell", "", Input::new(&d.reminders)));
 
-    let refocus = d.input.clone();
     let room = f32::from(window.viewport_size().height) - style::TOOLBAR_PX - 24.0;
     Some(
         div()
@@ -1255,16 +1254,11 @@ pub fn panel(
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                // A field that took the press keeps the keyboard.
-                cx.listener(move |_, _, window, cx| {
-                    if !window.default_prevented() {
-                        window.prevent_default();
-                        refocus.update(cx, |s, cx| s.focus(window, cx));
-                    }
-                }),
+                // `Alt+L` brings back what was filled in.
+                widgets::press_beside(cx, |v, w, cx| v.cancel_draft(w, cx)),
             )
             .child(
-                widgets::panel(&p)
+                widgets::dialog(&p, &d.input.focus_handle(cx))
                     .max_h(px(room.max(200.0)))
                     .text_size(px(style::TEXT_PX))
                     .child(widgets::heading("New event"))

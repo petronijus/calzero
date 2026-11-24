@@ -297,9 +297,9 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
         .collect();
     let empty = list.is_empty();
     Some(
-        widgets::modal(&d.focus, INBOX_CONTEXT, cx)
+        widgets::modal(&d.focus, INBOX_CONTEXT, cx, |v, w, cx| v.close_inbox(w, cx))
             .child(
-                widgets::panel(&p)
+                widgets::dialog(&p, &d.focus)
                     .w(px(720.0))
                     .flex()
                     .flex_col()

@@ -64,9 +64,9 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
             .child(div().flex_1().min_w_0().child(value))
     };
     Some(
-        widgets::modal(&a.focus, ABOUT_CONTEXT, cx)
+        widgets::modal(&a.focus, ABOUT_CONTEXT, cx, |v, w, cx| v.close_about(w, cx))
             .child(
-                widgets::panel(&p)
+                widgets::dialog(&p, &a.focus)
                     .flex()
                     .flex_col()
                     .gap_2()

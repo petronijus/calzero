@@ -1498,7 +1498,7 @@ impl CalendarView {
         }
     }
 
-    fn go_to_box(&self, cx: &App) -> Option<impl IntoElement> {
+    fn go_to_box(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let state = self.go_to.as_ref()?;
         let error = self.go_to_error(cx);
         let p = palette();
@@ -1513,6 +1513,8 @@ impl CalendarView {
                 .justify_center()
                 .child(
                     div()
+                        // The press is also what it lands on's.
+                        .on_mouse_down_out(cx.listener(|v, _, w, cx| v.close_go_to(true, w, cx)))
                         .w(px(420.0))
                         .p_2()
                         .rounded(px(style::RADIUS_RAISED_PX))

@@ -569,39 +569,41 @@ pub fn dialog(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
     );
     let hint = "Alt+↑/↓ moves the selected zone · the rightmost column is primary";
     Some(
-        widgets::modal(&view.zones_focus, ZONES_CONTEXT, cx)
-            .child(
-                widgets::panel(&p)
-                    .child(widgets::heading("Time zones"))
-                    .child(list)
-                    .children(view.zones_message.clone().map(|m| {
-                        div()
-                            .text_size(px(style::TEXT_PX))
-                            .text_color(p.warning)
-                            .child(m)
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(px(style::TEXT_SMALL_PX))
-                                    .text_color(p.muted)
-                                    .child(hint),
-                            )
-                            .child(widgets::button(
-                                "zones-close",
-                                "Close",
-                                "Esc",
-                                &p,
-                                cx,
-                                |v, w, cx| v.close_zones(w, cx),
-                            )),
-                    ),
-            )
-            .into_any_element(),
+        widgets::modal(&view.zones_focus, ZONES_CONTEXT, cx, |v, w, cx| {
+            v.close_zones(w, cx)
+        })
+        .child(
+            widgets::dialog(&p, &view.zones_focus)
+                .child(widgets::heading("Time zones"))
+                .child(list)
+                .children(view.zones_message.clone().map(|m| {
+                    div()
+                        .text_size(px(style::TEXT_PX))
+                        .text_color(p.warning)
+                        .child(m)
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(style::TEXT_SMALL_PX))
+                                .text_color(p.muted)
+                                .child(hint),
+                        )
+                        .child(widgets::button(
+                            "zones-close",
+                            "Close",
+                            "Esc",
+                            &p,
+                            cx,
+                            |v, w, cx| v.close_zones(w, cx),
+                        )),
+                ),
+        )
+        .into_any_element(),
     )
 }
 
@@ -629,7 +631,7 @@ pub fn picker(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
     }
     let error = picker.error.clone();
     let rename = matches!(picker.mode, PickerMode::Rename(_));
-    let input = picker.input.clone();
+    let input = picker.input.focus_handle(cx);
     Some(
         div()
             .key_context(ZONE_PICKER_CONTEXT)
@@ -653,12 +655,10 @@ pub fn picker(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |_, _, window, cx| {
-                    input.update(cx, |s, cx| s.focus(window, cx));
-                }),
+                widgets::press_beside(cx, |v, w, cx| v.close_picker(true, w, cx)),
             )
             .child(
-                widgets::panel(&p)
+                widgets::dialog(&p, &input)
                     .child(Input::new(&picker.input))
                     .child(matches)
                     .children(error.map(|e| {
