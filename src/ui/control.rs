@@ -26,6 +26,26 @@ const BAR_AHEAD_HOURS: i64 = 18;
 /// A meeting this soon is the one `--join` opens.
 const JOIN_SOON_MINUTES: i64 = 15;
 
+/// How long the meetings read for the bar are kept when nothing changes.
+const BAR_KEEPS: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// The meetings ahead, kept for the bar's next question: it asks every half
+/// minute, and what it is told changes mostly with the clock alone.
+#[derive(Default)]
+pub struct BarMeetings {
+    list: Option<(Timestamp, Vec<Meeting>)>,
+    /// Counts what makes `list` old, so a read begun before is not kept.
+    changes: u64,
+}
+
+impl BarMeetings {
+    /// The store changed: to be read again.
+    pub fn changed(&mut self) {
+        self.list = None;
+        self.changes += 1;
+    }
+}
+
 /// A request and where its answer line goes.
 pub type Asked = (Request, Sender<String>);
 
@@ -123,6 +143,7 @@ impl CalendarView {
                 window.activate_window();
                 let _ = reply.try_send("ok".into());
             }
+            Request::Next => self.bar_asks(reply, cx),
             Request::Answer {
                 calendar,
                 event_id,
@@ -184,6 +205,71 @@ impl CalendarView {
                 self._series_tasks.push(task);
             }
         }
+    }
+
+    /// The bar asks what is ahead: from what was last read, or read now,
+    /// off the UI thread.
+    fn bar_asks(&mut self, reply: Sender<String>, cx: &mut Context<Self>) {
+        let now = self.fixed_now.unwrap_or_else(Timestamp::now);
+        let fresh = self.bar_meetings.list.as_ref().is_some_and(|(at, _)| {
+            *at <= now && at.checked_add(BAR_KEEPS).is_ok_and(|until| now < until)
+        });
+        if fresh {
+            let _ = reply.try_send(self.bar_line(now));
+            return;
+        }
+        let Some(library) = self.library.clone() else {
+            let _ = reply.try_send("error: the store is not open yet".into());
+            return;
+        };
+        let zone = self.zone.clone();
+        let changes = self.bar_meetings.changes;
+        let task = cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async move { ahead(&library, &zone, now) })
+                .await;
+            let line = match read {
+                Ok(list) => this
+                    .update(cx, |v, _| {
+                        v.bar_meetings.list = Some((now, list));
+                        let line = v.bar_line(now);
+                        if v.bar_meetings.changes != changes {
+                            v.bar_meetings.list = None;
+                        }
+                        line
+                    })
+                    .unwrap_or_else(|_| "error: calzero is closing".into()),
+                Err(why) => format!("error: {why}"),
+            };
+            let _ = reply.send(line).await;
+        });
+        task.detach();
+    }
+
+    #[cfg(test)]
+    pub(super) fn bar_meetings_for_test(&mut self) -> &mut (Timestamp, Vec<Meeting>) {
+        self.bar_meetings.list.as_mut().expect("kept")
+    }
+
+    /// The kept meetings as the bar's line at `now`; those over are left
+    /// out.
+    fn bar_line(&mut self, now: Timestamp) -> String {
+        let list = match &mut self.bar_meetings.list {
+            Some((_, list)) => {
+                list.retain(|m| m.end > now);
+                list.as_slice()
+            }
+            None => &[],
+        };
+        upcoming::bar_json(
+            list,
+            now,
+            &self.zone,
+            self.prefs.clock,
+            self.prefs.bar_ahead.minutes(),
+        )
+        .to_string()
     }
 
     /// An answer from the bar or the command line: Google's answer comes
@@ -295,13 +381,22 @@ fn meetings() -> Result<
         data::open_read_only().map_err(|e| format!("cannot read the local store: {e}"))?;
     let system = jiff::tz::TimeZone::system();
     let zone = resolve(zones.primary(), &system).unwrap_or(system);
-    let now = Timestamp::now();
+    let list = ahead(&library, &zone, Timestamp::now())?;
+    Ok((list, zone, prefs))
+}
+
+/// The meetings from `now` on, as far as the bar looks. Blocking.
+fn ahead(
+    library: &data::Library,
+    zone: &jiff::tz::TimeZone,
+    now: Timestamp,
+) -> Result<Vec<Meeting>, String> {
     let today = now.to_zoned(zone.clone()).date();
     let end = today
         .checked_add(Span::new().days(2))
         .map_err(|e| e.to_string())?;
     let snapshot = library
-        .load(today, end, &zone, false)
+        .load(today, end, zone, false)
         .map_err(|e| format!("cannot read the store: {e}"))?;
     let items = &snapshot.occurrences.items;
     let ahead = upcoming::next(items, now, Span::new().hours(BAR_AHEAD_HOURS));
@@ -341,7 +436,7 @@ fn meetings() -> Result<
             })
         })
         .collect();
-    Ok((list, zone, prefs))
+    Ok(list)
 }
 
 /// `calzero --next`: the bar's JSON on standard output.

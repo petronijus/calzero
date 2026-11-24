@@ -2,9 +2,10 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// The widget's data: `calzero --next`, which reads calzero's local store
-// (no running calzero needed), asked again on a timer: every 10 s while
-// the panel is open, every 30 s behind the bar text. The actions go to
+// The widget's data, asked again on a timer: every 10 s while the panel is
+// open, every 30 s behind the bar text. The running calzero answers on its
+// socket, so the bar starts no process; when none answers, `calzero --next`
+// reads calzero's local store instead. The actions go to
 // calzero itself: `--join` opens the call, `--answer` answers through the
 // running calzero (nobody is e-mailed), a plain `calzero` brings its
 // window forward.
@@ -18,26 +19,54 @@ Item {
   property var next: null
   property string lastError: ""
 
+  // A question to the running calzero that has no answer yet.
+  property bool asking: false
+
   function refresh() {
-    if (poller.running) return
+    if (asking || poller.running) return
+    if (app.path === "") { poller.running = true; return }
+    asking = true
+    app.connected = true
+    patience.restart()
+  }
+
+  // Its answer: one line of JSON. Anything else (`error: …`, as an older
+  // calzero answers) leaves it to the store.
+  function answered(line) {
+    if (!asking) return
+    asking = false
+    patience.stop()
+    app.connected = false
+    if (!take(String(line))) poller.running = true
+  }
+
+  function unanswered() {
+    if (!asking) return
+    asking = false
+    patience.stop()
+    app.connected = false
     poller.running = true
+  }
+
+  // A meetings list, from either; whether it reads as one.
+  function take(out) {
+    var parsed
+    try { parsed = JSON.parse(out) } catch (e) { return false }
+    if (!parsed || !Array.isArray(parsed.meetings)) return false
+    // Bounded: the bar shows a line, the panel at most a dozen rows.
+    parsed.meetings = parsed.meetings.slice(0, 12)
+    if (typeof parsed.text === "string") parsed.text = parsed.text.slice(0, 120)
+    if (typeof parsed.tooltip === "string") parsed.tooltip = parsed.tooltip.slice(0, 1000)
+    root.next = parsed
+    root.lastError = ""
+    return true
   }
 
   function accept(exitCode) {
     var out = String(nextOut.text || "").trim()
     if (exitCode === 0 && out !== "") {
-      try {
-        var parsed = JSON.parse(out)
-        // Bounded: the bar shows a line, the panel at most a dozen rows.
-        if (parsed && Array.isArray(parsed.meetings)) parsed.meetings = parsed.meetings.slice(0, 12)
-        if (parsed && typeof parsed.text === "string") parsed.text = parsed.text.slice(0, 120)
-        if (parsed && typeof parsed.tooltip === "string") parsed.tooltip = parsed.tooltip.slice(0, 1000)
-        root.next = parsed
-        root.lastError = ""
-        return
-      } catch (e) {
-        root.lastError = "Unreadable answer from calzero"
-      }
+      if (take(out)) return
+      root.lastError = "Unreadable answer from calzero"
     } else {
       root.lastError = exitCode === 127 ? "calzero is not installed"
         : (String(nextErr.text || "").trim().split("\n").pop().slice(0, 200) || ("calzero --next failed (" + exitCode + ")"))
@@ -73,6 +102,26 @@ Item {
   }
 
   onFastChanged: if (fast) refresh()
+
+  Socket {
+    id: app
+    path: {
+      var dir = Quickshell.env("XDG_RUNTIME_DIR")
+      return dir ? dir + "/calzero.sock" : ""
+    }
+    parser: SplitParser { onRead: function(line) { root.answered(line) } }
+    onConnectedChanged: {
+      if (connected) { write("next\n"); flush() }
+      else root.unanswered()
+    }
+    onError: root.unanswered()
+  }
+
+  Timer {
+    id: patience
+    interval: 3000
+    onTriggered: root.unanswered()
+  }
 
   Process {
     id: poller

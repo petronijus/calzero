@@ -6198,3 +6198,48 @@ fn a_kept_sidebar_is_drawn_anew_only_for_what_changes_and_takes_clicks(cx: &mut 
         before = after;
     }
 }
+
+#[gpui::test]
+fn the_bar_asks_the_running_app_what_is_next(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let ask = |h: &mut Harness<'_>| -> Value {
+        let (tx, rx) = async_channel::bounded(1);
+        h.cx.update(|window, cx| {
+            h.view.update(cx, |v, cx| {
+                v.on_request(calzero::control::Request::Next, tx, window, cx)
+            })
+        });
+        h.cx.run_until_parked();
+        let line = rx.try_recv().expect("an answer");
+        assert!(!line.contains('\n'), "one line");
+        serde_json::from_str(&line).expect("JSON")
+    };
+    let has = |v: &Value, title: &str| {
+        let list = v["meetings"].as_array().expect("meetings");
+        list.iter().any(|m| m["title"] == title)
+    };
+    let first = ask(&mut h);
+    assert!(!has(&first, "Just added"));
+    // A change the app knows of shows at once, though it keeps the list.
+    let cal = h.keys[0];
+    let mut added = timed(
+        "added",
+        "2026-11-18T15:00:00+01:00",
+        "2026-11-18T15:30:00+01:00",
+    );
+    added["summary"] = "Just added".into();
+    h.store_put(cal, added);
+    assert_eq!(ask(&mut h), first, "kept until something changes");
+    h.reload();
+    assert!(has(&ask(&mut h), "Just added"));
+    // Over, it is gone without another read.
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| {
+            v.fixed_now = Some("2026-11-18T14:31:00Z".parse().expect("now"));
+            let at = "2026-11-18T14:30:00Z".parse().expect("then");
+            let list = v.bar_meetings_for_test();
+            list.0 = at;
+        })
+    });
+    assert!(!has(&ask(&mut h), "Just added"));
+}

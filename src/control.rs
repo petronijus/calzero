@@ -4,8 +4,9 @@
 //! instead of opening another, and the bar answers an invitation.
 //!
 //! One request per connection, one line each way. A request names what to
-//! do; the answer is `ok`, or `error: <why>`:
+//! do; the answer is `ok` (or what was asked for), or `error: <why>`:
 //! - `show` — the window comes forward;
+//! - `next` — the meetings ahead, as JSON on the one line (the bar asks);
 //! - `answer <calendar> <event id> yes|no|maybe [all]` — the account's
 //!   answer, as the event panel sends it (nobody e-mailed): to this event
 //!   alone, or with `all` to every event of its series (Google Calendar's
@@ -17,6 +18,8 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Show,
+    /// The meetings ahead, as `calzero --next` prints them.
+    Next,
     Answer {
         calendar: i64,
         event_id: String,
@@ -31,6 +34,7 @@ impl Request {
     pub fn to_line(&self) -> String {
         match self {
             Request::Show => "show".into(),
+            Request::Next => "next".into(),
             Request::Answer {
                 calendar,
                 event_id,
@@ -53,6 +57,7 @@ impl Request {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
             ["show"] => Ok(Request::Show),
+            ["next"] => Ok(Request::Next),
             ["answer", calendar, id, answer, scope @ ..] => {
                 let all = match scope {
                     [] | ["this"] => false,
@@ -136,6 +141,7 @@ mod tests {
     fn requests_round_trip_and_nonsense_says_why() {
         for r in [
             Request::Show,
+            Request::Next,
             Request::Answer {
                 calendar: 3,
                 event_id: "abc_20261117T090000Z".into(),

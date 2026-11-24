@@ -79,7 +79,8 @@ pub struct CalendarView {
     pub(super) zone_names: Option<Rc<Vec<String>>>,
     pub(super) loading_zone_names: bool,
     /// A fixed clock (the UI tests); `None` reads the system's.
-    fixed_now: Option<Timestamp>,
+    pub(super) fixed_now: Option<Timestamp>,
+    pub(super) bar_meetings: super::control::BarMeetings,
     pub(super) now: Timestamp,
     pub(super) today: Date,
     pub(super) period: Period,
@@ -428,6 +429,7 @@ impl CalendarView {
             zone_names: None,
             loading_zone_names: false,
             fixed_now,
+            bar_meetings: Default::default(),
             now,
             today,
             period: Period::containing(ViewKind::Week, today, WEEK_START),
@@ -691,6 +693,7 @@ impl CalendarView {
     /// reveals) from the store, off the UI thread. A reload asked for while
     /// one runs follows it.
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
+        self.bar_meetings.changed();
         // Other people's time follows the days shown.
         self.ask_overlay(false, cx);
         // The invitations, at most once a minute.
