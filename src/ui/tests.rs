@@ -281,6 +281,7 @@ fn open_full(cx: &mut TestAppContext, fake: FakeAccounts, motion: bool) -> Harne
 }
 
 impl Harness<'_> {
+    /// `secondary-` is a text field's own modifier: Ctrl, on macOS Cmd.
     fn keys(&mut self, keystrokes: &str) {
         self.cx.simulate_keystrokes(keystrokes);
         self.cx.run_until_parked();
@@ -1451,11 +1452,11 @@ fn the_form_of_a_new_event_sends_everything_filled_in(cx: &mut TestAppContext) {
     h.keys("c");
     h.cx.simulate_input("Workshop");
     // Tab: the day, the start, the end, the last day.
-    h.keys("tab ctrl-a");
+    h.keys("tab secondary-a");
     h.cx.simulate_input("2026-11-20");
-    h.keys("tab ctrl-a");
+    h.keys("tab secondary-a");
     h.cx.simulate_input("14:30");
-    h.keys("tab ctrl-a");
+    h.keys("tab secondary-a");
     h.cx.simulate_input("16:00");
     h.keys("tab");
     assert_eq!(
@@ -1486,7 +1487,7 @@ fn the_form_of_a_new_event_sends_everything_filled_in(cx: &mut TestAppContext) {
     );
     h.keys("enter");
     assert!(h.read(|v| v.draft.as_ref().unwrap().error.is_some()));
-    h.keys("ctrl-a");
+    h.keys("secondary-a");
     h.cx.simulate_input("https://drive.google.com/file/d/1");
     h.keys("enter");
     h.cx.simulate_input("https://drive.google.com/file/d/2");
@@ -1803,7 +1804,7 @@ fn guests_of_the_form_are_invited_only_after_the_question(cx: &mut TestAppContex
     assert!(h.read(|v| v.draft.as_ref().unwrap().error.is_some()));
     h.keys("ctrl-enter");
     assert!(h.read(|v| v.ask.is_none() && v.draft.as_ref().unwrap().error.is_some()));
-    h.keys("ctrl-a backspace ctrl-enter");
+    h.keys("secondary-a backspace ctrl-enter");
     assert!(h.read(|v| v.ask.is_some()), "asked first");
     assert!(h.commands.try_recv().is_err());
     // The question dropped: the form is back with everything in it.
@@ -1824,7 +1825,7 @@ fn the_form_keeps_what_does_not_read_and_escapes_in_steps(cx: &mut TestAppContex
     let mut h = open(cx);
     h.keys("c");
     h.cx.simulate_input("Review");
-    h.keys("tab tab ctrl-a");
+    h.keys("tab tab secondary-a");
     h.cx.simulate_input("soon");
     h.keys("ctrl-enter");
     assert!(h.commands.try_recv().is_err(), "nothing was sent");
@@ -1842,7 +1843,7 @@ fn the_form_keeps_what_does_not_read_and_escapes_in_steps(cx: &mut TestAppContex
 
 /// Types `text` over the form's focused field.
 fn retype(h: &mut Harness, text: &str) {
-    h.keys("ctrl-a");
+    h.keys("secondary-a");
     h.cx.simulate_input(text);
 }
 
@@ -2760,11 +2761,11 @@ fn the_open_card_has_the_keyboard_until_it_closes(cx: &mut TestAppContext) {
     h.keys("t");
     h.cx.simulate_input("y");
     assert!(h.writes().is_empty());
-    h.keys("ctrl-z escape");
+    h.keys("secondary-z escape");
     h.keys("w");
     h.cx.simulate_input("n m");
     assert!(h.writes().is_empty(), "the description is text too");
-    h.keys("ctrl-a backspace escape");
+    h.keys("secondary-a backspace escape");
     h.writes();
     // Delete is the card's event only, and the keyboard goes on.
     h.keys("delete");
@@ -2850,7 +2851,7 @@ fn a_press_in_the_month_is_never_the_cards_event(cx: &mut TestAppContext) {
 fn what_was_refused_is_corrected_in_its_field(cx: &mut TestAppContext) {
     let mut h = open(cx);
     two_and_a_card(&mut h);
-    h.keys("s ctrl-a");
+    h.keys("s secondary-a");
     h.cx.simulate_input("9:3o");
     h.keys("enter backspace");
     h.cx.simulate_input("5");
@@ -2870,7 +2871,7 @@ fn what_was_refused_is_corrected_in_its_field(cx: &mut TestAppContext) {
     let guest = h.cx.update(|_, cx| guest.read(cx).value().to_string());
     assert_eq!(guest, "janany");
     // One added: after the question comes the next.
-    h.keys("ctrl-a");
+    h.keys("secondary-a");
     h.cx.simulate_input("pat@example.com");
     h.keys("enter");
     assert!(h.read(|v| v.ask.is_some()));
