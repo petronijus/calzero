@@ -378,9 +378,9 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                     .bg(p.surface)
                     .border_1()
                     .border_color(p.edge)
-                    .rounded(px(8.0))
+                    .rounded(px(style::RADIUS_RAISED_PX))
                     .shadow(style::raised_shadow(&p))
-                    .text_size(px(12.0))
+                    .text_size(px(style::TEXT_PX))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(Input::new(&b.input))
                     .child(div().px_2().child(preview.join(" · ")))
@@ -388,7 +388,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                         div()
                             .px_2()
                             .text_color(p.muted)
-                            .text_size(px(10.0))
+                            .text_size(px(style::TEXT_HINT_PX))
                             .child(format!("On {calendar} · Enter creates · Esc closes")),
                     ),
             )

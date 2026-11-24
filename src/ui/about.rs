@@ -6,7 +6,7 @@ use calzero::version;
 use gpui_kit::*;
 
 use super::calendar::CalendarView;
-use super::style::palette;
+use super::style::{self, palette};
 use super::widgets;
 
 /// The key context of the dialog.
@@ -77,7 +77,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(px(18.0))
+                                    .text_size(px(style::TEXT_TITLE_PX))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("calzero"),
                             )
@@ -96,7 +96,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                         div()
                             .pt_2()
                             .text_color(p.muted)
-                            .text_size(px(11.0))
+                            .text_size(px(style::TEXT_SMALL_PX))
                             .child("? shortcuts · Esc closes"),
                     ),
             )

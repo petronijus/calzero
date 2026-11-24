@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use super::calendar::CalendarView;
 use super::edit::{FieldEdit, Planned, Shown, title_of};
 use super::style::{self, Palette, palette};
+use super::widgets;
 use super::{
     CopyEvents, CutEvents, DeleteEvents, DeleteEventsAtOnce, DuplicateEvents, EventsDayEarlier,
     EventsDayLater, EventsEarlier, EventsLater, EventsLonger, EventsShorter, ExportEvents,
@@ -2081,7 +2082,12 @@ pub fn render(
         .flex()
         .items_center()
         .gap_1()
-        .child(div().text_color(p.faint).text_size(px(10.0)).child("Esc"))
+        .child(
+            div()
+                .text_color(p.faint)
+                .text_size(px(style::TEXT_HINT_PX))
+                .child("Esc"),
+        )
         .child(icon_button(
             &p,
             if docked {
@@ -2134,7 +2140,7 @@ pub fn render(
                 .left(px(left))
                 .top(px(top))
                 .h(px(max_h))
-                .rounded(px(10.0))
+                .rounded(px(style::RADIUS_RAISED_PX))
         })
         .w(px(PANEL_PX))
         .px_3()
@@ -2144,7 +2150,7 @@ pub fn render(
         .gap_3()
         .overflow_y_scroll()
         .occlude()
-        .text_size(px(12.0))
+        .text_size(px(style::TEXT_PX))
         .on_mouse_down(
             MouseButton::Left,
             // A press on the card keeps the keyboard in it; a field (or
@@ -2180,7 +2186,7 @@ pub fn render(
         })
         .child(
             div()
-                .text_size(px(15.0))
+                .text_size(px(style::TEXT_TITLE_PX))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(Input::new(&panel.title)),
         );
@@ -2331,7 +2337,7 @@ pub fn render(
                 div()
                     .flex()
                     .flex_col()
-                    .rounded(px(4.0))
+                    .rounded(px(style::RADIUS_PX))
                     .when(chosen, |e| e.bg(p.selection))
                     .child(
                         div()
@@ -2353,7 +2359,10 @@ pub fn render(
                                     .child(name.clone().unwrap_or_else(|| g.email.clone()))
                                     .when_some(tag, |e, t| {
                                         e.child(
-                                            div().text_color(p.muted).text_size(px(11.0)).child(t),
+                                            div()
+                                                .text_color(p.muted)
+                                                .text_size(px(style::TEXT_SMALL_PX))
+                                                .child(t),
                                         )
                                     }),
                             )
@@ -2454,7 +2463,7 @@ pub fn render(
                     .child(
                         div()
                             .text_color(p.faint)
-                            .text_size(px(10.0))
+                            .text_size(px(style::TEXT_HINT_PX))
                             .child("⇧Y/N/M"),
                     ),
             )
@@ -2638,7 +2647,7 @@ pub fn render(
                             .w(px(14.0))
                             .flex()
                             .justify_center()
-                            .child(div().size(px(10.0)).rounded_full().bg(dot)),
+                            .child(widgets::dot(dot)),
                     )
                     .child(div().flex_1().overflow_hidden().child(chip(
                         &p,
@@ -2646,7 +2655,12 @@ pub fn render(
                         cx,
                         |v, w, cx| v.open_list(PanelList::Calendar(0), w, cx),
                     )))
-                    .child(div().text_color(p.faint).text_size(px(10.0)).child("C")),
+                    .child(
+                        div()
+                            .text_color(p.faint)
+                            .text_size(px(style::TEXT_HINT_PX))
+                            .child("C"),
+                    ),
             )
             .when_some(
                 match panel.picker {
@@ -2758,7 +2772,7 @@ pub(super) fn line(
                 div()
                     .flex_none()
                     .text_color(p.faint)
-                    .text_size(px(10.0))
+                    .text_size(px(style::TEXT_HINT_PX))
                     .child(keys),
             )
         })
@@ -2771,23 +2785,13 @@ fn icon_button(
     cx: &mut Context<CalendarView>,
     on_click: impl Fn(&mut CalendarView, &mut Window, &mut Context<CalendarView>) + 'static,
 ) -> Div {
-    div()
-        .flex_none()
-        .size(px(22.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .hover(|e| e.bg(p.hover))
-        .child(icon(name, p.muted))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |v, _, w, cx| {
-                cx.stop_propagation();
-                on_click(v, w, cx);
-            }),
-        )
+    widgets::icon_square(name, p.hover, p).on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |v, _, w, cx| {
+            cx.stop_propagation();
+            on_click(v, w, cx);
+        }),
+    )
 }
 
 /// The card's header with the event's illustration across it, fading into
@@ -2798,7 +2802,11 @@ fn illustrated(image: std::sync::Arc<Image>, docked: bool, controls: Div, p: &Pa
         ..p.surface
     };
     // The card's rim is a pixel wide.
-    let corner = px(if docked { 0.0 } else { 9.0 });
+    let corner = px(if docked {
+        0.0
+    } else {
+        style::RADIUS_RAISED_PX - 1.0
+    });
     div()
         .debug_selector(|| "event-art".to_owned())
         .flex_none()
@@ -2832,7 +2840,7 @@ fn illustrated(image: std::sync::Arc<Image>, docked: bool, controls: Div, p: &Pa
                 .top(px(8.0))
                 .right(px(10.0))
                 .pl_2()
-                .rounded(px(6.0))
+                .rounded(px(style::RADIUS_PX))
                 .bg(Hsla {
                     a: 0.8,
                     ..p.surface
@@ -2850,15 +2858,15 @@ fn primary(
 ) -> Div {
     div()
         .flex_none()
-        .h(px(22.0))
+        .h(px(style::CONTROL_PX))
         .px_2()
         .flex()
         .items_center()
-        .rounded(px(4.0))
+        .rounded(px(style::RADIUS_PX))
         .border_1()
         .border_color(p.edge)
         .bg(p.selection)
-        .text_size(px(11.0))
+        .text_size(px(style::TEXT_SMALL_PX))
         .cursor_pointer()
         .hover(|e| e.bg(p.hover))
         .child(label)
@@ -2928,6 +2936,7 @@ fn avatar(name: Option<&str>, email: &str, response: &str, photo: Option<&std::p
                     .justify_center()
                     // Maybe has no icon of its own: a question mark.
                     .when(name.is_empty(), |e| {
+                        // As big as the icons of the others.
                         e.text_size(px(8.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(hsla(0.0, 0.0, 1.0, 1.0))
@@ -2968,7 +2977,7 @@ fn answers(p: &Palette, current: &str, cx: &mut Context<CalendarView>) -> Div {
             .child(
                 div()
                     .text_color(p.muted)
-                    .text_size(px(10.0))
+                    .text_size(px(style::TEXT_HINT_PX))
                     .font_weight(FontWeight::NORMAL)
                     .child(keys),
             )
@@ -2983,7 +2992,7 @@ fn answers(p: &Palette, current: &str, cx: &mut Context<CalendarView>) -> Div {
     div()
         .flex_1()
         .flex()
-        .rounded(px(5.0))
+        .rounded(px(style::RADIUS_PX))
         .border_1()
         .border_color(p.border)
         .overflow_hidden()
@@ -3004,7 +3013,7 @@ pub(super) fn chip(
     div()
         .px_2()
         .py(px(2.0))
-        .rounded(px(4.0))
+        .rounded(px(style::RADIUS_PX))
         .border_1()
         .border_color(p.border)
         .cursor_pointer()
@@ -3027,7 +3036,7 @@ pub(super) fn list(p: &Palette, items: Vec<String>, at: usize) -> Div {
         .flex_col()
         .border_1()
         .border_color(p.border)
-        .rounded(px(4.0))
+        .rounded(px(style::RADIUS_PX))
         .children(items.into_iter().enumerate().map(|(i, label)| {
             div()
                 .px_2()

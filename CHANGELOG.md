@@ -111,6 +111,9 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ### Changed
 
+- One scale for the looks: five text sizes, two corner radii (and round),
+  one size of icon button, round colour dots everywhere, the same title on
+  every dialog and side panel, one red for today and for now.
 - The event card, dialogs, menus, the command menu, search and quick add
   stand off the calendar: a surface a step lighter than the days, a rim
   and a shadow that shows on the dark theme. They used to be the very

@@ -44,7 +44,8 @@ use serde_json::Value;
 use super::PEOPLE_FIELD_CONTEXT;
 use super::calendar::CalendarView;
 use super::panel::{PANEL_PX, chip};
-use super::style::{Palette, palette};
+use super::style::{self, Palette, palette};
+use super::widgets;
 
 /// Suggestions shown under a people field.
 const SHOWN: usize = 8;
@@ -1391,7 +1392,7 @@ fn suggestion_list(p: &Palette) -> Div {
         .flex_col()
         .border_1()
         .border_color(p.border)
-        .rounded(px(4.0))
+        .rounded(px(style::RADIUS_PX))
 }
 
 fn suggestion(f: &Found, chosen: bool, p: &Palette) -> Div {
@@ -1430,7 +1431,7 @@ pub fn render_side(view: &CalendarView, cx: &mut Context<CalendarView>) -> Optio
                     cx.stop_propagation();
                 }),
             )
-            .child(div().text_size(px(14.0)).child("Add a calendar"))
+            .child(widgets::heading("Add a calendar"))
             .child(div().text_color(p.muted).child(
                 "Someone's calendar joins your list, to colour, hide or remove. \
                  Enter adds · Esc closes",
@@ -1487,8 +1488,8 @@ pub fn render_side(view: &CalendarView, cx: &mut Context<CalendarView>) -> Optio
         .border_l_1()
         .border_color(p.border)
         .bg(p.surface)
-        .text_size(px(12.0))
-        .child(div().text_size(px(14.0)).child(title))
+        .text_size(px(style::TEXT_PX))
+        .child(widgets::heading(title))
         .child(div().text_color(p.muted).child(keys))
         .child(Input::new(&s.input));
     if let Some(list) = suggestions(view, SearchFor::Side, &p) {
@@ -1518,7 +1519,7 @@ pub fn render_side(view: &CalendarView, cx: &mut Context<CalendarView>) -> Optio
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().size(px(8.0)).rounded_full().bg(color))
+                .child(widgets::dot(color))
                 .child(
                     div()
                         .flex_1()
@@ -1570,7 +1571,7 @@ pub fn render_side(view: &CalendarView, cx: &mut Context<CalendarView>) -> Optio
                     .flex_col()
                     .px_2()
                     .py_1()
-                    .rounded(px(4.0))
+                    .rounded(px(style::RADIUS_PX))
                     .border_1()
                     .border_color(p.border)
                     .when(i == s.at, |e| e.bg(p.selection))
@@ -1611,7 +1612,7 @@ pub fn overlay_blocks(view: &CalendarView, day: Date, hour_px: f32) -> Vec<Div> 
                 .border_l_2()
                 .border_color(s.color.opacity(0.7))
                 .overflow_hidden()
-                .text_size(px(10.0))
+                .text_size(px(style::TEXT_HINT_PX))
                 .text_color(s.color)
                 .when(tall >= 14.0, |e| {
                     e.child(div().px_1().child(s.title.unwrap_or(s.who)))

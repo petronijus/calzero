@@ -19,7 +19,7 @@ use gpui_kit::*;
 
 use super::calendar::CalendarView;
 use super::panel::Field;
-use super::style::Palette;
+use super::style::{self, Palette};
 
 /// The key context around the location field.
 pub const LOCATION_FIELD_CONTEXT: &str = "LocationField";
@@ -210,7 +210,7 @@ pub fn list_of(f: &PlaceField, p: &Palette, cx: &mut Context<CalendarView>) -> O
             div()
                 .pl(px(26.0))
                 .text_color(p.muted)
-                .text_size(px(11.0))
+                .text_size(px(style::TEXT_SMALL_PX))
                 .child(format!("No suggestions: {why}")),
         );
     }
@@ -252,7 +252,7 @@ pub fn list_of(f: &PlaceField, p: &Palette, cx: &mut Context<CalendarView>) -> O
                 div()
                     .flex_none()
                     .text_color(p.faint)
-                    .text_size(px(10.0))
+                    .text_size(px(style::TEXT_HINT_PX))
                     .child(place.label.clone()),
             )
     });
@@ -263,14 +263,14 @@ pub fn list_of(f: &PlaceField, p: &Palette, cx: &mut Context<CalendarView>) -> O
             .flex_col()
             .border_1()
             .border_color(p.border)
-            .rounded(px(4.0))
+            .rounded(px(style::RADIUS_PX))
             .children(rows)
             .child(
                 div()
                     .px_2()
                     .py(px(2.0))
                     .text_color(p.faint)
-                    .text_size(px(10.0))
+                    .text_size(px(style::TEXT_HINT_PX))
                     .child("↑↓ choose · Enter takes · Esc closes · Mapy.com"),
             ),
     )

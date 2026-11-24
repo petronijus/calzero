@@ -32,6 +32,7 @@ use super::LIST_CONTEXT;
 use super::calendar::CalendarView;
 use super::data::{CalendarChange, CalendarRow};
 use super::style::{self, Palette, palette};
+use super::widgets;
 
 /// A calendar's row.
 const LIST_ROW_PX: f32 = 24.0;
@@ -77,11 +78,11 @@ impl Render for DragGhost {
             .gap_2()
             .px_2()
             .h(px(LIST_ROW_PX))
-            .rounded(px(4.0))
+            .rounded(px(style::RADIUS_PX))
             .text_size(px(style::TEXT_PX))
             .text_color(p.foreground)
             .opacity(0.95)
-            .child(div().size(px(10.0)).rounded_full().bg(self.color))
+            .child(widgets::dot(self.color))
             .child(self.name.clone())
     }
 }
@@ -378,7 +379,7 @@ pub fn render(
                 .h(px(24.0))
                 .flex()
                 .items_center()
-                .rounded(px(4.0))
+                .rounded(px(style::RADIUS_PX))
                 .text_color(p.faint)
                 .cursor_pointer()
                 .hover(|e| e.bg(p.hover))
@@ -434,7 +435,7 @@ fn mini_month(view: &CalendarView, p: &Palette, cx: &mut Context<CalendarView>) 
                 div()
                     .flex_1()
                     .text_center()
-                    .text_size(px(10.0))
+                    .text_size(px(style::TEXT_HINT_PX))
                     .text_color(p.muted)
                     .child(
                         d.strftime("%a")
@@ -458,8 +459,8 @@ fn mini_month(view: &CalendarView, p: &Palette, cx: &mut Context<CalendarView>) 
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(12.0))
-                    .text_size(px(11.0))
+                    .rounded_full()
+                    .text_size(px(style::TEXT_SMALL_PX))
                     .cursor_pointer()
                     .text_color(if grid.contains(d) {
                         p.foreground
@@ -495,7 +496,7 @@ fn arrow(
         .id(id)
         .w(px(22.0))
         .text_center()
-        .rounded(px(4.0))
+        .rounded(px(style::RADIUS_PX))
         .cursor_pointer()
         .text_color(p.muted)
         .hover(|e| e.bg(p.hover))
@@ -540,7 +541,7 @@ fn calendar_list(
                     .pb_1()
                     .flex()
                     .gap_1()
-                    .text_size(px(11.0))
+                    .text_size(px(style::TEXT_SMALL_PX))
                     .text_color(p.faint)
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -590,7 +591,7 @@ fn calendar_list(
             }))
             .child(
                 div()
-                    .size(px(10.0))
+                    .size(px(style::DOT_PX))
                     .rounded_full()
                     .map(|e| match row.shown {
                         true => e.bg(color),
@@ -601,24 +602,15 @@ fn calendar_list(
         // While its removal is asked about, the row shows that alone.
         let confirming = row.can_unpin && view.confirm_unpin == Some(key);
         let tool = |id: &'static str, icon: &'static str| {
-            div()
+            widgets::icon_square(icon, p.selection, p)
                 .id((id, i))
                 .debug_selector(move || format!("{id}-{i}"))
-                .flex_none()
-                .size(px(20.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .rounded(px(4.0))
-                .hover(|e| e.bg(p.selection))
                 // The press is the tool's: the row neither drags nor takes
                 // it for its own, which would end its hover.
                 .on_mouse_down(MouseButton::Left, |_, w, cx| {
                     w.prevent_default();
                     cx.stop_propagation();
                 })
-                .child(super::panel::icon(icon, p.muted))
         };
         let eye = tool("calendar-eye", if row.shown { "eye" } else { "eye-off" }).on_click(
             cx.listener(move |v, _, _, cx| {
@@ -641,8 +633,8 @@ fn calendar_list(
                 .items_center()
                 .gap_1()
                 .px_1()
-                .rounded(px(4.0))
-                .text_size(px(10.0))
+                .rounded(px(style::RADIUS_PX))
+                .text_size(px(style::TEXT_HINT_PX))
                 .text_color(p.warning)
                 .cursor_pointer()
                 .hover(|e| e.bg(p.selection))
@@ -700,7 +692,7 @@ fn calendar_list(
             .px_1()
             .h(px(LIST_ROW_PX))
             .flex_none()
-            .rounded(px(4.0))
+            .rounded(px(style::RADIUS_PX))
             .relative()
             .top(px(view.row_off(key, cx)))
             // The one dragged leaves a faint print in its place.
@@ -750,7 +742,7 @@ fn calendar_list(
             .when(row.is_default, |e| {
                 e.child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(px(style::TEXT_HINT_PX))
                         .text_color(p.faint)
                         .child("default"),
                 )
@@ -790,7 +782,7 @@ fn calendar_list(
         .child(
             div()
                 .px_1()
-                .text_size(px(11.0))
+                .text_size(px(style::TEXT_SMALL_PX))
                 .text_color(p.muted)
                 .child("Calendars"),
         )
@@ -855,7 +847,7 @@ fn palette_row(
                 div()
                     .id(("palette-reset", i))
                     .px_1()
-                    .text_size(px(10.0))
+                    .text_size(px(style::TEXT_HINT_PX))
                     .text_color(p.muted)
                     .cursor_pointer()
                     .hover(|e| e.text_color(p.foreground))

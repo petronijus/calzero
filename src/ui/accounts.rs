@@ -20,7 +20,7 @@ use gpui_kit::*;
 use super::ACCOUNTS_CONTEXT;
 use super::calendar::CalendarView;
 use super::data::Command;
-use super::style::palette;
+use super::style::{self, palette};
 use super::widgets;
 
 impl CalendarView {
@@ -384,7 +384,7 @@ pub fn render(
                 .gap_2()
                 .px_2()
                 .h(px(30.0))
-                .rounded(px(4.0))
+                .rounded(px(style::RADIUS_PX))
                 .cursor_pointer()
                 .when(here, |e| e.bg(p.selection))
                 .hover(|e| e.bg(p.hover))
@@ -399,7 +399,7 @@ pub fn render(
                 .when(!here || actions.is_none(), |e| {
                     e.child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(style::TEXT_SMALL_PX))
                             .text_color(if warn { p.warning } else { p.muted })
                             .child(detail),
                     )
@@ -487,18 +487,18 @@ pub fn render(
             .child(
                 widgets::panel(&p)
                     .when(confirming, |e| e.border_color(p.warning))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Accounts"))
+                    .child(widgets::heading("Accounts"))
                     .child(list)
                     .children(question.map(|q| {
                         div()
-                            .text_size(px(12.0))
+                            .text_size(px(style::TEXT_PX))
                             .text_color(if confirming { p.warning } else { p.foreground })
                             .child(q)
                     }))
                     .children(buttons)
                     .children(message.map(|(text, failed)| {
                         div()
-                            .text_size(px(12.0))
+                            .text_size(px(style::TEXT_PX))
                             .text_color(if failed { p.warning } else { p.foreground })
                             .child(text)
                     }))

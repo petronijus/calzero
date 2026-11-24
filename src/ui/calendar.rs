@@ -1292,8 +1292,8 @@ impl CalendarView {
                 .items_center()
                 .gap_1()
                 .px_2()
-                .h(px(22.0))
-                .text_size(px(11.0))
+                .h(px(style::CONTROL_PX))
+                .text_size(px(style::TEXT_SMALL_PX))
                 .cursor_pointer()
                 .when(on, |e| e.bg(p.selection))
                 .hover(|e| e.bg(p.hover))
@@ -1308,7 +1308,7 @@ impl CalendarView {
         let views = div()
             .flex()
             .flex_none()
-            .rounded(px(4.0))
+            .rounded(px(style::RADIUS_PX))
             .border_1()
             .border_color(p.border)
             .overflow_hidden()
@@ -1407,14 +1407,14 @@ impl CalendarView {
             }))
             .child(
                 div()
-                    .text_size(px(16.0))
+                    .text_size(px(style::TEXT_TITLE_PX))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.period.title()),
             )
             .when(!flags.is_empty(), |e| {
                 e.child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(px(style::TEXT_SMALL_PX))
                         .text_color(p.muted)
                         .child(flags.join(" · ")),
                 )
@@ -1425,14 +1425,14 @@ impl CalendarView {
                     div()
                         .debug_selector(|| "notice".into())
                         .mr_3()
-                        .text_size(px(12.0))
+                        .text_size(px(style::TEXT_PX))
                         .text_color(p.foreground)
                         .child(notice),
                 )
             })
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(px(style::TEXT_PX))
                     .text_color(p.warning)
                     .child(self.status_line()),
             )
@@ -1515,7 +1515,7 @@ impl CalendarView {
                     div()
                         .w(px(420.0))
                         .p_2()
-                        .rounded(px(8.0))
+                        .rounded(px(style::RADIUS_RAISED_PX))
                         .border_1()
                         .border_color(if error { p.warning } else { p.edge })
                         .bg(p.surface)
@@ -1525,7 +1525,7 @@ impl CalendarView {
                             e.child(
                                 div()
                                     .pt_1()
-                                    .text_size(px(11.0))
+                                    .text_size(px(style::TEXT_SMALL_PX))
                                     .text_color(p.warning)
                                     .child("Not a date this understands"),
                             )

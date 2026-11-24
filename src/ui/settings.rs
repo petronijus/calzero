@@ -28,7 +28,7 @@ use gpui_kit::*;
 use super::calendar::CalendarView;
 use super::data::CalendarChange;
 use super::data::CalendarRow;
-use super::style::{Palette, palette};
+use super::style::{self, Palette, palette};
 use super::widgets;
 
 /// The key context of the dialog.
@@ -716,7 +716,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                 .justify_between()
                 .px_2()
                 .py(px(5.0))
-                .rounded(px(4.0))
+                .rounded(px(style::RADIUS_PX))
                 .cursor_pointer()
                 .hover(|e| e.bg(p.hover))
                 .when(on, |e| e.bg(p.selection).font_weight(FontWeight::SEMIBOLD))
@@ -731,7 +731,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                 .child(
                     div()
                         .text_color(p.faint)
-                        .text_size(px(10.0))
+                        .text_size(px(style::TEXT_HINT_PX))
                         .child((i + 1).to_string()),
                 )
         })
@@ -776,13 +776,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                                     .gap_1()
                                     .border_r_1()
                                     .border_color(p.border)
-                                    .child(
-                                        div()
-                                            .pb_2()
-                                            .text_size(px(14.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("Settings"),
-                                    )
+                                    .child(widgets::heading("Settings").pb_2())
                                     .children(nav),
                             )
                             .child(
@@ -807,7 +801,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                             .border_t_1()
                             .border_color(p.border)
                             .text_color(p.muted)
-                            .text_size(px(11.0))
+                            .text_size(px(style::TEXT_SMALL_PX))
                             .child(keys)
                             .child(format!(
                                 "calzero {} · About: Ctrl+Shift+I",
@@ -828,7 +822,7 @@ fn heading(title: &str, description: &str, p: &Palette) -> Div {
         .gap_1()
         .child(
             div()
-                .text_size(px(16.0))
+                .text_size(px(style::TEXT_TITLE_PX))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title.to_owned()),
         )
@@ -850,7 +844,7 @@ fn row_line(
         .flex_col()
         .px_2()
         .py_1()
-        .rounded(px(4.0))
+        .rounded(px(style::RADIUS_PX))
         .cursor_pointer()
         .hover(|e| e.bg(p.hover))
         .when(chosen, |e| e.bg(p.selection))
@@ -874,7 +868,7 @@ fn row_line(
                 div()
                     .pl(px(182.0))
                     .text_color(p.faint)
-                    .text_size(px(11.0))
+                    .text_size(px(style::TEXT_SMALL_PX))
                     .child(hint),
             )
         })
@@ -1034,7 +1028,7 @@ fn calendar_list(
                 div()
                     .pt_2()
                     .text_color(p.muted)
-                    .text_size(px(11.0))
+                    .text_size(px(style::TEXT_SMALL_PX))
                     .child(row.account.clone()),
             );
         }
@@ -1052,7 +1046,7 @@ fn calendar_list(
                 .gap_3()
                 .px_2()
                 .py_1()
-                .rounded(px(4.0))
+                .rounded(px(style::RADIUS_PX))
                 .cursor_pointer()
                 .hover(|e| e.bg(p.hover))
                 .when(i == s.at, |e| e.bg(p.selection))
@@ -1147,7 +1141,7 @@ fn calendar_page(
             .flex_col()
             .px_2()
             .py_1()
-            .rounded(px(4.0))
+            .rounded(px(style::RADIUS_PX))
             .cursor_pointer()
             .hover(|e| e.bg(p.hover))
             .when(i == s.calendar_at, |e| e.bg(p.selection))
@@ -1183,7 +1177,7 @@ fn calendar_page(
                     div()
                         .pl(px(182.0))
                         .text_color(p.faint)
-                        .text_size(px(11.0))
+                        .text_size(px(style::TEXT_SMALL_PX))
                         .child(hint),
                 )
             })
@@ -1209,5 +1203,5 @@ fn swatch(row: &CalendarRow) -> Div {
         .color
         .map(|c| rgb(c.shown().to_u32()))
         .unwrap_or_else(|| rgb(0x888888));
-    div().size(px(10.0)).rounded_full().bg(color)
+    widgets::dot(color.into())
 }

@@ -430,7 +430,7 @@ pub fn gutter(view: &CalendarView, day: Date, hour_px: f32, grid_h: f32) -> Div 
                                     .absolute()
                                     .top(px(hour as f32 * hour_px - 7.0))
                                     .right(px(6.0))
-                                    .text_size(px(11.0))
+                                    .text_size(px(style::TEXT_SMALL_PX))
                                     .text_color(if c.primary { p.muted } else { p.faint })
                                     .child(label),
                             )
@@ -445,9 +445,9 @@ pub fn gutter(view: &CalendarView, day: Date, hour_px: f32, grid_h: f32) -> Div 
                         .px_1()
                         .flex()
                         .items_center()
-                        .rounded(px(style::NOW_BUBBLE_PX / 2.0))
-                        .bg(p.now)
-                        .text_size(px(10.0))
+                        .rounded_full()
+                        .bg(p.today)
+                        .text_size(px(style::TEXT_HINT_PX))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(gpui_kit::white())
                         .child(text)
@@ -477,7 +477,7 @@ pub fn headers(view: &CalendarView, cx: &mut Context<CalendarView>) -> Stateful<
                 .pr(px(6.0))
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_size(px(10.0))
+                .text_size(px(style::TEXT_HINT_PX))
                 .text_color(if c.travel {
                     p.warning
                 } else if c.primary {
@@ -548,7 +548,12 @@ pub fn dialog(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
         });
         list = list.child(
             row(i, name, here, &p, cx)
-                .child(div().text_size(px(11.0)).text_color(p.muted).child(detail))
+                .child(
+                    div()
+                        .text_size(px(style::TEXT_SMALL_PX))
+                        .text_color(p.muted)
+                        .child(detail),
+                )
                 .children(actions),
         );
     }
@@ -567,13 +572,14 @@ pub fn dialog(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
         widgets::modal(&view.zones_focus, ZONES_CONTEXT, cx)
             .child(
                 widgets::panel(&p)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Time zones"))
+                    .child(widgets::heading("Time zones"))
                     .child(list)
-                    .children(
-                        view.zones_message
-                            .clone()
-                            .map(|m| div().text_size(px(12.0)).text_color(p.warning).child(m)),
-                    )
+                    .children(view.zones_message.clone().map(|m| {
+                        div()
+                            .text_size(px(style::TEXT_PX))
+                            .text_color(p.warning)
+                            .child(m)
+                    }))
                     .child(
                         div()
                             .flex()
@@ -581,7 +587,7 @@ pub fn dialog(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(px(11.0))
+                                    .text_size(px(style::TEXT_SMALL_PX))
                                     .text_color(p.muted)
                                     .child(hint),
                             )
@@ -613,7 +619,7 @@ pub fn picker(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                 .h(px(24.0))
                 .flex()
                 .items_center()
-                .rounded(px(4.0))
+                .rounded(px(style::RADIUS_PX))
                 .cursor_pointer()
                 .when(i == picker.chosen, |e| e.bg(p.selection))
                 .hover(|e| e.bg(p.hover))
@@ -655,9 +661,12 @@ pub fn picker(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                 widgets::panel(&p)
                     .child(Input::new(&picker.input))
                     .child(matches)
-                    .children(
-                        error.map(|e| div().text_size(px(11.0)).text_color(p.warning).child(e)),
-                    )
+                    .children(error.map(|e| {
+                        div()
+                            .text_size(px(style::TEXT_SMALL_PX))
+                            .text_color(p.warning)
+                            .child(e)
+                    }))
                     .child(
                         div()
                             .flex()
@@ -702,7 +711,7 @@ fn row(
         .gap_2()
         .px_2()
         .h(px(30.0))
-        .rounded(px(4.0))
+        .rounded(px(style::RADIUS_PX))
         .cursor_pointer()
         .when(selected, |e| e.bg(p.selection))
         .hover(|e| e.bg(p.hover))
@@ -809,7 +818,7 @@ pub fn zone_offer(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option
             .border_b_1()
             .border_color(p.border)
             .bg(p.selection)
-            .text_size(px(12.0))
+            .text_size(px(style::TEXT_PX))
             .child(div().flex_1().child(format!(
                 "The system's time zone is now {name}. Show the calendar in it?"
             )))

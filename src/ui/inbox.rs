@@ -282,7 +282,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                 .gap_3()
                 .px_2()
                 .py(px(3.0))
-                .rounded(px(4.0))
+                .rounded(px(style::RADIUS_PX))
                 .when(i == d.at, |e| e.bg(p.selection))
                 .child(div().flex_1().overflow_hidden().child(style::title(o)))
                 .child(div().text_color(p.muted).child(format!("{when}{series}")))
@@ -304,11 +304,9 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .text_size(px(12.0))
+                    .text_size(px(style::TEXT_PX))
                     .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Invitations to answer"),
+                        widgets::heading("Invitations to answer"),
                     )
                     .when(empty, |e| {
                         e.child(div().py_2().text_color(p.muted).child(
@@ -321,7 +319,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                     })
                     .children(rows)
                     .child(
-                        div().pt_2().text_color(p.muted).text_size(px(11.0)).child(
+                        div().pt_2().text_color(p.muted).text_size(px(style::TEXT_SMALL_PX)).child(
                             "↑↓ choose · Y yes · N no · M maybe · Delete puts it aside · Enter shows it · Esc closes",
                         ),
                     ),

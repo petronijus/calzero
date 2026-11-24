@@ -224,7 +224,7 @@ pub fn render(
                 .pt(px(4.0))
                 .pr(px(6.0))
                 .text_right()
-                .text_size(px(10.0))
+                .text_size(px(style::TEXT_HINT_PX))
                 .text_color(p.muted)
                 .cursor_pointer()
                 .on_click(cx.listener(|v, _, _, cx| v.cycle_lane_by_mouse(cx)))
@@ -235,7 +235,7 @@ pub fn render(
                         div()
                             .id("all-day-less")
                             .debug_selector(|| "all-day-less".to_owned())
-                            .rounded(px(4.0))
+                            .rounded(px(style::RADIUS_PX))
                             .hover(|e| e.text_color(p.foreground))
                             .on_click(cx.listener(|v, _, _, cx| {
                                 cx.stop_propagation();
@@ -295,7 +295,7 @@ pub fn render(
                         .h(px(style::ROW_PX - 2.0))
                         .px_1()
                         .overflow_hidden()
-                        .rounded(px(4.0))
+                        .rounded(px(style::RADIUS_PX))
                         .border_1()
                         .border_color(accent)
                         .bg(accent)
@@ -363,10 +363,10 @@ pub fn render(
                                 .left(px(column_edge(col_w, i) + 2.0))
                                 .w(px(column_edge(col_w, i + 1) - column_edge(col_w, i) - 4.0))
                                 .px_1()
-                                .rounded(px(4.0))
+                                .rounded(px(style::RADIUS_PX))
                                 .when(seen, |e| e.hover(|e| e.bg(p.hover)))
                                 .h(px(style::ROW_PX - 2.0))
-                                .text_size(px(11.0))
+                                .text_size(px(style::TEXT_SMALL_PX))
                                 .text_color(p.muted)
                                 .cursor_pointer()
                                 .on_hover(cx.listener(move |v, over: &bool, _, cx| {
@@ -520,7 +520,7 @@ fn day_header(c: &Ctx, i: usize, d: Date) -> Div {
     let today = d == c.view.today;
     let number = div()
         .px(px(6.0))
-        .rounded(px(10.0))
+        .rounded_full()
         .when(today, |e| e.bg(c.p.today).text_color(gpui_kit::white()))
         .child(d.day().to_string());
     div()
@@ -535,7 +535,7 @@ fn day_header(c: &Ctx, i: usize, d: Date) -> Div {
         .gap_1()
         .border_l_1()
         .border_color(c.p.border)
-        .text_size(px(13.0))
+        .text_size(px(style::TEXT_HEADING_PX))
         .when(style::is_weekend(d), |e| e.bg(c.p.weekend))
         .child(
             div()
@@ -647,7 +647,7 @@ fn day_column(
     if d != c.view.today && c.view.period.contains(c.view.today) && c.view.period.contains(d) {
         let now = c.view.now.to_zoned(c.view.zone.clone());
         let minute = f32::from(now.hour()) * 60.0 + f32::from(now.minute());
-        let mut faint = c.p.now;
+        let mut faint = c.p.today;
         faint.a = 0.3;
         col = col.child(
             div()
@@ -671,7 +671,7 @@ fn day_column(
                     .left_0()
                     .right_0()
                     .h(px(2.0))
-                    .bg(c.p.now),
+                    .bg(c.p.today),
             )
             .child(
                 div()
@@ -680,7 +680,7 @@ fn day_column(
                     .left(px(-4.0))
                     .size(px(8.0))
                     .rounded_full()
-                    .bg(c.p.now),
+                    .bg(c.p.today),
             );
     }
     col
@@ -750,8 +750,16 @@ fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence, cx: &mut Context<CalendarView>
     // A part of an event that goes on across midnight has square corners
     // where it is cut.
     let (top_r, bottom_r) = (
-        if b.from_previous_day { 0.0 } else { 4.0 },
-        if b.into_next_day { 0.0 } else { 4.0 },
+        if b.from_previous_day {
+            0.0
+        } else {
+            style::RADIUS_PX
+        },
+        if b.into_next_day {
+            0.0
+        } else {
+            style::RADIUS_PX
+        },
     );
     outer
         .absolute()
@@ -842,7 +850,7 @@ fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence, cx: &mut Context<CalendarView>) ->
         .h(px(style::ROW_PX - 2.0))
         .px_1()
         .overflow_hidden()
-        .rounded(px(4.0))
+        .rounded(px(style::RADIUS_PX))
         .bg(look.fill)
         .text_color(look.text)
         .border_1()

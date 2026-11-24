@@ -34,7 +34,30 @@ pub const MIN_BLOCK_PX: f32 = 18.0;
 pub const CASCADE_INDENT_PX: f32 = 14.0;
 /// The grid scrolls to this hour when the view opens on a day without now.
 pub const FIRST_HOUR: f32 = 7.0;
+
+// The type scale: every text is one of these five.
+/// Keys and notes beside what they belong to.
+pub const TEXT_HINT_PX: f32 = 10.0;
+/// Buttons, hints, the events of a month.
+pub const TEXT_SMALL_PX: f32 = 11.0;
+/// Everything else.
 pub const TEXT_PX: f32 = 12.0;
+/// A dialog's or a side panel's title, the days over the grid.
+pub const TEXT_HEADING_PX: f32 = 14.0;
+/// The period, an event's title in its card, a settings section.
+pub const TEXT_TITLE_PX: f32 = 16.0;
+
+// Corners: these two, and round (`rounded_full`).
+/// Controls, rows, fields, event blocks.
+pub const RADIUS_PX: f32 = 4.0;
+/// Whatever is raised over the days.
+pub const RADIUS_RAISED_PX: f32 = 8.0;
+
+/// The height of a button, and an icon button's side.
+pub const CONTROL_PX: f32 = 22.0;
+/// A calendar's or an event's colour in a list.
+pub const DOT_PX: f32 = 10.0;
+
 pub const LINE_PX: f32 = 16.0;
 
 thread_local! {
@@ -82,8 +105,8 @@ pub struct Palette {
     pub weekend: Hsla,
     /// Over the hours nobody works.
     pub off_hours: Hsla,
+    /// Today, and the line and bubble of the time now.
     pub today: Hsla,
-    pub now: Hsla,
     pub warning: Hsla,
     /// The selected row, the days of the period in the mini month.
     pub selection: Hsla,
@@ -115,7 +138,6 @@ pub fn palette() -> Palette {
             weekend: hsla(0.0, 0.0, 0.0, 0.025),
             off_hours: hsla(0.62, 0.2, 0.3, 0.07),
             today: hsla(0.0, 0.75, 0.5, 1.0),
-            now: hsla(0.0, 0.8, 0.5, 1.0),
             warning: hsla(0.08, 0.9, 0.42, 1.0),
             selection: hsla(0.6, 0.6, 0.5, 0.2),
             hover: hsla(0.0, 0.0, 0.0, 0.05),
@@ -136,7 +158,6 @@ pub fn palette() -> Palette {
         weekend: hsla(0.0, 0.0, 1.0, 0.025),
         off_hours: hsla(0.0, 0.0, 0.0, 0.3),
         today: hsla(0.0, 0.85, 0.62, 1.0),
-        now: hsla(0.0, 0.85, 0.6, 1.0),
         warning: hsla(0.11, 0.9, 0.6, 1.0),
         selection: hsla(0.6, 0.4, 0.5, 0.25),
         hover: hsla(0.0, 0.0, 1.0, 0.06),

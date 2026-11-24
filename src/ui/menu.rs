@@ -230,7 +230,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
             .gap_3()
             .px_2()
             .py(px(3.0))
-            .rounded(px(3.0))
+            .rounded(px(style::RADIUS_PX))
             .cursor_pointer()
             .when(i == m.chosen, |e| e.bg(p.selection))
             .hover(|e| e.bg(p.hover))
@@ -272,9 +272,9 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                     .bg(p.surface)
                     .border_1()
                     .border_color(p.edge)
-                    .rounded(px(6.0))
+                    .rounded(px(style::RADIUS_RAISED_PX))
                     .shadow(style::raised_shadow(&p))
-                    .text_size(px(12.0))
+                    .text_size(px(style::TEXT_PX))
                     .children(entries),
             )
             .into_any_element(),

@@ -33,11 +33,11 @@ pub fn button(
         .items_center()
         .gap_1()
         .px_2()
-        .h(px(22.0))
-        .rounded(px(4.0))
+        .h(px(style::CONTROL_PX))
+        .rounded(px(style::RADIUS_PX))
         .border_1()
         .border_color(p.border)
-        .text_size(px(11.0))
+        .text_size(px(style::TEXT_SMALL_PX))
         .cursor_pointer()
         .hover(|e| e.bg(p.hover))
         .on_mouse_down(MouseButton::Left, keep_out_of_titlebar_drag)
@@ -57,6 +57,39 @@ pub fn button(
         })
 }
 
+/// A calendar's or an event's colour in a list.
+pub fn dot(color: Hsla) -> Div {
+    div()
+        .flex_none()
+        .size(px(style::DOT_PX))
+        .rounded_full()
+        .bg(color)
+}
+
+/// The title of a dialog or a side panel.
+pub fn heading(title: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .text_size(px(style::TEXT_HEADING_PX))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title.into())
+}
+
+/// The borderless square every icon button is, `hover` under the mouse:
+/// what a press does is the caller's.
+pub fn icon_square(icon: &str, hover: Hsla, p: &Palette) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(style::CONTROL_PX))
+        .rounded(px(style::RADIUS_PX))
+        .cursor_pointer()
+        .hover(move |e| e.bg(hover))
+        .child(super::panel::icon(icon, p.muted))
+}
+
 /// A borderless square button with an icon, for the toolbar.
 pub fn icon_button(
     id: &'static str,
@@ -65,17 +98,9 @@ pub fn icon_button(
     cx: &mut Context<CalendarView>,
     on_click: impl Fn(&mut CalendarView, &mut Window, &mut Context<CalendarView>) + 'static,
 ) -> Stateful<Div> {
-    div()
+    icon_square(icon, p.hover, p)
         .id(id)
         .debug_selector(move || id.to_owned())
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(24.0))
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .hover(|e| e.bg(p.hover))
         .on_mouse_down(MouseButton::Left, keep_out_of_titlebar_drag)
         .on_click(cx.listener(move |v, e: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -84,7 +109,6 @@ pub fn icon_button(
             }
             on_click(v, window, cx);
         }))
-        .child(super::panel::icon(icon, p.muted))
 }
 
 /// A dialog's backdrop, over the whole window: the views underneath take
@@ -119,7 +143,7 @@ pub fn panel(p: &Palette) -> Div {
     style::raised(div(), p)
         .w(px(520.0))
         .p_3()
-        .rounded(px(8.0))
+        .rounded(px(style::RADIUS_RAISED_PX))
         .flex()
         .flex_col()
         .gap_2()

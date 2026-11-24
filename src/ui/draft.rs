@@ -983,7 +983,7 @@ pub fn panel(
                 .flex_col()
                 .border_1()
                 .border_color(p.border)
-                .rounded(px(4.0))
+                .rounded(px(style::RADIUS_PX))
                 .children(view.draft_list_items(of).into_iter().enumerate().map(
                     |(i, (label, dot))| {
                         div()
@@ -997,9 +997,7 @@ pub fn panel(
                             .cursor_pointer()
                             .hover(|e| e.bg(p.hover))
                             .when(i == at, |e| e.bg(p.selection))
-                            .when_some(dot, |e, c| {
-                                e.child(div().flex_none().size(px(8.0)).rounded(px(2.0)).bg(c))
-                            })
+                            .when_some(dot, |e, c| e.child(widgets::dot(c)))
                             .child(label)
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -1094,7 +1092,7 @@ pub fn panel(
         people = people.child(
             div()
                 .ml(px(26.0))
-                .text_size(px(11.0))
+                .text_size(px(style::TEXT_SMALL_PX))
                 .text_color(p.muted)
                 .child("Creating it asks whether to e-mail invitations"),
         );
@@ -1181,7 +1179,6 @@ pub fn panel(
     }
     what = what.child(line(&p, "link", "", Input::new(&d.link)));
 
-    let dot = |c: Hsla| div().flex_none().size(px(10.0)).rounded(px(2.0)).bg(c);
     let how = section(&p)
         .child(line(
             &p,
@@ -1191,7 +1188,7 @@ pub fn panel(
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(dot(calendar_color))
+                .child(widgets::dot(calendar_color))
                 .child(
                     chip(&p, calendar, cx, |v, w, cx| {
                         v.draft_open_list(DraftList::Calendar, w, cx)
@@ -1210,7 +1207,7 @@ pub fn panel(
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(dot(color))
+                .child(widgets::dot(color))
                 .child(chip(&p, color_name.into(), cx, |v, w, cx| {
                     v.draft_open_list(DraftList::Color, w, cx)
                 })),
@@ -1269,13 +1266,8 @@ pub fn panel(
             .child(
                 widgets::panel(&p)
                     .max_h(px(room.max(200.0)))
-                    .text_size(px(12.0))
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("New event"),
-                    )
+                    .text_size(px(style::TEXT_PX))
+                    .child(widgets::heading("New event"))
                     .child(
                         div()
                             .id("draft-fields")
@@ -1287,7 +1279,7 @@ pub fn panel(
                             .gap_3()
                             .child(
                                 div()
-                                    .text_size(px(15.0))
+                                    .text_size(px(style::TEXT_TITLE_PX))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(Input::new(&d.input)),
                             )
@@ -1309,7 +1301,7 @@ pub fn panel(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(10.0))
+                                    .text_size(px(style::TEXT_HINT_PX))
                                     .text_color(p.muted)
                                     .child("Tab fields · Alt+↑/↓ move · Ctrl+↑/↓ length"),
                             )

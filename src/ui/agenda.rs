@@ -11,6 +11,7 @@ use gpui_kit::*;
 
 use super::calendar::CalendarView;
 use super::style::{self, palette};
+use super::widgets;
 
 pub fn render(view: &mut CalendarView, cx: &mut Context<CalendarView>) -> impl IntoElement {
     let p = palette();
@@ -79,12 +80,12 @@ pub fn render(view: &mut CalendarView, cx: &mut Context<CalendarView>) -> impl I
                     .gap_3()
                     .px_2()
                     .py(px(3.0))
-                    .rounded(px(4.0))
+                    .rounded(px(style::RADIUS_PX))
                     .cursor_pointer()
                     .when(selected, |e| e.bg(p.selection))
                     .when(!selected, |e| e.hover(|e| e.bg(p.hover)))
                     .when(o.declined, |e| e.opacity(0.5))
-                    .child(div().size(px(8.0)).rounded_full().bg(accent))
+                    .child(widgets::dot(accent))
                     .child(div().w(px(150.0)).text_color(p.muted).child(when))
                     .child(div().flex_1().overflow_hidden().child(style::title(o)))
                     .child(

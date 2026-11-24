@@ -160,6 +160,10 @@ docs/          PLAN.md (phases, status), development.md, research/
 - Toolchain pins: Rust stable ≥ 1.99 (edition 2024); GPUI's system
   libraries on Linux (Vulkan loader, Wayland, xkbcommon, fontconfig,
   freetype). `just doctor` checks them.
+- Looks come from `src/ui/style.rs`: text sizes (`TEXT_*_PX`), corners
+  (`RADIUS_*_PX` or `rounded_full`), `CONTROL_PX`, `DOT_PX`, the palette;
+  never a number at the use. Shared pieces (button, icon square, dot,
+  heading) are in `src/ui/widgets.rs`.
 - Formatting is automatic (pre-commit hook): rustfmt (`rustfmt.toml`) and,
   for the Python dev tooling, ruff (`ruff.toml`).
 - Git identity: personal (`petronijus`), repo private on GitHub.

@@ -1160,7 +1160,7 @@ pub fn ghost_block(view: &CalendarView, g: &Ghost, hour_px: f32, p: &Palette) ->
         .h(px(height))
         .px_1()
         .overflow_hidden()
-        .rounded(px(4.0))
+        .rounded(px(style::RADIUS_PX))
         .border_1()
         .border_color(accent)
         .bg(accent)

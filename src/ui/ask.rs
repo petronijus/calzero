@@ -990,7 +990,7 @@ impl CalendarView {
                 .gap_2()
                 .px_2()
                 .py_1()
-                .rounded(px(4.0))
+                .rounded(px(style::RADIUS_PX))
                 .when(on, |e| e.bg(p.selection))
                 .child(div().w(px(14.0)).child(if on { "●" } else { "○" }))
                 .child(div().flex_1().child(label))
@@ -1007,13 +1007,9 @@ impl CalendarView {
             .bg(p.surface)
             .border_1()
             .border_color(p.edge)
-            .rounded(px(8.0))
+            .rounded(px(style::RADIUS_RAISED_PX))
             .shadow(super::style::raised_shadow(&p))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("{verb} {what}")),
-            )
+            .child(widgets::heading(format!("{verb} {what}")))
             .when_some(ask.detail.clone(), |e, d| e.child(div().child(d)));
         if ask.forced == Some(Scope::All) && !matches!(ask.asked, Asked::Fields(..)) {
             panel = panel.child(
