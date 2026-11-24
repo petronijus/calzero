@@ -33,6 +33,9 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
   and a third of it in the month's. The installed program is optimised as
   a whole (54 to 45 MB), and the local store gives back the room deleted
   events left (61 to 41 MB).
+- The bar asks the running calzero on its socket (`next`) instead of
+  starting `calzero --next` every half minute; without a running one it
+  still does.
 - The calendar list is quieter: faded names, a dot of the calendar's colour
   instead of a box. The dot opens the colours (it hid the calendar before;
   the eye does), and three dots (or a right click, `O`) open a menu with

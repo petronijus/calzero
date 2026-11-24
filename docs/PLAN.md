@@ -875,6 +875,11 @@ series, 16 calendars), release build:
   is built with the `dist` profile (fat LTO, one codegen unit: about 8 %).
   mimalloc would take another tenth for some 12 MB more; left out. The
   idle app's 100 wake-ups a second are a thread of the NVIDIA driver.
+- 2026-11-24, idle (two times 3 minutes, in the background): 0.22–0.25 % of
+  one core, of which 0.14 % is a thread of the NVIDIA driver (99 wake-ups a
+  second; no driver setting tried stops it) and about 0.1 % calzero, mostly
+  polling. The bar's process every half minute (15 ms of CPU) is gone: the
+  running app answers from the meetings it keeps.
 - Left as it is: polling. With focus every calendar is asked every 10 s
   (16 calendars, about 80 requests a minute, holiday calendars hourly),
   without it every minute. Small `syncToken` reads, far under Google's
