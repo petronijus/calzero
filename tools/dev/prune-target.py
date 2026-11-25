@@ -12,7 +12,8 @@ built with, so the listing compiles nothing.
 
 Name every command whose output is worth keeping in that directory: what none
 of them lists goes. A command of another workspace sharing the directory runs
-where it says: "spikes/one: cargo test --no-run". Without a command (a build
+where it says: "spikes/one: cargo test --no-run". Variables of one command
+go in front of it: "env CC=… cargo build". Without a command (a build
 that cannot be listed) only older units of the workspace's own packages go.
 
 Never fails the recipe it follows: another cargo at work, or a listing that
