@@ -9,7 +9,7 @@
 //! The question of an answer to an invitation of a series has a note, and
 //! the keyboard is in it: typing writes it, `Tab` or `↑`/`↓` switches which
 //! events (`Alt+T`, `Alt+A` pick), `Enter` answers. A "no" has ready-made
-//! notes too, each with its key ([`REASONS`]).
+//! notes too, each a tile to press ([`REASONS`]).
 //!
 //! "All events" moves the series' master by the same amount as the
 //! instance (and gives it the instance's new length); "this and
@@ -45,16 +45,32 @@ pub enum Scope {
     All,
 }
 
-/// A key pressed again this soon after it was let go was held.
-const REPEAT_GAP: Duration = Duration::from_millis(15);
+/// A key pressed again this soon after it was let go was held. The gap is
+/// seen when the keys are handled, so a slow frame adds to it; taking a quick
+/// second press for a held key only costs another press.
+const REPEAT_GAP: Duration = Duration::from_millis(60);
 
-/// The ready-made notes of a "no", by their keys.
-pub const REASONS: [(&str, &str); 5] = [
-    ("Alt+V", "Vacation"),
-    ("Alt+D", "Day off, sorry"),
-    ("Alt+P", "Parallel meeting"),
-    ("Alt+S", "Sick, sorry"),
-    ("Alt+C", "I can't manage"),
+/// A ready-made note of a "no".
+pub struct Reason {
+    pub emoji: &'static str,
+    /// On its tile.
+    pub label: &'static str,
+    /// What goes into the note.
+    pub note: &'static str,
+}
+
+const fn reason(emoji: &'static str, label: &'static str, note: &'static str) -> Reason {
+    Reason { emoji, label, note }
+}
+
+/// The ready-made notes of a "no", for the mouse: typing is as quick for
+/// the keyboard.
+pub const REASONS: [Reason; 5] = [
+    reason("🌴", "Vacation", "Vacation"),
+    reason("😎", "Day off", "Day off, sorry"),
+    reason("👥", "Meeting", "Parallel meeting"),
+    reason("🤒", "Sick", "Sick, sorry"),
+    reason("🙏", "Can't", "I can't manage"),
 ];
 
 /// The change waiting for the answer.
@@ -464,22 +480,19 @@ impl CalendarView {
         }
     }
 
-    /// A ready-made note (its key in [`REASONS`]) goes into the note, in
-    /// place of what is there; the one that is there already gives way to
-    /// what it replaced.
-    /// Nothing is sent before `Enter`.
+    /// A ready-made note goes into the note, in place of what is there; the
+    /// one that is there already gives way to what it replaced. Nothing is
+    /// sent before `Enter`.
     pub(super) fn ask_reason(
         &mut self,
-        key: &'static str,
+        text: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(ask) = self.ask.as_mut().filter(|a| a.declines()) else {
             return;
         };
-        let (Some(note), Some((_, text))) =
-            (ask.note.clone(), REASONS.iter().find(|(k, _)| *k == key))
-        else {
+        let Some(note) = ask.note.clone() else {
             return;
         };
         let now = note.read(cx).value().to_string();
@@ -487,13 +500,13 @@ impl CalendarView {
         let before = ask
             .reason
             .take()
-            .filter(|(reason, _)| now == *reason)
+            .filter(|(reason, _)| now.trim() == *reason)
             .map(|(_, before)| before);
-        let new = if now.trim() == *text {
+        let new = if now.trim() == text {
             before.unwrap_or_default()
         } else {
             ask.reason = Some((text, before.unwrap_or(now)));
-            (*text).to_owned()
+            text.to_owned()
         };
         note.update(cx, |s, cx| s.set_value(new, window, cx));
         cx.notify();
@@ -1193,7 +1206,11 @@ impl CalendarView {
                     choice("ask-this", "This event", this_key, ask.scope == Scope::This)
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|v, _, _, cx| v.ask_scope(Scope::This, cx)),
+                            cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                                if e.click_count == 1 {
+                                    v.ask_scope(Scope::This, cx);
+                                }
+                            }),
                         ),
                 )
                 .when(!answering, |e| {
@@ -1206,7 +1223,11 @@ impl CalendarView {
                         )
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|v, _, _, cx| v.ask_scope(Scope::Following, cx)),
+                            cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                                if e.click_count == 1 {
+                                    v.ask_scope(Scope::Following, cx);
+                                }
+                            }),
                         ),
                     )
                 })
@@ -1214,33 +1235,55 @@ impl CalendarView {
                     choice("ask-all", "All events", all_key, ask.scope == Scope::All)
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|v, _, _, cx| v.ask_scope(Scope::All, cx)),
+                            cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                                if e.click_count == 1 {
+                                    v.ask_scope(Scope::All, cx);
+                                }
+                            }),
                         ),
                 );
         }
         if let Some(note) = ask.note.as_ref().filter(|_| ask.declines()) {
             let typed = note.read(cx).value().trim().to_owned();
-            panel = panel.child(div().flex().flex_wrap().gap_1().children(REASONS.map(
-                |(key, text)| {
-                    div()
-                        .debug_selector(move || format!("ask-reason-{key}"))
-                        .flex()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(style::RADIUS_PX))
-                        .border_1()
-                        .border_color(p.border)
-                        .cursor_pointer()
-                        .when(typed == text, |e| e.bg(p.selection))
-                        .child(text)
-                        .child(div().text_color(p.muted).child(key))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |v, _, w, cx| v.ask_reason(key, w, cx)),
-                        )
-                },
-            )));
+            panel = panel.child(div().flex().gap_1().children(REASONS.map(|r| {
+                let on = typed == r.note;
+                div()
+                    .debug_selector(move || format!("ask-reason-{}", r.label))
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .py_2()
+                    .rounded(px(style::RADIUS_RAISED_PX))
+                    .border_1()
+                    .border_color(if on { p.muted } else { p.border })
+                    .cursor_pointer()
+                    .hover(|e| e.bg(p.hover))
+                    .when(on, |e| e.bg(p.selection))
+                    .child(
+                        div()
+                            .text_size(px(style::TEXT_EMOJI_PX))
+                            .line_height(px(style::EMOJI_LINE_PX))
+                            .child(r.emoji),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(style::TEXT_SMALL_PX))
+                            .line_height(px(style::LINE_PX))
+                            .child(r.label),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                            // Not the second press of a double-click: it
+                            // would take the note out again.
+                            if e.click_count == 1 {
+                                v.ask_reason(r.note, w, cx);
+                            }
+                        }),
+                    )
+            })));
         }
         if let Some(note) = &ask.note {
             panel = panel.child(
@@ -1253,7 +1296,11 @@ impl CalendarView {
             panel = panel.child(
                 choice("ask-notify", "Tell the guests by e-mail", "S", ask.notify).on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|v, _, _, cx| v.ask_toggle_notify(cx)),
+                    cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                        if e.click_count == 1 {
+                            v.ask_toggle_notify(cx);
+                        }
+                    }),
                 ),
             );
         }

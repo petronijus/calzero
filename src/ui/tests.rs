@@ -5021,24 +5021,51 @@ fn a_note_typed_before_the_question_is_changed_or_emptied_in_it(cx: &mut TestApp
     }
 }
 
+/// A press on the ready-made note `label`.
+fn press_reason(h: &mut Harness, label: &str) {
+    let tile = match label {
+        "Vacation" => "ask-reason-Vacation",
+        "Day off" => "ask-reason-Day off",
+        "Meeting" => "ask-reason-Meeting",
+        "Sick" => "ask-reason-Sick",
+        _ => "ask-reason-Can't",
+    };
+    let at = h.cx.debug_bounds(tile).expect("its tile").center();
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+}
+
 #[gpui::test]
-fn a_no_takes_a_ready_made_note_by_its_key(cx: &mut TestAppContext) {
-    for (key, text) in super::ask::REASONS {
+fn a_no_takes_a_ready_made_note_by_a_press(cx: &mut TestAppContext) {
+    for reason in super::ask::REASONS {
         let mut h = declining_a_series(cx);
-        h.keys(&key.to_lowercase().replace('+', "-"));
+        press_reason(&mut h, reason.label);
         h.keys("enter");
-        let (_, me) = next_answer(&mut h);
-        assert_eq!(me["comment"], text);
+        assert_eq!(next_answer(&mut h).1["comment"], reason.note);
     }
     // Another one replaces it, the same one again takes it out (the note
     // from before stays).
     let mut h = declining_a_series(cx);
-    h.keys("alt-v alt-p alt-p enter");
+    for label in ["Vacation", "Meeting", "Meeting"] {
+        press_reason(&mut h, label);
+    }
+    h.keys("enter");
     assert_eq!(next_answer(&mut h).1["comment"], "maybe late");
-    // A press does the same, and typing goes on after it.
+    // A double-click is one press.
     let mut h = declining_a_series(cx);
-    let at = h.cx.debug_bounds("ask-reason-Alt+V").expect("it").center();
-    h.cx.simulate_click(at, gpui::Modifiers::none());
+    press_reason(&mut h, "Sick");
+    let at = h.cx.debug_bounds("ask-reason-Sick").expect("it").center();
+    h.cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: at,
+        click_count: 2,
+        ..Default::default()
+    });
+    h.keys("enter");
+    assert_eq!(next_answer(&mut h).1["comment"], "Sick, sorry");
+    // Typing goes on after it.
+    let mut h = declining_a_series(cx);
+    press_reason(&mut h, "Vacation");
     h.cx.simulate_input(" till Friday");
     h.keys("enter");
     assert_eq!(next_answer(&mut h).1["comment"], "Vacation till Friday");
@@ -5048,8 +5075,8 @@ fn a_no_takes_a_ready_made_note_by_its_key(cx: &mut TestAppContext) {
 fn a_yes_offers_no_ready_made_notes(cx: &mut TestAppContext) {
     let mut h = declining_a_series(cx);
     h.keys("escape y");
-    assert!(h.cx.debug_bounds("ask-reason-Alt+V").is_none());
-    h.keys("alt-v alt-s enter");
+    assert!(h.cx.debug_bounds("ask-reason-Vacation").is_none());
+    h.keys("enter");
     let (_, me) = next_answer(&mut h);
     assert_eq!(me["responseStatus"], "accepted");
     assert_eq!(me["comment"], "maybe late");
@@ -5059,7 +5086,12 @@ fn a_yes_offers_no_ready_made_notes(cx: &mut TestAppContext) {
 fn a_ready_made_note_taken_out_gives_back_what_it_replaced(cx: &mut TestAppContext) {
     let mut h = declining_a_series(cx);
     h.cx.simulate_input("my words");
-    h.keys("alt-v alt-p alt-p enter");
+    for label in ["Vacation", "Meeting"] {
+        press_reason(&mut h, label);
+    }
+    h.cx.simulate_input(" ");
+    press_reason(&mut h, "Meeting");
+    h.keys("enter");
     assert_eq!(next_answer(&mut h).1["comment"], "my words");
 }
 
@@ -5085,7 +5117,7 @@ fn a_held_enter_does_not_answer_the_question_it_opened(cx: &mut TestAppContext) 
         prefer_character_input: false,
     });
     assert!(h.read(|v| v.ask.is_some()));
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::thread::sleep(std::time::Duration::from_millis(90));
     h.keys("enter");
     assert!(h.read(|v| v.ask.is_none()));
 }

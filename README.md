@@ -35,7 +35,7 @@ signed in again and signed out in the app's accounts dialog (`A`); see
 | `F` | Meet with: pick people, see their calendars and suggested times |
 | `P` | add someone's calendar to your list (a dialog; colour, hide or remove it from the sidebar) |
 | `E F` | overlay the guests' free/busy on the grid (`Esc` hides it) |
-| `E Y` / `E N` / `E M` | answer yes / no / maybe (in the open card without `E`, as all its keys); an event of a series asks which events (`Tab` switches) and what is typed there goes along as a note; for a no there are ready-made ones (`Alt+V` vacation, `Alt+D` day off, `Alt+P` parallel meeting, `Alt+S` sick, `Alt+C` can't manage) |
+| `E Y` / `E N` / `E M` | answer yes / no / maybe (in the open card without `E`, as all its keys); an event of a series asks which events (`Tab` switches) and what is typed there goes along as a note; for a no there are ready-made ones to click |
 | `E Shift+Y` / `Shift+N` / `Shift+M` | answer with a note |
 | right click | an event's context menu, each entry names its key |
 

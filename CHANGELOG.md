@@ -10,6 +10,11 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Changed
+
+- The ready-made notes of a decline are tiles with an emoji, to click; their
+  shortcuts (`Alt+V` and the others) are gone.
+
 ## [0.12.0] - 2026-11-25
 
 ### Added

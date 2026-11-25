@@ -46,6 +46,10 @@ pub const TEXT_PX: f32 = 12.0;
 pub const TEXT_HEADING_PX: f32 = 14.0;
 /// The period, an event's title in its card, a settings section.
 pub const TEXT_TITLE_PX: f32 = 16.0;
+/// An emoji that stands for something (a decline's ready-made notes).
+pub const TEXT_EMOJI_PX: f32 = 22.0;
+/// Its line.
+pub const EMOJI_LINE_PX: f32 = 26.0;
 
 // Corners: these two, and round (`rounded_full`).
 /// Controls, rows, fields, event blocks.
