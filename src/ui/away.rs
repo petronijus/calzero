@@ -352,6 +352,16 @@ impl CalendarView {
         }));
     }
 
+    /// Whether `o` is time off of the user's own that is not over: its card
+    /// and menu offer the out of office.
+    pub(super) fn time_off(&self, o: &Occurrence) -> bool {
+        o.edit.guests == 0
+            && art::is_time_off(o.summary.as_deref().unwrap_or_default())
+            && Days::of(o, &self.zone).last >= self.today
+            && self.row(o.cal).is_some_and(|r| r.can_write)
+            && !self.away_calendars().is_empty()
+    }
+
     /// The days an offer is for, while its event is there and named as time
     /// off; one on days that are not loaded is taken as last seen.
     fn offered(&self, f: &Offer) -> Option<Days> {

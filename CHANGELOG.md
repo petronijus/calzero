@@ -10,6 +10,17 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Added
+
+- The card and the right-click menu of an event named as time off have "Set
+  out of office…", filled in for its days or hours.
+
+### Fixed
+
+- No line of the picture shows under its fade on an event's card.
+- A flight named by an emoji or its number (`✈️ Praha → Londýn (EZY2662)`)
+  has its picture; so have other titles that say it by an emoji.
+
 ## [0.13.0] - 2026-11-25
 
 ### Added

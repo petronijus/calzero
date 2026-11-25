@@ -5435,6 +5435,29 @@ fn the_offer_follows_its_event(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_card_and_menu_of_time_off_open_the_out_of_office(cx: &mut TestAppContext) {
+    let mut h = going_away(cx);
+    let key = h.read(|v| v.selection.last().cloned().unwrap());
+    h.keys("escape enter");
+    assert!(h.read(|v| v.panel.is_some()));
+    click(&mut h, "panel-away");
+    assert_eq!(away_meetings(&mut h).len(), 2);
+    h.keys("escape escape escape");
+    let view = h.view.clone();
+    let at = gpui::point(gpui::px(300.0), gpui::px(300.0));
+    h.cx.update(|w, cx| view.update(cx, |v, cx| v.open_event_menu(key, at, w, cx)));
+    h.keys("enter");
+    assert!(h.read(|v| v.away.is_some()), "its first entry");
+    h.keys("escape");
+    // Another event's card has no such button.
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("enter");
+    assert!(h.cx.debug_bounds("event-panel-card").is_some());
+    assert!(h.cx.debug_bounds("panel-away").is_none());
+}
+
+#[gpui::test]
 fn a_renamed_event_offers_the_out_of_office(cx: &mut TestAppContext) {
     let mut h = open(cx);
     let mine = at_hour(&mut h, "2026-11-16", 9.5);

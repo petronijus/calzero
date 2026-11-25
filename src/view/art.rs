@@ -64,6 +64,22 @@ const WORDS: [(&str, &[&str]); 42] = [
     ("office", &["in the office", "office day", "home office", "homeoffice", "v kancelari", "im buro", "wfh"]),
 ];
 
+/// What an emoji in a title says, where no word does.
+const EMOJI: &[(&str, &str)] = &[
+    ("flight", "✈🛫🛬🛩"),
+    ("train", "🚆🚄🚅🚂🚇"),
+    ("hotel", "🏨"),
+    ("vacation", "🌴🏖"),
+    ("birthday", "🎂"),
+    ("wedding", "💒💍"),
+    ("christmas", "🎄"),
+    ("yoga", "🧘"),
+    ("dentist", "🦷"),
+    ("ski", "⛷🎿🏂"),
+    ("coffee", "☕"),
+    ("drinks", "🍺🍻🍷"),
+];
+
 /// More words for time off, without an illustration of their own.
 const TIME_OFF: &[&str] = &["days off", "sick", "sick leave", "nemocensk*", "krank*"];
 
@@ -84,7 +100,27 @@ pub fn of(title: &str, event_type: Option<&str>) -> Option<Art> {
     WORDS
         .iter()
         .find(|(_, list)| list.iter().any(|w| says(&words, w)))
-        .map(|(name, _)| Art(name))
+        .map(|(name, _)| *name)
+        .or_else(|| {
+            EMOJI
+                .iter()
+                .find(|(_, set)| title.chars().any(|c| set.contains(c)))
+                .map(|(name, _)| *name)
+        })
+        .or_else(|| flies(title).then_some("flight"))
+        .map(Art)
+}
+
+/// A way with a flight's number: `Praha → London (EZY2662)`.
+fn flies(title: &str) -> bool {
+    let way = ["→", "->", "➔", "➝"].iter().any(|a| title.contains(a));
+    way && title.split(|c: char| !c.is_alphanumeric()).any(|word| {
+        let code = word.trim_end_matches(|c: char| c.is_ascii_digit());
+        let digits = word.len() - code.len();
+        (2..=3).contains(&code.len())
+            && code.chars().all(|c| c.is_ascii_uppercase())
+            && (2..=4).contains(&digits)
+    })
 }
 
 /// Whether `title` says its event is time off, whatever else it names.
@@ -152,6 +188,9 @@ mod tests {
             ("🎉 Jochen F. bday 🎂", "birthday"),
             ("Běla narozky", "birthday"),
             ("Flight to London (OK 650)", "flight"),
+            ("✈️ Praha → Londýn Luton (EZY2662)", "flight"),
+            ("Praha → Londýn Luton (EZY2662)", "flight"),
+            ("🎂 Petr", "birthday"),
             ("Odlet Praha", "flight"),
             ("Stay at The Z Hotel Trafalgar", "hotel"),
             ("Dovolenka", "vacation"),

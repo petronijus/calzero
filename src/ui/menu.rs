@@ -33,7 +33,7 @@ pub struct EventMenu {
 }
 
 /// The entries for `o`: its answers only when the account is invited.
-fn entries(o: &Occurrence) -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
+fn entries(o: &Occurrence, time_off: bool) -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
     let mut list: Vec<(&'static str, &'static str, Box<dyn Action>)> = Vec::new();
     let invited = !o.edit.organizer_self && o.edit.guests > 0;
     if invited {
@@ -41,6 +41,9 @@ fn entries(o: &Occurrence) -> Vec<(&'static str, &'static str, Box<dyn Action>)>
         list.push(("Going: no", "E N", Box::new(AnswerNo)));
         list.push(("Going: maybe", "E M", Box::new(AnswerMaybe)));
         list.push(("Answer with a note…", "E ⇧Y", Box::new(AnswerYesNote)));
+    }
+    if time_off {
+        list.push(("🌴 Set out of office…", "⇧O", Box::new(OpenAway)));
     }
     list.push(("Open", "Enter", Box::new(OpenEvent)));
     list.push(("Join the call", "Ctrl+J", Box::new(JoinCall)));
@@ -127,7 +130,7 @@ impl CalendarView {
         window.focus(&focus, cx);
         self.menu = Some(EventMenu {
             at,
-            entries: entries(&o),
+            entries: entries(&o, self.time_off(&o)),
             chosen: 0,
             focus,
             back,

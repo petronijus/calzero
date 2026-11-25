@@ -2182,6 +2182,7 @@ pub fn render(
         .on_action(cx.listener(|v, _: &ExportEvents, _, cx| v.select_card(cx)))
         .on_action(cx.listener(|v, _: &JoinCall, _, cx| v.select_card(cx)))
         .on_action(cx.listener(|v, _: &GuestOverlay, _, cx| v.select_card(cx)))
+        .on_action(cx.listener(|v, _: &super::OpenAway, _, cx| v.select_card(cx)))
         .on_action(cx.listener(|v, _: &EventsEarlier, _, cx| v.select_card(cx)))
         .on_action(cx.listener(|v, _: &EventsLater, _, cx| v.select_card(cx)))
         .on_action(cx.listener(|v, _: &EventsShorter, _, cx| v.select_card(cx)))
@@ -2253,7 +2254,23 @@ pub fn render(
                 .text_size(px(style::TEXT_TITLE_PX))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(Input::new(&panel.title)),
-        );
+        )
+        // One's own time off: its out of office is a press away.
+        .when(o.as_ref().is_some_and(|o| view.time_off(o)), |e| {
+            e.child(div().flex().child(widgets::button(
+                "panel-away",
+                "🌴 Set out of office…",
+                "Shift+O",
+                &p,
+                cx,
+                |v, w, cx| {
+                    if let Some(p) = &v.panel {
+                        v.selection.only(p.key.clone());
+                    }
+                    v.open_away(false, w, cx);
+                },
+            )))
+        });
 
     // When: the times and their length, the day, the zone, the repeat.
     let length = o.as_ref().and_then(|o| match &o.time {
@@ -2878,24 +2895,28 @@ fn illustrated(image: std::sync::Arc<Image>, docked: bool, controls: Div, p: &Pa
         .mx(px(-12.0))
         .h(px(ART_PX))
         .child(
-            img(image)
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-                .rounded_tl(corner)
-                .rounded_tr(corner),
+            // A cover reaches past its box.
+            div().size_full().overflow_hidden().child(
+                img(image)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .rounded_tl(corner)
+                    .rounded_tr(corner),
+            ),
         )
         .child(
             div()
                 .absolute()
                 .left_0()
                 .right_0()
-                // A pixel over: the picture may end between two.
-                .bottom(px(-1.0))
-                .h(px(37.0))
+                // Over the picture's end, which may be between two pixels,
+                // and the card's colour before it.
+                .bottom(px(-2.0))
+                .h(px(40.0))
                 .bg(linear_gradient(
                     180.0,
                     linear_color_stop(clear, 0.0),
-                    linear_color_stop(p.surface, 1.0),
+                    linear_color_stop(p.surface, 0.88),
                 )),
         )
         .child(
