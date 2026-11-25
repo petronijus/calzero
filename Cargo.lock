@@ -849,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "calzero"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "async-channel",
  "async-io",

@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-11-25
+
 ### Added
 
 - The card and the right-click menu of an event named as time off have "Set
