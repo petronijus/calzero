@@ -2129,6 +2129,12 @@ pub fn render(
     let docked = view.prefs.panel_docked;
     let card = view.card_box(window);
     let editable = panel.target.is_ok();
+    let is_away = panel
+        .raw
+        .as_ref()
+        .and_then(|r| r.get("eventType"))
+        .and_then(Value::as_str)
+        == Some("outOfOffice");
     let picture = view
         .prefs
         .art
@@ -2255,22 +2261,41 @@ pub fn render(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(Input::new(&panel.title)),
         )
-        // One's own time off: its out of office is a press away.
-        .when(o.as_ref().is_some_and(|o| view.time_off(o)), |e| {
+        // An out of office is removed here as by `Del`, said plainly.
+        .when(is_away && editable, |e| {
             e.child(div().flex().child(widgets::button(
-                "panel-away",
-                "🌴 Set out of office…",
-                "Shift+O",
+                "panel-away-remove",
+                "Remove out of office",
+                "Del",
                 &p,
                 cx,
                 |v, w, cx| {
-                    if let Some(p) = &v.panel {
-                        v.selection.only(p.key.clone());
+                    let o = v.panel.as_ref().and_then(|p| v.shown(&p.key));
+                    if let Some(o) = o {
+                        v.remove_away(o, w, cx);
                     }
-                    v.open_away(false, w, cx);
                 },
             )))
-        });
+        })
+        // One's own time off: its out of office is a press away.
+        .when(
+            !is_away && o.as_ref().is_some_and(|o| view.time_off(o)),
+            |e| {
+                e.child(div().flex().child(widgets::button(
+                    "panel-away",
+                    "🌴 Out of office…",
+                    "Shift+O",
+                    &p,
+                    cx,
+                    |v, w, cx| {
+                        if let Some(p) = &v.panel {
+                            v.selection.only(p.key.clone());
+                        }
+                        v.open_away(false, w, cx);
+                    },
+                )))
+            },
+        );
 
     // When: the times and their length, the day, the zone, the repeat.
     let length = o.as_ref().and_then(|o| match &o.time {

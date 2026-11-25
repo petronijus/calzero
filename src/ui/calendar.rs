@@ -2073,6 +2073,7 @@ impl CalendarView {
             .on_action(cx.listener(|v, _: &SettingsAway, w, cx| {
                 v.open_settings_at(SettingsSection::Away, w, cx)
             }))
+            .on_action(cx.listener(|v, _: &AwayRemove, w, cx| v.away_remove(0, w, cx)))
             .on_action(cx.listener(|v, _: &CloseAway, w, cx| v.close_away(w, cx)))
             .on_action(cx.listener(|v, _: &AwayConfirm, w, cx| v.away_confirm(w, cx)))
             .on_action(cx.listener(|v, _: &AwayAccount, _, cx| v.away_account(cx)))

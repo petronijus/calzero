@@ -43,7 +43,7 @@ fn entries(o: &Occurrence, time_off: bool) -> Vec<(&'static str, &'static str, B
         list.push(("Answer with a note…", "E ⇧Y", Box::new(AnswerYesNote)));
     }
     if time_off {
-        list.push(("🌴 Set out of office…", "⇧O", Box::new(OpenAway)));
+        list.push(("🌴 Out of office…", "⇧O", Box::new(OpenAway)));
     }
     list.push(("Open", "Enter", Box::new(OpenEvent)));
     list.push(("Join the call", "Ctrl+J", Box::new(JoinCall)));

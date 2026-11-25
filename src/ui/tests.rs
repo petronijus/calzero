@@ -5477,6 +5477,58 @@ fn a_renamed_event_offers_the_out_of_office(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_out_of_office_is_removed_from_the_dialog_and_its_card(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    h.store_put(
+        cal,
+        json!({
+            "id": "ooo", "status": "confirmed", "summary": "away", "etag": "\"o\"",
+            "iCalUID": "ooo@x", "eventType": "outOfOffice",
+            "organizer": {"email": ME, "self": true},
+            "start": {"dateTime": "2026-11-18T14:00:00+01:00"},
+            "end": {"dateTime": "2026-11-18T15:00:00+01:00"},
+        }),
+    );
+    h.reload();
+    let there = |h: &mut Harness| h.read(|v| v.shown_items().iter().any(|o| o.id == "ooo"));
+    // Set asks first; Cancel closes.
+    h.keys("shift-o");
+    click(&mut h, "away-set");
+    assert!(h.read(|v| v.ask.is_some()));
+    h.keys("escape");
+    click(&mut h, "away-cancel");
+    assert!(h.read(|v| v.away.is_none()));
+    h.keys("shift-o");
+    h.keys("alt-r");
+    assert!(h.read(|v| v.away.is_none()));
+    assert!(!there(&mut h));
+    h.keys("ctrl-z");
+    assert!(there(&mut h));
+    // From its card; it goes to Google by its version.
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| {
+            v.selection.only(calzero::view::selection::EventKey {
+                cal,
+                id: "ooo".into(),
+            })
+        })
+    });
+    h.keys("enter");
+    click(&mut h, "panel-away-remove");
+    assert!(!there(&mut h));
+    h.cx.executor()
+        .advance_clock(super::edit::UNDO_WINDOW + std::time::Duration::from_millis(10));
+    h.cx.run_until_parked();
+    let w = next_write(&mut h);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
+    assert!(matches!(
+        &w.op,
+        calzero::sync::poller::WriteOp::Delete { etag, .. } if etag.as_deref() == Some("\"o\"")
+    ));
+}
+
+#[gpui::test]
 fn no_offer_where_an_out_of_office_is_already(cx: &mut TestAppContext) {
     let mut h = open(cx);
     let cal = h.keys[0];

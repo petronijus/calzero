@@ -352,6 +352,53 @@ impl CalendarView {
         }));
     }
 
+    /// `Alt+R`, or a press on Remove: the out of office already on those
+    /// days (`i`th) is deleted as any event (`Ctrl+Z` undoes); the dialog
+    /// closes.
+    pub(super) fn away_remove(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(o) = self
+            .away
+            .as_ref()
+            .and_then(|d| d.found.already.get(i))
+            .cloned()
+        else {
+            return;
+        };
+        self.close_away(window, cx);
+        self.remove_away(o, window, cx);
+    }
+
+    /// Deletes the out of office `o`; what it declined stays declined.
+    pub(super) fn remove_away(
+        &mut self,
+        o: Occurrence,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let writable = |cal: CalendarKey| self.row(cal).is_some_and(|r| r.can_write);
+        match calzero::view::edit::target(&o, writable) {
+            Ok(t) => {
+                let plan = vec![(EventKey::of(&o), o, t)];
+                if plan[0].2.needs_asking() {
+                    self.ask_delete(plan, window, cx);
+                    return;
+                }
+                self.delete_later(plan, SendUpdates::None, cx);
+                self.status.notice = Some(
+                    "Out of office removed, meetings it declined stay declined · Ctrl+Z undoes"
+                        .into(),
+                );
+            }
+            Err(why) => {
+                self.status.write_errors.insert(
+                    "event",
+                    format!("the out of office cannot be removed: {}", why.message()),
+                );
+            }
+        }
+        cx.notify();
+    }
+
     /// Whether `o` is time off of the user's own that is not over: its card
     /// and menu offer the out of office.
     pub(super) fn time_off(&self, o: &Occurrence) -> bool {
@@ -1063,15 +1110,26 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                         Ok(_) => hint(says),
                         Err(_) => hint(says).text_color(p.warning),
                     }))
-                    .children(d.found.already.iter().map(|o| {
-                        row("").child(
-                            hint(format!(
-                                "“{}” is there already: {}",
-                                style::title(o),
-                                Days::of(o, &view.zone).label()
+                    .children(d.found.already.iter().enumerate().map(|(i, o)| {
+                        row("")
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    hint(format!(
+                                        "“{}” is there already: {}",
+                                        style::title(o),
+                                        Days::exactly(&o.time, &view.zone).label()
+                                    ))
+                                    .text_color(p.warning),
+                                ),
+                            )
+                            .child(widgets::button(
+                                ("away-remove", i),
+                                "Remove",
+                                if i == 0 { "Alt+R" } else { "" },
+                                &p,
+                                cx,
+                                move |v, w, cx| v.away_remove(i, w, cx),
                             ))
-                            .text_color(p.warning),
-                        )
                     }))
                     .child(row("Title").child(div().flex_1().child(Input::new(&d.fields[2]))))
                     .child(row("Message").child(div().flex_1().child(Input::new(&d.fields[3]))))
@@ -1085,9 +1143,11 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                                 .gap_2()
                                 .cursor_pointer()
                                 .child(check(d.decline_new))
-                                .child(div().flex_1().child(
-                                    "Google declines new invitations, with the message",
-                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child("Google declines new invitations, with the message"),
+                                )
                                 .child(div().text_color(p.muted).child("Alt+N"))
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -1103,17 +1163,40 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                     .children(rows)
                     .when(read && d.found.incomplete, |e| {
                         e.child(
-                            hint("A series cannot be read here: its meetings are not listed".into())
-                                .text_color(p.warning),
+                            hint(
+                                "A series cannot be read here: its meetings are not listed".into(),
+                            )
+                            .text_color(p.warning),
                         )
                     })
                     .when(n > ROWS, |e| {
                         e.child(hint(format!("{} of {n} shown", n.min(ROWS))))
                     })
                     .child(hint(
-                        "↑↓ choose a meeting · Alt+X decline or keep · Alt+A all · Enter sets it · Esc closes"
-                            .into(),
-                    )),
+                        "↑↓ choose a meeting · Alt+X decline or keep · Alt+A all".into(),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(widgets::button(
+                                "away-cancel",
+                                "Cancel",
+                                "Esc",
+                                &p,
+                                cx,
+                                |v, w, cx| v.close_away(w, cx),
+                            ))
+                            .child(widgets::button(
+                                "away-set",
+                                "Set out of office…",
+                                "Enter",
+                                &p,
+                                cx,
+                                |v, w, cx| v.away_confirm(w, cx),
+                            )),
+                    ),
             )
             .into_any_element(),
     )
