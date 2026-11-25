@@ -178,13 +178,7 @@ impl CalendarView {
                 .spawn(async move {
                     wanted
                         .into_iter()
-                        .map(|(cal, id, master)| {
-                            library
-                                .raw_event(cal, &id)
-                                .ok()
-                                .flatten()
-                                .or_else(|| library.raw_event(cal, &master).ok().flatten())
-                        })
+                        .map(|(cal, id, master)| library.raw_of(cal, &id, Some(&master)))
                         .collect::<Vec<Option<Value>>>()
                 })
                 .await;

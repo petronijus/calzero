@@ -718,6 +718,8 @@ impl CalendarView {
             op: WriteOp::Insert { body },
             send,
             seen: None,
+            series: None,
+            answer: false,
         })
     }
 
@@ -821,8 +823,17 @@ impl CalendarView {
         {
             super::notify::tell(&format!("calzero: the answer was not sent ({e})"));
         }
-        self.away_answered(request, &result, cx);
-        if self.change_written(request, &result, cx) || self.list_written(request, &result, cx) {
+        let before = self.status.write_errors.get("event").cloned();
+        let batch = self.away_answered(request, &result, cx);
+        let changed = self.change_written(request, &result, cx);
+        if batch && result.is_err() {
+            // Said with its batch, once; another change's error stays.
+            self.status.write_errors.remove("event");
+            if let Some(e) = before {
+                self.status.write_errors.insert("event", e);
+            }
+        }
+        if changed || self.list_written(request, &result, cx) {
             return;
         }
         let Some(at) = self.pending.iter().position(|p| p.request == request) else {

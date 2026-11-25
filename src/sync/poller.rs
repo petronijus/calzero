@@ -101,6 +101,13 @@ pub struct Write {
     /// and when its time is not this one (changed elsewhere since), the
     /// write is a conflict instead of going over that change.
     pub seen: Option<EventTime>,
+    /// The series the instance is of. Two parts of a series Google cut in
+    /// two name their instances alike, so a version read from Google is of
+    /// this one or a conflict.
+    pub series: Option<String>,
+    /// The patch is the account's own answer: of the attendees it sends only
+    /// the own entry is meant, the others go as Google has them.
+    pub answer: bool,
 }
 
 /// A change to an account's calendar list, made by the user.
@@ -502,8 +509,15 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
                 stored.push((cal, event));
             }
             WriteOp::Patch { etag, changes } => {
+                let mut changes = changes.clone();
+                let mut etag = etag.clone();
+                if write.answer && self.current(cal, id, etag.clone()).is_none() {
+                    let (v, event) = self.read_version(write, id).await?;
+                    own_answer_on(&mut changes, &event)?;
+                    etag = Some(v.0);
+                }
                 let event = self
-                    .patch_seen(write, id, etag.clone(), write.seen.as_ref(), changes)
+                    .patch_seen(write, id, etag, write.seen.as_ref(), &changes)
                     .await?;
                 stored.push((cal, event));
             }
@@ -633,7 +647,7 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
         let before = self.current(write.calendar, series, known);
         let mut failed = 0;
         for (instance, changes) in carry {
-            match self.patch_seen(write, instance, None, None, changes).await {
+            match self.patch_of(write, series, instance, changes).await {
                 Ok(event) => stored.push((write.calendar, event)),
                 Err(_) => failed += 1,
             }
@@ -711,6 +725,50 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
         Ok(event)
     }
 
+    /// Patches `instance` of `series` at Google's version.
+    async fn patch_of(
+        &mut self,
+        write: &Write,
+        series: &str,
+        instance: &str,
+        changes: &Value,
+    ) -> Result<Value, Error> {
+        let current = self.current(write.calendar, instance, None);
+        let calendar_id = write.calendar_id.clone();
+        let v = version(
+            self.api(write)?,
+            &calendar_id,
+            instance,
+            current,
+            None,
+            Some(series),
+        )
+        .await?;
+        let event = self
+            .api(write)?
+            .patch(&write.calendar_id, instance, &v, changes, write.send)
+            .await
+            .map_err(Error::Api)?;
+        if let Some(to) = Etag::of(&event) {
+            self.record(write.calendar, instance, &[None, Some(v.0)], to.0);
+        }
+        Ok(event)
+    }
+
+    /// Google's version of a generated instance as the user saw it, and the
+    /// event.
+    async fn read_version(&mut self, write: &Write, id: &str) -> Result<(Etag, Value), Error> {
+        let calendar_id = write.calendar_id.clone();
+        checked(
+            self.api(write)?,
+            &calendar_id,
+            id,
+            write.seen.as_ref(),
+            write.series.as_deref(),
+        )
+        .await
+    }
+
     /// The version to send `If-Match` with: the one the user saw, past
     /// this poller's own later writes; for a generated instance (none of
     /// its own yet) Google's, when it is still at the time `seen`.
@@ -723,7 +781,18 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
     ) -> Result<Etag, Error> {
         let current = self.current(write.calendar, id, etag);
         let calendar_id = write.calendar_id.clone();
-        version(self.api(write)?, &calendar_id, id, current, seen).await
+        let series = (id == write.event_id)
+            .then(|| write.series.clone())
+            .flatten();
+        version(
+            self.api(write)?,
+            &calendar_id,
+            id,
+            current,
+            seen,
+            series.as_deref(),
+        )
+        .await
     }
 
     /// Whether the event `write` is about changed at Google only by the
@@ -890,15 +959,54 @@ async fn version<T: Transport, C: Credentials>(
     event_id: &str,
     known: Option<String>,
     seen: Option<&EventTime>,
+    series: Option<&str>,
 ) -> Result<Etag, Error> {
     if let Some(etag) = known {
         return Ok(Etag(etag));
     }
+    Ok(checked(api, calendar_id, event_id, seen, series).await?.0)
+}
+
+/// Puts the own entry of the answer in `changes` among the attendees `event`
+/// has at Google.
+fn own_answer_on(changes: &mut Value, event: &Value) -> Result<(), Error> {
+    let conflict = || Error::Api(ApiError::Conflict);
+    // A list Google cut short cannot be sent back.
+    if event["attendeesOmitted"] == true {
+        return Err(conflict());
+    }
+    let is_own = |a: &Value| a["self"] == true;
+    let mine = changes["attendees"]
+        .as_array()
+        .and_then(|l| l.iter().find(|a| is_own(a)))
+        .cloned()
+        .ok_or_else(conflict)?;
+    let mut list = event["attendees"].as_array().cloned().unwrap_or_default();
+    let own = list.iter_mut().find(|a| is_own(a)).ok_or_else(conflict)?;
+    *own = mine;
+    changes["attendees"] = Value::Array(list);
+    Ok(())
+}
+
+/// The event `event_id` as Google has it, with its version: at `seen` and of
+/// `series` still, or a conflict.
+async fn checked<T: Transport, C: Credentials>(
+    api: &mut CalendarApi<T, C>,
+    calendar_id: &str,
+    event_id: &str,
+    seen: Option<&EventTime>,
+    series: Option<&str>,
+) -> Result<(Etag, Value), Error> {
     let event = api
         .event(calendar_id, event_id)
         .await?
         .filter(|e| e["status"] != "cancelled")
         .ok_or(Error::Api(ApiError::NotFound))?;
+    if let (Some(series), Some(of)) = (series, event["recurringEventId"].as_str())
+        && series != of
+    {
+        return Err(Error::Api(ApiError::Conflict));
+    }
     if let Some(seen) = seen {
         let now = match crate::event::Change::from_google(event.clone(), None) {
             Ok(crate::event::Change::Upsert(e)) => Some(e.time),
@@ -912,8 +1020,9 @@ async fn version<T: Transport, C: Credentials>(
             return Err(Error::Api(ApiError::Conflict));
         }
     }
-    Etag::of(&event)
-        .ok_or_else(|| Error::Api(ApiError::BadResponse("an event without an etag".into())))
+    let etag = Etag::of(&event)
+        .ok_or_else(|| Error::Api(ApiError::BadResponse("an event without an etag".into())))?;
+    Ok((etag, event))
 }
 
 /// Whether a write may have been carried out although no answer said so.
@@ -1355,6 +1464,8 @@ mod tests {
                 },
                 send: SendUpdates::None,
                 seen: None,
+                series: None,
+                answer: false,
             }))
         };
         commands.send_blocking(insert(7, ACCOUNT)).unwrap();
@@ -1421,6 +1532,8 @@ mod tests {
                 },
                 send: SendUpdates::None,
                 seen: None,
+                series: None,
+                answer: false,
             })))
             .unwrap();
         assert!(matches!(
@@ -1496,6 +1609,8 @@ mod tests {
                 op,
                 send: SendUpdates::None,
                 seen: None,
+                series: None,
+                answer: false,
             }))
         };
         let patch = |etag: Option<&str>| WriteOp::Patch {
@@ -1584,11 +1699,15 @@ mod tests {
             "/users/me/calendarList" => ok(calendar_list(&[ACCOUNT])),
             path if path.ends_with("/events") => ok(last_page(vec![], "s1")),
             // The instance was moved elsewhere to 10:00 since the user saw it.
-            path if path.ends_with("/events/m_20261117T080000Z") => ok(timed(
-                "m_20261117T080000Z",
-                "2026-11-17T10:00:00+01:00",
-                "2026-11-17T11:00:00+01:00",
-            )),
+            path if path.ends_with("/events/m_20261117T080000Z") => {
+                let mut e = timed(
+                    "m_20261117T080000Z",
+                    "2026-11-17T10:00:00+01:00",
+                    "2026-11-17T11:00:00+01:00",
+                );
+                e["recurringEventId"] = "m".into();
+                ok(e)
+            }
             other => panic!("unexpected request {other}"),
         });
         google.answer_writes(|w| match (w.method.as_str(), w.if_match.as_deref()) {
@@ -1628,6 +1747,8 @@ mod tests {
                 },
                 send: SendUpdates::None,
                 seen: None,
+                series: None,
+                answer: false,
             }))
         };
         let sent = || google.sent.lock().unwrap().clone();
@@ -1694,6 +1815,8 @@ mod tests {
                 },
                 send: SendUpdates::None,
                 seen: Some(seen(9)),
+                series: None,
+                answer: false,
             })))
             .unwrap();
         assert!(matches!(
@@ -1704,7 +1827,52 @@ mod tests {
             }
         ));
         assert_eq!(sent().len(), 4, "nothing written over it");
+
+        // At the time seen, but of the series' other part.
+        commands
+            .send_blocking(Command::Write(Box::new(Write {
+                request: 4,
+                account: ACCOUNT.into(),
+                calendar,
+                calendar_id: entry.id.clone(),
+                event_id: "m_20261117T080000Z".into(),
+                op: WriteOp::Patch {
+                    etag: None,
+                    changes: serde_json::json!({"summary": "x"}),
+                },
+                send: SendUpdates::None,
+                seen: Some(seen(10)),
+                series: Some("m_R20261117T080000".into()),
+                answer: false,
+            })))
+            .unwrap();
+        assert!(matches!(
+            written(&updates),
+            Update::Written {
+                request: 4,
+                result: Err(Error::Api(ApiError::Conflict))
+            }
+        ));
+        assert_eq!(sent().len(), 4, "nothing written to the other part");
         stop(commands, handle);
+    }
+
+    #[test]
+    fn an_own_answer_goes_on_the_attendees_google_has() {
+        let me = |answer: &str| serde_json::json!({"email": "me@x", "self": true, "responseStatus": answer});
+        let guest =
+            |id: &str, answer: &str| serde_json::json!({"email": id, "responseStatus": answer});
+        let mut changes =
+            serde_json::json!({"attendees": [me("declined"), guest("gone@x", "needsAction")]});
+        let mut event =
+            serde_json::json!({"attendees": [guest("new@x", "accepted"), me("accepted")]});
+        own_answer_on(&mut changes, &event).unwrap();
+        assert_eq!(
+            changes["attendees"],
+            serde_json::json!([guest("new@x", "accepted"), me("declined")])
+        );
+        event["attendeesOmitted"] = true.into();
+        assert!(own_answer_on(&mut changes, &event).is_err());
     }
 
     #[test]
@@ -1773,6 +1941,8 @@ mod tests {
                 op,
                 send: SendUpdates::None,
                 seen: None,
+                series: None,
+                answer: false,
             }))
         };
         commands
@@ -1921,6 +2091,8 @@ mod tests {
                 op,
                 send: SendUpdates::None,
                 seen: None,
+                series: None,
+                answer: false,
             }))
         };
         let mut body = timed(

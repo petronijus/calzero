@@ -27,8 +27,8 @@ use crate::store::{CalendarKey, SeriesExceptions, StoredEvent};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
     pub cal: CalendarKey,
-    /// Google's id of the instance: `<master>_<YYYYMMDDTHHMMSSZ>` (timed)
-    /// or `<master>_<YYYYMMDD>` (all-day).
+    /// Google's id of the instance: `<base>_<YYYYMMDDTHHMMSSZ>` (timed)
+    /// or `<base>_<YYYYMMDD>` (all-day); see [`instance_base`].
     pub id: String,
     pub master_id: String,
     pub original_start: OriginalStart,
@@ -89,7 +89,7 @@ pub fn instances_between(
     let hidden = hidden_instances(master, exceptions);
     let instance = |original_start: OriginalStart, suffix: String, time: EventTime| Instance {
         cal: master.cal,
-        id: format!("{}_{suffix}", master.id),
+        id: format!("{}_{suffix}", instance_base(&master.id)),
         master_id: master.id.clone(),
         original_start,
         time,
@@ -179,9 +179,29 @@ fn hidden_instances(master: &StoredEvent, ex: &SeriesExceptions) -> HashSet<Orig
         .collect()
 }
 
-/// `<master>_20261116T090000Z` or `<master>_20261116`.
+/// The id a series' instances are named after: the series' own without the
+/// `_R20261130T140500` (or `_R20261130`) Google puts on the rest of a series
+/// cut in two.
+pub fn instance_base(series_id: &str) -> &str {
+    match series_id.rsplit_once("_R") {
+        Some((base, cut))
+            if !base.is_empty()
+                && matches!(cut.len(), 8 | 15)
+                && cut
+                    .char_indices()
+                    .all(|(i, c)| if i == 8 { c == 'T' } else { c.is_ascii_digit() }) =>
+        {
+            base
+        }
+        _ => series_id,
+    }
+}
+
+/// `<base>_20261116T090000Z` or `<base>_20261116`.
 fn original_from_id(master_id: &str, id: &str) -> Option<OriginalStart> {
-    let suffix = id.strip_prefix(master_id)?.strip_prefix('_')?;
+    let suffix = id
+        .strip_prefix(instance_base(master_id))?
+        .strip_prefix('_')?;
     if let Some(utc) = suffix.strip_suffix('Z') {
         let civil = DateTime::strptime("%Y%m%dT%H%M%S", utc).ok()?;
         return TimeZone::UTC
@@ -357,6 +377,12 @@ mod tests {
             original_from_id("w", "w_20261109"),
             Some(OriginalStart::AllDay(date(2026, 11, 9)))
         );
+        assert_eq!(
+            original_from_id("w_R20261102T090000", "w_20261109T090000Z"),
+            Some(OriginalStart::Timed(ts("2026-11-09T09:00:00Z")))
+        );
+        assert_eq!(instance_base("w_R20261102"), "w");
+        assert_eq!(instance_base("w_Room"), "w_Room");
         assert_eq!(original_from_id("w", "x_20261109"), None);
         assert_eq!(original_from_id("w", "w_garbage"), None);
     }

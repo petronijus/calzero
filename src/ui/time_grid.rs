@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use calzero::view::density::{LANE_ROWS, Lane};
 use calzero::view::grid::{
-    Bar, TimedBlock, bars, bars_per_column, in_all_day_lane, lane_fit, nested_columns,
+    Bar, TimedBlock, bars_first, bars_per_column, in_all_day_lane, lane_fit, nested_columns,
 };
 use calzero::view::motion::toward;
 use calzero::view::occurrence::Occurrence;
@@ -450,7 +450,13 @@ fn lane_part(
     first_column: usize,
     lane: Lane,
 ) -> LanePart {
-    let (mut lane_bars, rows) = bars(items, days, &view.zone, |o| in_all_day_lane(&o.time));
+    let (mut lane_bars, rows) = bars_first(
+        items,
+        days,
+        &view.zone,
+        |o| in_all_day_lane(&o.time),
+        |o| view.is_away(o),
+    );
     let (shown_rows, more, lines) = match lane {
         Lane::Collapsed => {
             let counts = bars_per_column(&lane_bars, days.len());
@@ -865,7 +871,11 @@ fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence, cx: &mut Context<CalendarView>) ->
                 .pl(px(
                     (c.visible_left - left).clamp(0.0, (width - 48.0).max(0.0))
                 ))
-                .child(style::title(o)),
+                .child(if c.view.is_away(o) {
+                    format!("🌴 {}", style::title(o))
+                } else {
+                    style::title(o)
+                }),
         )
 }
 

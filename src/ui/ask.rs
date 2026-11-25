@@ -1165,7 +1165,8 @@ impl CalendarView {
             Asked::Undo(_) => "Undo",
             Asked::Invite(_) => "Create",
             Asked::Answer(_) => "Answer",
-            Asked::Away(_) => "Set",
+            Asked::Away(ref plan) if plan.set => "Set",
+            Asked::Away(_) => "Decline",
         };
         let what = if count == 1 {
             match &ask.asked {

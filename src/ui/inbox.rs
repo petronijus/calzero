@@ -95,13 +95,7 @@ impl CalendarView {
                     let updated = list
                         .iter()
                         .filter_map(|o| {
-                            let raw =
-                                library.raw_event(o.cal, &o.id).ok().flatten().or_else(|| {
-                                    library
-                                        .raw_event(o.cal, o.master_id.as_deref()?)
-                                        .ok()
-                                        .flatten()
-                                })?;
+                            let raw = library.raw_of(o.cal, &o.id, o.master_id.as_deref())?;
                             let at = raw.get("updated")?.as_str()?.parse().ok()?;
                             Some((inbox::invite_key(o), at))
                         })

@@ -238,6 +238,10 @@ pub struct CalendarView {
     pub(super) away_offer: Option<super::away::Offer>,
     /// What it meets is being read.
     pub(super) away_offering: Option<Task<()>>,
+    /// The out of offices set, not over yet.
+    pub(super) away_ahead: Vec<calzero::view::occurrence::Occurrence>,
+    /// When one was last turned off: a key held down takes no other.
+    pub(super) away_off_at: Option<std::time::Instant>,
     /// What an out of office starts with (Settings).
     pub(super) away_texts: calzero::view::away::Texts,
     /// About (`Ctrl+Shift+I`).
@@ -429,6 +433,8 @@ impl CalendarView {
             away_declines: Vec::new(),
             away_unsent: None,
             away_offer: None,
+            away_ahead: Vec::new(),
+            away_off_at: None,
             away_offering: None,
             away_texts: Default::default(),
             about: None,
@@ -739,17 +745,24 @@ impl CalendarView {
         let (first, end) = (self.period.prev().first_day(), self.period.next().end_day());
         let zone = self.zone.clone();
         let show_declined = self.prefs.show_declined;
+        let now = self.now;
         self.load_seq += 1;
         let seq = self.load_seq;
         self.loading = Some(cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
-                .spawn(async move { library.load(first, end, &zone, show_declined) })
+                .spawn(async move {
+                    let snapshot = library.load(first, end, &zone, show_declined)?;
+                    // Only marks: none of them blanks the calendar.
+                    let away = library.away_ahead(&zone, now).unwrap_or_default();
+                    Ok::<_, data::LoadError>((snapshot, away))
+                })
                 .await;
             let _ = this.update(cx, |v, cx| {
                 v.loading = None;
                 match loaded {
-                    Ok(snapshot) => {
+                    Ok((snapshot, away)) => {
+                        v.away_ahead = away;
                         v.snapshot = Rc::new(snapshot);
                         v.status.error = None;
                         v.identify_calendar_people(cx);
@@ -1458,10 +1471,34 @@ impl CalendarView {
             })
             .child(
                 div()
+                    .id("status-line")
+                    .debug_selector(|| "status-line".into())
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(style::TEXT_PX))
                     .text_color(p.warning)
+                    .when(self.shown_error().is_some(), |e| {
+                        let full = SharedString::from(self.status_line());
+                        e.cursor_pointer()
+                            .tooltip(move |w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(full.clone())
+                                    .build(w, cx)
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|v, _, _, cx| v.dismiss_errors(cx)))
+                    })
                     .child(self.status_line()),
             )
+            .when(self.shown_error().is_some(), |e| {
+                e.child(widgets::button(
+                    "status-dismiss",
+                    "Dismiss",
+                    "Esc",
+                    &p,
+                    cx,
+                    |v, _, cx| v.dismiss_errors(cx),
+                ))
+            })
             .child(views)
             .child(widgets::button(
                 "settings",
@@ -1481,22 +1518,39 @@ impl CalendarView {
             ))
     }
 
+    /// Which error the toolbar says now, the others after it: an event's
+    /// first, a batch's last; none while the store cannot be read.
+    fn shown_error(&self) -> Option<&'static str> {
+        if self.status.error.is_some() {
+            return None;
+        }
+        let all = &self.status.write_errors;
+        let first = all.contains_key("event").then_some("event");
+        first
+            .or_else(|| all.keys().copied().find(|k| *k != "away"))
+            .or_else(|| all.keys().copied().next())
+    }
+
+    /// `Esc` on the grid, or a press: the error shown was read.
+    pub(super) fn dismiss_errors(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.shown_error() {
+            self.status.write_errors.remove(key);
+            cx.notify();
+        }
+    }
+
     /// One line about anything that keeps the view from being current.
     pub(super) fn status_line(&self) -> String {
         let s = &self.status;
         if let Some(e) = &s.error {
             return e.clone();
         }
-        // All of them: one must not hide another's conflict.
-        if !s.write_errors.is_empty() {
-            let away = s.write_errors.get("away");
-            let rest = s.write_errors.iter().filter(|(k, _)| **k != "away");
-            let all: Vec<&str> = rest
-                .map(|(_, e)| e)
-                .chain(away)
-                .map(String::as_str)
-                .collect();
-            return all.join(" · ");
+        if let Some(key) = self.shown_error() {
+            let more = match s.write_errors.len() {
+                1 => String::new(),
+                n => format!(" · {} more", n - 1),
+            };
+            return format!("{}{more}", s.write_errors[key]);
         }
         if !s.opened {
             return String::new();
@@ -2073,6 +2127,7 @@ impl CalendarView {
             .on_action(cx.listener(|v, _: &SettingsAway, w, cx| {
                 v.open_settings_at(SettingsSection::Away, w, cx)
             }))
+            .on_action(cx.listener(|v, _: &AwayOff, w, cx| v.away_off(w, cx)))
             .on_action(cx.listener(|v, _: &AwayRemove, w, cx| v.away_remove(0, w, cx)))
             .on_action(cx.listener(|v, _: &CloseAway, w, cx| v.close_away(w, cx)))
             .on_action(cx.listener(|v, _: &AwayConfirm, w, cx| v.away_confirm(w, cx)))

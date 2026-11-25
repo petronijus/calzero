@@ -707,40 +707,35 @@ impl CalendarView {
             return;
         };
         let (cal, id, master) = (o.cal, o.id.clone(), o.master_id.clone());
-        let task =
-            cx.spawn(async move |this, cx| {
-                let raw =
-                    cx.background_executor()
-                        .spawn(async move {
-                            library.raw_event(cal, &id).ok().flatten().or_else(|| {
-                                library.raw_event(cal, master.as_deref()?).ok().flatten()
-                            })
-                        })
-                        .await;
-                let _ = this.update(cx, |v, cx| {
-                    let guests = raw
-                        .map(|r| calzero::view::panel::Details::of(&r).guests)
-                        .unwrap_or_default();
-                    let lanes: Vec<Lane> = guests
-                        .iter()
-                        .filter(|g| !g.is_self)
-                        .map(|g| lane(&g.email, g.name.as_deref(), false))
-                        .collect();
-                    if lanes.is_empty() {
-                        v.status.notice = Some("The event has no other guests".into());
-                        cx.notify();
-                        return;
-                    }
-                    v.people.overlay = Some(Overlay {
-                        to: OverlayFor::Guests(key),
-                        account,
-                        lanes,
-                        range: (Date::MIN, Date::MIN),
-                        id: 0,
-                    });
-                    v.ask_overlay(true, cx);
+        let task = cx.spawn(async move |this, cx| {
+            let raw = cx
+                .background_executor()
+                .spawn(async move { library.raw_of(cal, &id, master.as_deref()) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                let guests = raw
+                    .map(|r| calzero::view::panel::Details::of(&r).guests)
+                    .unwrap_or_default();
+                let lanes: Vec<Lane> = guests
+                    .iter()
+                    .filter(|g| !g.is_self)
+                    .map(|g| lane(&g.email, g.name.as_deref(), false))
+                    .collect();
+                if lanes.is_empty() {
+                    v.status.notice = Some("The event has no other guests".into());
+                    cx.notify();
+                    return;
+                }
+                v.people.overlay = Some(Overlay {
+                    to: OverlayFor::Guests(key),
+                    account,
+                    lanes,
+                    range: (Date::MIN, Date::MIN),
+                    id: 0,
                 });
+                v.ask_overlay(true, cx);
             });
+        });
         self._series_tasks.push(task);
     }
 

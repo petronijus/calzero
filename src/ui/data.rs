@@ -34,6 +34,21 @@ use jiff::tz::TimeZone;
 pub type Command = poller::Command<HttpTransport, OAuthCredentials>;
 pub type Poller = poller::Poller<HttpTransport, OAuthCredentials>;
 
+/// The stored row of `id`, when it is of `master` (none: a single event's).
+fn own_row(
+    store: &Store,
+    cal: CalendarKey,
+    id: &str,
+    master: Option<&str>,
+) -> Result<Option<serde_json::Value>, store::Error> {
+    Ok(store.raw_event(cal, id)?.filter(|raw| {
+        master.is_none_or(|m| {
+            raw["status"] != "cancelled"
+                && raw["recurringEventId"].as_str().is_none_or(|of| of == m)
+        })
+    }))
+}
+
 /// What a time away meets ([`Library::away_meets`]).
 #[derive(Default)]
 pub struct AwayMeets {
@@ -338,6 +353,30 @@ impl Library {
         })?)
     }
 
+    /// The out of offices on the accounts' own calendars not over by `now`,
+    /// soonest first. Blocking: call on the background executor.
+    pub fn away_ahead(
+        &self,
+        zone: &TimeZone,
+        now: Timestamp,
+    ) -> Result<Vec<calzero::view::occurrence::Occurrence>, LoadError> {
+        let mut store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
+        Ok(store.read_snapshot(|store| {
+            let mut out = Vec::new();
+            for c in store.calendars()? {
+                if !c.entry.primary || !c.entry.access_role.can_write() {
+                    continue;
+                }
+                for (id, start, end) in store.away_after(c.key, now)? {
+                    let found = occurrences(store, &[c.key], start, end, zone)?;
+                    out.extend(found.items.into_iter().find(|o| o.id == id));
+                }
+            }
+            out.sort_by_key(|o| o.start(zone));
+            Ok(out)
+        })?)
+    }
+
     /// What on `cal` in `days` matters to a time away there and is not over
     /// by `now`, soonest first; and whether a series could not be read.
     /// Blocking: call on the background executor.
@@ -366,7 +405,7 @@ impl Library {
                 let what = |raw: Option<serde_json::Value>| {
                     raw.as_ref().map_or(Meets::Nothing, away::meets)
                 };
-                let own = store.raw_event(cal, &o.id)?;
+                let own = own_row(store, cal, &o.id, o.master_id.as_deref())?;
                 let meets = match (own, &o.master_id) {
                     (None, Some(master)) => match masters.get(master) {
                         Some(meets) => *meets,
@@ -437,11 +476,7 @@ impl Library {
             if o.declined || *start <= now || *start > until {
                 continue;
             }
-            let raw = self.raw_event(o.cal, &o.id).ok().flatten().or_else(|| {
-                self.raw_event(o.cal, o.master_id.as_deref()?)
-                    .ok()
-                    .flatten()
-            });
+            let raw = self.raw_of(o.cal, &o.id, o.master_id.as_deref());
             let Some(raw) = raw else {
                 continue;
             };
@@ -482,6 +517,22 @@ impl Library {
     ) -> Result<Option<serde_json::Value>, LoadError> {
         let store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
         Ok(store.raw_event(cal, id)?)
+    }
+
+    /// The event `id` as stored; one its series `master` generates (no row of
+    /// its own) as its series. A row left by the other part of a series cut
+    /// in two is not its own. Blocking.
+    pub fn raw_of(
+        &self,
+        cal: CalendarKey,
+        id: &str,
+        master: Option<&str>,
+    ) -> Option<serde_json::Value> {
+        let store = self.store.lock().ok()?;
+        own_row(&store, cal, id, master)
+            .ok()
+            .flatten()
+            .or_else(|| store.raw_event(cal, master?).ok().flatten())
     }
 
     /// A series' master as Google sent it, and its instances that were

@@ -275,7 +275,8 @@ pub fn event(
 /// What a stored event of those days is to the time away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Meets {
-    /// An invitation to decline: the account is a guest and did not.
+    /// A meeting to decline: the account takes part and did not decline;
+    /// one of its own only with other guests.
     Invitation,
     /// One that takes none of its time: free, or all day. Kept unless
     /// chosen.
@@ -298,9 +299,10 @@ pub fn meets(raw: &Value) -> Meets {
     let invited = details
         .guests
         .iter()
-        .any(|g| g.is_self && !g.organizer && g.response != "declined");
+        .any(|g| g.is_self && g.response != "declined");
     let own = raw["organizer"]["self"].as_bool() == Some(true);
-    if !invited || own {
+    let others = details.guests.iter().any(|g| !g.is_self && !g.resource);
+    if !invited || (own && !others) {
         return Meets::Nothing;
     }
     let free = raw.get("transparency").and_then(Value::as_str) == Some("transparent");
@@ -448,7 +450,7 @@ mod tests {
     }
 
     #[test]
-    fn only_invitations_not_declined_are_met() {
+    fn only_meetings_not_declined_are_met() {
         let guest = |answer: &str| {
             json!({"organizer": {"email": "b@x"}, "attendees": [
                 {"email": "b@x", "organizer": true, "responseStatus": "accepted"},
@@ -475,8 +477,8 @@ mod tests {
                     {"email": "b@x", "responseStatus": "accepted"},
                 ]})
             ),
-            Meets::Nothing,
-            "the account's own meeting"
+            Meets::Invitation,
+            "the account's own meeting with a guest"
         );
         assert_eq!(meets(&json!({"summary": "alone"})), Meets::Nothing);
         assert_eq!(meets(&json!({"eventType": "outOfOffice"})), Meets::Away);

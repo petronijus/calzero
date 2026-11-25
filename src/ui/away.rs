@@ -108,6 +108,8 @@ impl super::motion::Leave for AwayDialog {
 #[derive(Clone)]
 pub struct Plan {
     calendar: CalendarKey,
+    /// It is set; else one is there and only meetings are declined.
+    pub set: bool,
     body: serde_json::Value,
     time: DraftTime,
     title: String,
@@ -119,6 +121,12 @@ pub struct Plan {
 
 impl Plan {
     pub fn shown_title(&self) -> String {
+        if !self.set {
+            return match self.declines.len() {
+                1 => "1 meeting".into(),
+                n => format!("{n} meetings"),
+            };
+        }
         format!("“{}”", self.title)
     }
 }
@@ -127,6 +135,8 @@ impl Plan {
 pub struct Declines {
     /// The out of office's insert.
     request: u64,
+    /// That was sent; else only meetings are declined.
+    set: bool,
     meetings: Vec<Occurrence>,
     message: String,
     of: For,
@@ -226,25 +236,29 @@ impl CalendarView {
             cx.notify();
             return;
         };
+        let time_off_days = selected
+            .as_ref()
+            .filter(|o| art::is_time_off(o.summary.as_deref().unwrap_or_default()))
+            .map(|o| Days::exactly(&o.time, &self.zone));
         let days = match &offer {
             Some((_, days)) => Some(*days),
-            None => selected.map(|o| {
-                // Time off may take hours; another event names its days.
-                if art::is_time_off(o.summary.as_deref().unwrap_or_default()) {
-                    Days::exactly(&o.time, &self.zone)
-                } else {
-                    Days::of(&o, &self.zone)
-                }
-            }),
+            None if time_off_days.is_some() => time_off_days,
+            None => selected.map(|o| Days::of(&o, &self.zone)),
         }
         .filter(|d| d.last >= self.today)
         .unwrap_or(Days::whole(self.today, self.today));
         let [first, last] = days.typed();
         let texts = self.away_texts.clone();
-        // One that was not created comes back as it was.
-        let unsent = match offer {
-            Some(_) => None,
-            None => self.away_unsent.take(),
+        // What was not created comes back, but not over other days asked for.
+        let asked = offer.is_some() || time_off_days.is_some();
+        let same = |f: &Filled| {
+            Days::parse(&f.texts[0], &f.texts[1], self.today)
+                .is_ok_and(|d| d.first <= days.last && days.first <= d.last)
+        };
+        let unsent = if !asked || self.away_unsent.as_ref().is_some_and(same) {
+            self.away_unsent.take()
+        } else {
+            None
         };
         let filled = unsent
             .filter(|f| own.contains(&f.calendar))
@@ -352,42 +366,158 @@ impl CalendarView {
         }));
     }
 
-    /// `Alt+R`, or a press on Remove: the out of office already on those
-    /// days (`i`th) is deleted as any event (`Ctrl+Z` undoes); the dialog
-    /// closes.
-    pub(super) fn away_remove(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(o) = self
-            .away
+    /// Whether `key` is deleted, the delete waiting or on its way.
+    fn away_held(&self, key: &EventKey) -> bool {
+        let waits = self.deleting.iter().flat_map(|d| &d.writes);
+        waits.into_iter().any(|w| w.key == *key)
+            || self
+                .changes
+                .iter()
+                .any(|c| c.key == *key && c.to == super::edit::Shown::Removed)
+    }
+
+    /// The out of offices set and not being removed.
+    pub(super) fn aways(&self) -> impl Iterator<Item = &Occurrence> {
+        self.away_ahead.iter().filter(|o| {
+            !away::is_over(o, self.now, &self.zone) && !self.away_held(&EventKey::of(o))
+        })
+    }
+
+    /// The one of `account` on now, or the next.
+    pub(super) fn away_of(&self, account: &str) -> Option<&Occurrence> {
+        self.aways()
+            .find(|o| self.row(o.cal).is_some_and(|r| r.account == account))
+    }
+
+    /// `Alt+Shift+O`: the selected out of office, the one over the selected
+    /// event's days, or its account's (else the default calendar's) is
+    /// turned off; never another account's.
+    pub(super) fn away_off(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form_or_question_open(cx) {
+            return;
+        }
+        let selected = self.selection.last().and_then(|k| self.shown(k));
+        let account = selected
             .as_ref()
-            .and_then(|d| d.found.already.get(i))
+            .map(|o| o.cal)
+            .or_else(|| self.default_calendar())
+            .and_then(|c| self.row(c))
+            .map(|r| r.account.clone());
+        let set = selected
+            .as_ref()
+            .and_then(|o| {
+                self.aways()
+                    .find(|a| a.id == o.id)
+                    .or_else(|| self.away_over(o))
+            })
+            .or_else(|| self.away_of(account.as_deref()?))
+            .cloned();
+        match set {
+            Some(o) => {
+                self.remove_away(o, window, cx);
+            }
+            None => {
+                self.status.notice = Some(match account {
+                    Some(a) => format!("No out of office is set on {a}"),
+                    None => "No out of office is set".into(),
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    /// Whether `o` is one of them (on any calendar it shows on).
+    pub(super) fn is_away(&self, o: &Occurrence) -> bool {
+        self.away_ahead.iter().any(|a| a.id == o.id)
+    }
+
+    /// The out of office set over the days of `o`, on its account.
+    pub(super) fn away_over(&self, o: &Occurrence) -> Option<&Occurrence> {
+        let account = |c: CalendarKey| self.row(c).map(|r| r.account.as_str());
+        let days = Days::of(o, &self.zone);
+        self.aways().find(|a| {
+            let d = Days::of(a, &self.zone);
+            account(a.cal) == account(o.cal) && d.first <= days.last && days.first <= d.last
+        })
+    }
+
+    /// The dialog's out of offices already there, without those going.
+    fn away_already(&self) -> Vec<Occurrence> {
+        let all = self.away.iter().flat_map(|d| &d.found.already);
+        all.filter(|o| !self.away_held(&EventKey::of(o)))
             .cloned()
-        else {
+            .collect()
+    }
+
+    /// Whether one of those takes all of the days typed: only meetings are
+    /// declined then, no other is set.
+    fn away_covered(&self, cx: &App) -> bool {
+        let Some(Some((from, to))) = self.away_for(cx).map(|f| f.days.span(&f.zone)) else {
+            return false;
+        };
+        self.away_already().iter().any(|o| {
+            matches!(&o.time, calzero::event::EventTime::Timed { start, end, .. }
+                if *start <= from.timestamp() && to.timestamp() <= *end)
+        })
+    }
+
+    /// `Alt+R`, or a press on Turn off: the out of office already on those
+    /// days (`i`th) is deleted as any event (`Ctrl+Z` undoes).
+    pub(super) fn away_remove(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(o) = self.away_already().into_iter().nth(i) else {
             return;
         };
-        self.close_away(window, cx);
+        // One of a series is asked about, over no dialog; else it stays, for
+        // another to be set instead.
+        if o.master_id.is_some() || o.unexpanded_series {
+            self.close_away(window, cx);
+        }
         self.remove_away(o, window, cx);
     }
 
     /// Deletes the out of office `o`; what it declined stays declined.
+    /// Whether it goes (not refused, not asked about first).
     pub(super) fn remove_away(
         &mut self,
         o: Occurrence,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        const HELD: std::time::Duration = std::time::Duration::from_millis(700);
+        let now = std::time::Instant::now();
+        let held = self.away_off_at.replace(now);
+        if held.is_some_and(|at| now.duration_since(at) < HELD) {
+            return false;
+        }
+        let account = self.row(o.cal).map(|r| r.account.clone());
+        let key = EventKey::of(&o);
+        if self.away_held(&key) {
+            self.status.notice = Some("It is being removed already · Ctrl+Z undoes".into());
+            cx.notify();
+            return false;
+        }
+        // One of a series has no version of its own: only where it is seen.
+        if o.etag.is_none() && self.shown(&key).is_none() {
+            self.status.notice = Some("Go to its day to remove one of a series".into());
+            cx.notify();
+            return false;
+        }
+        let label = Days::exactly(&o.time, &self.zone).label();
         let writable = |cal: CalendarKey| self.row(cal).is_some_and(|r| r.can_write);
         match calzero::view::edit::target(&o, writable) {
             Ok(t) => {
                 let plan = vec![(EventKey::of(&o), o, t)];
                 if plan[0].2.needs_asking() {
                     self.ask_delete(plan, window, cx);
-                    return;
+                    return false;
                 }
                 self.delete_later(plan, SendUpdates::None, cx);
-                self.status.notice = Some(
-                    "Out of office removed, meetings it declined stay declined · Ctrl+Z undoes"
-                        .into(),
-                );
+                self.status.notice = Some(format!(
+                    "Out of office is off ({label}, {}), meetings it declined stay declined · Ctrl+Z undoes",
+                    account.unwrap_or_default()
+                ));
+                cx.notify();
+                return true;
             }
             Err(why) => {
                 self.status.write_errors.insert(
@@ -397,12 +527,14 @@ impl CalendarView {
             }
         }
         cx.notify();
+        false
     }
 
     /// Whether `o` is time off of the user's own that is not over: its card
     /// and menu offer the out of office.
     pub(super) fn time_off(&self, o: &Occurrence) -> bool {
         o.edit.guests == 0
+            && !self.is_away(o)
             && art::is_time_off(o.summary.as_deref().unwrap_or_default())
             && Days::of(o, &self.zone).last >= self.today
             && self.row(o.cal).is_some_and(|r| r.can_write)
@@ -424,6 +556,14 @@ impl CalendarView {
 
     /// The events were read again: the offer's is seen again.
     pub(super) fn refresh_away_offer(&mut self) {
+        // One whose event waits out a delete may come back.
+        if self
+            .away_offer
+            .as_ref()
+            .is_some_and(|f| self.away_held(&f.key))
+        {
+            return;
+        }
         if let Some(mut f) = self.away_offer.take()
             && let Some(days) = self.offered(&f)
         {
@@ -677,13 +817,21 @@ impl CalendarView {
             .filter(|o| d.declines(o))
             .cloned()
             .collect();
+        let covered = self.away_covered(cx);
+        if covered && declines.is_empty() {
+            self.status.notice = Some("Out of office is set there and no meeting is ticked".into());
+            cx.notify();
+            return;
+        }
         let mut says = vec![format!("{} · {account}", days.label())];
         says.push(match declines.len() {
             0 => "No meeting is declined now.".into(),
             1 => "Declines 1 meeting now.".into(),
             n => format!("Declines {n} meetings now."),
         });
-        says.push(if d.decline_new {
+        says.push(if covered {
+            "The out of office already there stays as it is.".into()
+        } else if d.decline_new {
             "Google declines new invitations to those days, and may e-mail their organisers.".into()
         } else {
             "New invitations are left to answer.".into()
@@ -691,6 +839,7 @@ impl CalendarView {
         let plan = Plan {
             calendar: d.calendar,
             title: body["summary"].as_str().unwrap_or_default().to_owned(),
+            set: !covered,
             body,
             time,
             message,
@@ -710,13 +859,19 @@ impl CalendarView {
 
     /// The question was answered: Google gets the out of office.
     pub(super) fn send_away(&mut self, plan: Plan, window: &mut Window, cx: &mut Context<Self>) {
-        let sent = self.insert_away(
-            plan.calendar,
-            plan.body,
-            super::create::event_time(&plan.time),
-            plan.title,
-            cx,
-        );
+        let sent = if plan.set {
+            self.insert_away(
+                plan.calendar,
+                plan.body,
+                super::create::event_time(&plan.time),
+                plan.title,
+                cx,
+            )
+        } else {
+            // A number of its own, for the batch.
+            self.next_request += 1;
+            Some(self.next_request)
+        };
         let Some(request) = sent else {
             // The toolbar says why; the dialog stays to try again.
             return;
@@ -725,6 +880,7 @@ impl CalendarView {
         self.status.write_errors.remove("away");
         self.away_declines.push(Declines {
             request,
+            set: plan.set,
             total: plan.declines.len(),
             meetings: plan.declines,
             message: plan.message,
@@ -736,6 +892,9 @@ impl CalendarView {
             unsure: false,
         });
         self.close_away(window, cx);
+        if !plan.set {
+            self.away_written(request, Ok(()), cx);
+        }
     }
 
     /// Whether the out of office `request` was taken back (`Ctrl+Z`).
@@ -793,7 +952,7 @@ impl CalendarView {
         let Some(i) = self.away_declines.iter().position(|d| d.request == request) else {
             return;
         };
-        if self.away_undone(request) {
+        if self.away_declines[i].set && self.away_undone(request) {
             self.away_declines.remove(i);
             self.status.notice = Some("Taken back: no meeting was declined".into());
             cx.notify();
@@ -855,9 +1014,11 @@ impl CalendarView {
         request: u64,
         result: &Result<(), calzero::sync::Error>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        let mut ours = false;
         for d in &mut self.away_declines {
             if let Some(i) = d.sent.iter().position(|(r, _)| *r == request) {
+                ours = true;
                 let (_, title) = d.sent.remove(i);
                 if let Err(e) = result {
                     d.unsure |= e.outcome_unknown();
@@ -866,6 +1027,7 @@ impl CalendarView {
             }
         }
         self.away_settle(cx);
+        ours
     }
 
     /// Says what came of the batches that are through.
@@ -879,9 +1041,10 @@ impl CalendarView {
         let done: Vec<Declines> = done;
         for d in done {
             if d.failed.is_empty() {
+                let set = if d.set { "Out of office is set, " } else { "" };
                 self.status.notice = Some(match d.total {
-                    1 => "Out of office is set, 1 meeting declined".into(),
-                    n => format!("Out of office is set, {n} meetings declined"),
+                    1 => format!("{set}1 meeting declined"),
+                    n => format!("{set}{n} meetings declined"),
                 });
             } else {
                 self.status.write_errors.insert(
@@ -943,8 +1106,8 @@ pub fn offer_bar(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<
     let meets = match offer.meets.0 {
         _ if offer.meets.1 != days => String::new(),
         0 => String::new(),
-        1 => " · 1 invitation then".into(),
-        n => format!(" · {n} invitations then"),
+        1 => " · 1 meeting then".into(),
+        n => format!(" · {n} meetings then"),
     };
     Some(
         div()
@@ -1066,10 +1229,16 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
     let meetings = match (read, n) {
         (false, _) if days.is_ok() => "Reading the meetings of those days…".to_owned(),
         (false, _) => String::new(),
-        (true, 0) => "No invitations on those days to decline".to_owned(),
+        (true, 0) => "No meetings on those days to decline".to_owned(),
         (true, n) => {
-            format!("Decline {declined} of {n} invitations on those days, with the message")
+            format!("Decline {declined} of {n} meetings on those days, with the message")
         }
+    };
+    let already = view.away_already();
+    let set = if !view.away_covered(cx) {
+        "Set out of office…"
+    } else {
+        "Decline meetings…"
     };
     let refocus = d.fields[0].focus_handle(cx);
     Some(
@@ -1110,7 +1279,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                         Ok(_) => hint(says),
                         Err(_) => hint(says).text_color(p.warning),
                     }))
-                    .children(d.found.already.iter().enumerate().map(|(i, o)| {
+                    .children(already.iter().enumerate().map(|(i, o)| {
                         row("")
                             .child(
                                 div().flex_1().min_w_0().child(
@@ -1124,7 +1293,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                             )
                             .child(widgets::button(
                                 ("away-remove", i),
-                                "Remove",
+                                "Turn off",
                                 if i == 0 { "Alt+R" } else { "" },
                                 &p,
                                 cx,
@@ -1190,7 +1359,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                             ))
                             .child(widgets::button(
                                 "away-set",
-                                "Set out of office…",
+                                set,
                                 "Enter",
                                 &p,
                                 cx,

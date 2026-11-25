@@ -135,11 +135,7 @@ async fn read_raw(
     id: String,
     master: Option<String>,
 ) -> Option<Value> {
-    library
-        .raw_event(cal, &id)
-        .ok()
-        .flatten()
-        .or_else(|| library.raw_event(cal, master.as_deref()?).ok().flatten())
+    library.raw_of(cal, &id, master.as_deref())
 }
 
 impl super::motion::Leave for EventPanel {
@@ -1696,7 +1692,11 @@ impl CalendarView {
             },
             title_of(o),
             // Only where it was seen: one moved since is a conflict.
-            o.etag.is_none().then(|| o.time.clone()),
+            (
+                o.etag.is_none().then(|| o.time.clone()),
+                o.master_id.clone(),
+                true,
+            ),
             cx,
         );
         if sent && let Some(back) = back {
@@ -2265,7 +2265,7 @@ pub fn render(
         .when(is_away && editable, |e| {
             e.child(div().flex().child(widgets::button(
                 "panel-away-remove",
-                "Remove out of office",
+                "Turn off out of office",
                 "Del",
                 &p,
                 cx,
@@ -2277,6 +2277,36 @@ pub fn render(
                 },
             )))
         })
+        // Time off with its out of office set: turned off here too.
+        .when_some(
+            o.as_ref()
+                .filter(|o| !is_away && view.time_off(o))
+                .and_then(|o| view.away_over(o))
+                .cloned(),
+            |e, set| {
+                e.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_color(p.muted).child(format!(
+                            "🌴 Out of office is on: {}",
+                            calzero::view::away::Days::exactly(&set.time, &view.zone).label()
+                        )))
+                        .child(widgets::button(
+                            "panel-away-off",
+                            "Turn off",
+                            "",
+                            &p,
+                            cx,
+                            move |v, w, cx| {
+                                v.remove_away(set.clone(), w, cx);
+                            },
+                        )),
+                )
+            },
+        )
         // One's own time off: its out of office is a press away.
         .when(
             !is_away && o.as_ref().is_some_and(|o| view.time_off(o)),

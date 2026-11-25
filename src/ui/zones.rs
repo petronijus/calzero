@@ -93,6 +93,8 @@ impl CalendarView {
     pub(super) fn travel_back(&mut self, cx: &mut Context<Self>) {
         if self.zones.travel_back() {
             self.zones_changed(false, cx);
+        } else {
+            self.dismiss_errors(cx);
         }
     }
 

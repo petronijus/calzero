@@ -280,6 +280,8 @@ pub struct Shown {
     rows: Vec<CalendarRow>,
     /// The accounts to sign in again.
     signed_out: Vec<String>,
+    /// The out of offices the palms are for.
+    aways: Vec<calzero::view::occurrence::Occurrence>,
     /// The people's names and photos.
     faces: Vec<(Option<String>, Option<std::path::PathBuf>)>,
     focused: bool,
@@ -305,6 +307,7 @@ impl CalendarView {
                 .filter(|(_, s)| matches!(s, AccountState::NeedsSignIn))
                 .map(|(a, _)| a.clone())
                 .collect(),
+            aways: self.aways().cloned().collect(),
             faces: self
                 .snapshot
                 .rows
@@ -561,7 +564,45 @@ fn calendar_list(
                         .absolute()
                         .inset_0()
                     })
-                    .child(row.account.clone())
+                    .items_center()
+                    .child(div().min_w_0().truncate().child(row.account.clone()))
+                    // Out of office: the palm, and the cross that ends it.
+                    .when_some(view.away_of(&row.account).cloned(), |e, set| {
+                        e.child(
+                            div()
+                                .id(("account-away", i))
+                                .debug_selector(move || format!("account-away-{i}"))
+                                .flex_none()
+                                .child("🌴")
+                                .on_click(cx.listener(|v, _, w, cx| {
+                                    cx.stop_propagation();
+                                    v.open_settings_at(
+                                        calzero::view::settings::Section::Away,
+                                        w,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(("account-away-off", i))
+                                .debug_selector(move || format!("account-away-off-{i}"))
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .size(px(style::TEXT_TITLE_PX))
+                                .rounded(px(style::RADIUS_PX))
+                                .hover(|e| e.bg(p.hover).text_color(p.foreground))
+                                .child("✕")
+                                .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                                    cx.stop_propagation();
+                                    if e.click_count() == 1 {
+                                        v.remove_away(set.clone(), w, cx);
+                                    }
+                                })),
+                        )
+                    })
                     .when(needs_sign_in, |e| {
                         e.child(div().text_color(p.warning).child("· sign in again"))
                     }),

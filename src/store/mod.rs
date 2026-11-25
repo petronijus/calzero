@@ -1013,6 +1013,34 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The single out of office events on `cal` that end after `at`, as id,
+    /// start and end (UTC seconds), soonest first.
+    pub fn away_after(
+        &self,
+        cal: CalendarKey,
+        at: Timestamp,
+    ) -> Result<Vec<(String, Timestamp, Timestamp)>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, start_utc, end_utc FROM events
+              WHERE cal = ?1 AND kind = 'timed' AND end_utc > ?2
+                AND recurrence IS NULL AND recurring_event_id IS NULL
+                AND status IN ('confirmed', 'tentative')
+                AND json_extract(raw, '$.eventType') = 'outOfOffice'
+              ORDER BY start_utc, id",
+        )?;
+        let rows = stmt.query_map(params![cal.0, at.as_second()], |r| {
+            Ok((r.get(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, start, end) = row?;
+            if let (Ok(s), Ok(e)) = (Timestamp::from_second(start), Timestamp::from_second(end)) {
+                out.push((id, s, e));
+            }
+        }
+        Ok(out)
+    }
+
     /// The full JSON Google sent for an event (the event panel's fields).
     pub fn raw_event(&self, cal: CalendarKey, id: &str) -> Result<Option<Value>, Error> {
         Ok(self

@@ -69,6 +69,8 @@ enum CallRow {
 /// A row of the Out of office section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AwayRow {
+    /// One that is set, by its place among them.
+    Ahead(usize),
     Pref(Row),
     Text(AwayText),
 }
@@ -80,9 +82,14 @@ pub enum AwayText {
     Message,
 }
 
-fn away_rows() -> Vec<AwayRow> {
-    let prefs = Section::Away.rows().iter().map(|r| AwayRow::Pref(*r));
-    prefs
+fn away_rows(view: &CalendarView) -> Vec<AwayRow> {
+    let ahead = (0..view.aways().count()).map(AwayRow::Ahead);
+    let mut prefs = Section::Away.rows().iter().map(|r| AwayRow::Pref(*r));
+    // Those set come after Set, so that a first Enter turns nothing off.
+    let set = prefs.next();
+    set.into_iter()
+        .chain(ahead)
+        .chain(prefs)
         .chain([AwayText::Title, AwayText::Message].map(AwayRow::Text))
         .collect()
 }
@@ -289,7 +296,7 @@ impl CalendarView {
             (Section::Calendars, Some(_)) => CALENDAR_SETTINGS.len(),
             (Section::Calendars, None) => self.snapshot.rows.len(),
             (Section::Conferencing, _) => call_rows(self).len(),
-            (Section::Away, _) => away_rows().len(),
+            (Section::Away, _) => away_rows(self).len(),
             (section, _) => section.rows().len(),
         }
     }
@@ -348,15 +355,38 @@ impl CalendarView {
         {
             return;
         }
-        if section == Section::Away
-            && let Some(AwayRow::Text(text)) = away_rows().get(at).copied()
-        {
-            if forward {
-                self.settings_edit_away_text(text, window, cx);
+        let mut away = None;
+        if section == Section::Away {
+            match away_rows(self).get(at).copied() {
+                Some(AwayRow::Text(text)) => {
+                    if forward {
+                        self.settings_edit_away_text(text, window, cx);
+                    }
+                    return;
+                }
+                Some(AwayRow::Ahead(i)) => {
+                    let set = self.aways().nth(i).cloned();
+                    if let Some(set) = set.filter(|_| forward) {
+                        let series = set.master_id.is_some();
+                        if series {
+                            // Asked about, over no dialog.
+                            self.dismiss_settings(window, cx);
+                        }
+                        let off = self.remove_away(set, window, cx);
+                        if let Some(s) = self.settings.as_mut().filter(|_| off) {
+                            s.message = Some(
+                                "Turned off; meetings it declined stay declined. Ctrl+Z in the calendar undoes it for a moment."
+                                    .into(),
+                            );
+                        }
+                    }
+                    return;
+                }
+                Some(AwayRow::Pref(row)) => away = Some(row),
+                None => return,
             }
-            return;
         }
-        let Some(row) = section.rows().get(at).copied() else {
+        let Some(row) = away.or_else(|| section.rows().get(at).copied()) else {
             return;
         };
         match row.change(&mut self.prefs, forward) {
@@ -1030,8 +1060,23 @@ fn away_page(
     cx: &mut Context<CalendarView>,
 ) -> Div {
     let section = Section::Away;
-    let rows = away_rows().into_iter().enumerate().map(|(i, row)| {
+    let rows = away_rows(view).into_iter().enumerate().map(|(i, row)| {
         let (label, value, hint) = match row {
+            AwayRow::Ahead(i) => (
+                "🌴 Is set",
+                view.aways()
+                    .nth(i)
+                    .map(|o| {
+                        let account = view.row(o.cal).map(|r| r.account.clone());
+                        format!(
+                            "{} · {}",
+                            calzero::view::away::Days::exactly(&o.time, &view.zone).label(),
+                            account.unwrap_or_default()
+                        )
+                    })
+                    .unwrap_or_default(),
+                Some("Enter or → turns it off; meetings it declined stay declined."),
+            ),
             AwayRow::Pref(row) => (row.label(), row_value(view, row), row.hint()),
             AwayRow::Text(AwayText::Title) => ("Title", view.away_texts.title.clone(), None),
             AwayRow::Text(AwayText::Message) => (

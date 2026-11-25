@@ -336,11 +336,7 @@ impl CalendarView {
                     } else {
                         // An event the series generates has no copy of
                         // its own yet: the master's stands for it.
-                        library
-                            .raw_event(cal, &id)
-                            .ok()
-                            .flatten()
-                            .or_else(master_raw)
+                        library.raw_of(cal, &id, master.as_deref())
                     }
                 })
                 .await;
@@ -405,12 +401,7 @@ fn ahead(
         .into_iter()
         .filter_map(|i| {
             let o = items[i].clone();
-            let raw: Option<Value> = library.raw_event(o.cal, &o.id).ok().flatten().or_else(|| {
-                library
-                    .raw_event(o.cal, o.master_id.as_deref()?)
-                    .ok()
-                    .flatten()
-            });
+            let raw: Option<Value> = library.raw_of(o.cal, &o.id, o.master_id.as_deref());
             // Free time and markers of a state are not meetings.
             if raw.as_ref().is_some_and(|r| !upcoming::is_meeting(r)) {
                 return None;

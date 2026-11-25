@@ -179,11 +179,19 @@ impl CalendarView {
                     .map(|o| o.time.clone())
             })
             .flatten();
-        self.send_change_seen(key, cal, event_id, op, send, shown, title, seen, cx)
+        let series = (event_id == key.id)
+            .then(|| {
+                let all = &self.snapshot.occurrences.items;
+                all.iter().find(|o| key.is(o))?.master_id.clone()
+            })
+            .flatten();
+        let at = (seen, series, false);
+        self.send_change_seen(key, cal, event_id, op, send, shown, title, at, cx)
     }
 
     /// [`Self::send_change`] of an event last seen at `seen`, which may be
-    /// on days that are not loaded.
+    /// on days that are not loaded; `series` and
+    /// `answer` as in [`Write`].
     #[allow(clippy::too_many_arguments)]
     pub(super) fn send_change_seen(
         &mut self,
@@ -194,7 +202,7 @@ impl CalendarView {
         send: SendUpdates,
         shown: Shown,
         title: String,
-        seen: Option<EventTime>,
+        (seen, series, answer): (Option<EventTime>, Option<String>, bool),
         cx: &mut Context<Self>,
     ) -> bool {
         let Some((account, calendar_id)) = self
@@ -218,6 +226,8 @@ impl CalendarView {
             op,
             send,
             seen,
+            series,
+            answer,
         };
         let sent = self
             .commands
@@ -577,6 +587,7 @@ impl CalendarView {
         if self.question_pending(cx) {
             return;
         }
+        self.away_off_at = None;
         if let Some(deleting) = self.deleting.pop() {
             // Dropping its timer cancels the delete.
             let mut keys: Vec<EventKey> = deleting.writes.iter().map(|w| w.key.clone()).collect();

@@ -119,7 +119,7 @@ fn flies(title: &str) -> bool {
         let digits = word.len() - code.len();
         (2..=3).contains(&code.len())
             && code.chars().all(|c| c.is_ascii_uppercase())
-            && (2..=4).contains(&digits)
+            && (3..=4).contains(&digits)
     })
 }
 

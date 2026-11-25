@@ -48,11 +48,12 @@ impl CalendarView {
                     let events: Vec<Value> = wanted
                         .into_iter()
                         .filter_map(|(cal, id, master, time)| {
-                            if let Ok(Some(own)) = library.raw_event(cal, &id) {
+                            let own = library.raw_of(cal, &id, master.as_deref())?;
+                            // Its own row, or the series it is made from.
+                            if own["id"].as_str() == Some(id.as_str()) {
                                 return Some(own);
                             }
-                            let master = library.raw_event(cal, master.as_deref()?).ok()??;
-                            Some(occurrence_of(master, &id, &time))
+                            Some(occurrence_of(own, &id, &time))
                         })
                         .collect();
                     let text = calzero::ics::calendar(&events, now);

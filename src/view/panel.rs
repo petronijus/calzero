@@ -547,6 +547,10 @@ pub fn guest_removed(raw: &Value, email: &str) -> Value {
 /// optional note, on its own attendee entry. `None` when it is not
 /// invited.
 pub fn answered(raw: &Value, response: &str, note: Option<&str>) -> Option<Value> {
+    // The organiser's list is everyone's: one Google cut short is not sent.
+    if raw["attendeesOmitted"] == true && raw["organizer"]["self"] == true {
+        return None;
+    }
     let mut list = attendees(raw);
     let me = list
         .iter_mut()

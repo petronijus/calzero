@@ -330,6 +330,12 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
         ),
         (
             "Event",
+            "Turn out of office off",
+            "vacation holiday away ooo end cancel remove",
+            Box::new(AwayOff),
+        ),
+        (
+            "Event",
             "Out of office: not for this event",
             "vacation offer dismiss hide",
             Box::new(KeepIn),

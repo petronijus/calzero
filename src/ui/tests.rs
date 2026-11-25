@@ -5310,10 +5310,16 @@ fn a_meeting_moved_meanwhile_is_not_declined_and_failures_are_counted(cx: &mut T
     assert!(h.read(|v| !v.away_waits()));
     // It hides no other change's error.
     h.cx.update(|_, cx| {
-        h.view.update(cx, |v, _| {
+        h.view.update(cx, |v, cx| {
             v.status.write_errors.insert("event", "a conflict".into());
-            let line = v.status_line();
-            assert!(line.starts_with("a conflict · 2 of 2"), "{line}");
+            assert_eq!(v.status_line(), "a conflict · 1 more");
+            // Not read while the store cannot be.
+            v.status.error = Some("cannot read".into());
+            v.dismiss_errors(cx);
+            v.status.error = None;
+            assert_eq!(v.status.write_errors.len(), 2);
+            v.dismiss_errors(cx);
+            assert!(v.status_line().starts_with("2 of 2"));
         })
     });
 }
@@ -5501,7 +5507,31 @@ fn an_out_of_office_is_removed_from_the_dialog_and_its_card(cx: &mut TestAppCont
     assert!(h.read(|v| v.away.is_none()));
     h.keys("shift-o");
     h.keys("alt-r");
-    assert!(h.read(|v| v.away.is_none()));
+    assert!(h.read(|v| v.away.is_some()), "to set another");
+    assert!(!there(&mut h));
+    // Again while it goes: nothing, and `Ctrl+Z` brings it back.
+    h.keys("alt-r");
+    assert_eq!(h.read(|v| v.deleting.len()), 1);
+    h.keys("escape ctrl-z");
+    assert!(there(&mut h));
+    // The palm's cross by the account, and its key.
+    click(&mut h, "account-away-off-0");
+    assert!(!there(&mut h));
+    h.cx.run_until_parked();
+    assert!(
+        h.cx.debug_bounds("account-away-0").is_none(),
+        "the palm goes"
+    );
+    h.keys("ctrl-z");
+    assert!(there(&mut h));
+    h.keys("alt-shift-o");
+    assert!(!there(&mut h));
+    h.keys("ctrl-z");
+    assert!(there(&mut h));
+    // From Settings.
+    h.keys("ctrl-, 5");
+    h.keys("down enter");
+    h.keys("escape");
     assert!(!there(&mut h));
     h.keys("ctrl-z");
     assert!(there(&mut h));
@@ -5526,6 +5556,65 @@ fn an_out_of_office_is_removed_from_the_dialog_and_its_card(cx: &mut TestAppCont
         &w.op,
         calzero::sync::poller::WriteOp::Delete { etag, .. } if etag.as_deref() == Some("\"o\"")
     ));
+}
+
+#[gpui::test]
+fn own_meetings_are_declined_under_an_out_of_office_already_set(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let own = json!({
+        "id": "walk", "status": "confirmed", "summary": "Walk", "etag": "\"w\"",
+        "iCalUID": "walk@x", "organizer": {"email": ME, "self": true},
+        "start": {"dateTime": "2026-11-19T15:00:00+01:00"},
+        "end": {"dateTime": "2026-11-19T15:30:00+01:00"},
+        "attendees": [
+            {"email": ME, "self": true, "organizer": true, "responseStatus": "accepted"},
+            {"email": "b@example.com", "responseStatus": "accepted"},
+        ],
+    });
+    h.store_put(cal, own);
+    h.store_put(
+        cal,
+        json!({
+            "id": "ooo", "status": "confirmed", "summary": "away", "etag": "\"o\"",
+            "iCalUID": "ooo@x", "eventType": "outOfOffice",
+            "organizer": {"email": ME, "self": true},
+            "start": {"dateTime": "2026-11-19T00:00:00+01:00"},
+            "end": {"dateTime": "2026-11-20T00:00:00+01:00"},
+        }),
+    );
+    h.store_put(
+        cal,
+        json!({
+            "id": "vacation", "status": "confirmed", "summary": "vacation", "etag": "\"v\"",
+            "iCalUID": "vacation@x", "organizer": {"email": ME, "self": true},
+            "start": {"date": "2026-11-19"}, "end": {"date": "2026-11-20"},
+        }),
+    );
+    h.reload();
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| {
+            v.selection.only(calzero::view::selection::EventKey {
+                cal,
+                id: "vacation".into(),
+            })
+        })
+    });
+    // Its card says it is on.
+    h.keys("enter");
+    assert!(h.cx.debug_bounds("panel-away-off").is_some());
+    h.keys("shift-o");
+    assert_eq!(away_meetings(&mut h), ["walk"]);
+    h.keys("enter");
+    h.keys("enter");
+    let w = next_write(&mut h);
+    assert_eq!(w.event_id, "walk", "no second out of office");
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
+    answer(&mut h, w.request, Ok(()));
+    assert_eq!(
+        h.read(|v| v.status.notice.clone()).as_deref(),
+        Some("1 meeting declined")
+    );
 }
 
 #[gpui::test]

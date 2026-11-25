@@ -283,7 +283,7 @@ impl fmt::Display for ApiError {
             ApiError::Gone => f.write_str("the sync token expired; a full sync is needed"),
             ApiError::Conflict => f.write_str("the event changed at Google in the meantime"),
             ApiError::IdTaken => f.write_str("the new event's id belongs to a deleted event"),
-            ApiError::NotFound => f.write_str("calendar not found or no longer accessible"),
+            ApiError::NotFound => f.write_str("not found at Google or no longer accessible"),
             ApiError::Forbidden { reason, message } => {
                 write!(f, "Google refused access ({reason}): {message}")
             }

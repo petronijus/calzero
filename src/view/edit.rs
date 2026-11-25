@@ -555,6 +555,7 @@ const CARRIED: &[&str] = &[
 /// The id Google gives the instance of series `series_id` that starts at
 /// `at` (`<id>_<UTC start>`, or `<id>_<date>` all day).
 pub fn instance_id(series_id: &str, at: OriginalStart) -> String {
+    let series_id = crate::series::instance_base(series_id);
     match at {
         OriginalStart::Timed(t) => format!("{series_id}_{}", t.strftime("%Y%m%dT%H%M%SZ")),
         OriginalStart::AllDay(d) => format!("{series_id}_{}", d.strftime("%Y%m%d")),

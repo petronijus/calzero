@@ -200,6 +200,17 @@ pub fn bars(
     zone: &TimeZone,
     include: impl Fn(&Occurrence) -> bool,
 ) -> (Vec<Bar>, usize) {
+    bars_first(items, days, zone, include, |_| false)
+}
+
+/// [`bars`], those `first` says in the rows at the top.
+pub fn bars_first(
+    items: &[Occurrence],
+    days: &[Date],
+    zone: &TimeZone,
+    include: impl Fn(&Occurrence) -> bool,
+    first: impl Fn(&Occurrence) -> bool,
+) -> (Vec<Bar>, usize) {
     let covering = items
         .iter()
         .enumerate()
@@ -209,12 +220,16 @@ pub fn bars(
             (i, first, end)
         })
         .collect();
-    bars_of(covering, days)
+    bars_of(covering, days, |i| first(&items[i]))
 }
 
 /// Bars over `days` for the events with the days they cover (first
 /// inclusive, end exclusive).
-fn bars_of(covering: Vec<(usize, Date, Date)>, days: &[Date]) -> (Vec<Bar>, usize) {
+fn bars_of(
+    covering: Vec<(usize, Date, Date)>,
+    days: &[Date],
+    top: impl Fn(usize) -> bool,
+) -> (Vec<Bar>, usize) {
     let (Some(&first_day), Some(&last_day)) = (days.first(), days.last()) else {
         return (Vec::new(), 0);
     };
@@ -236,20 +251,20 @@ fn bars_of(covering: Vec<(usize, Date, Date)>, days: &[Date]) -> (Vec<Bar>, usiz
             })
         })
         .collect();
-    out.sort_by_key(|b| (b.first, std::cmp::Reverse(b.end), b.item));
-    // rows[r] = the column after the last bar placed in row r.
-    let mut rows: Vec<usize> = Vec::new();
+    out.sort_by_key(|b| (!top(b.item), b.first, std::cmp::Reverse(b.end), b.item));
+    // The bars' columns in each row so far.
+    let mut rows: Vec<Vec<(usize, usize)>> = Vec::new();
     for b in &mut out {
-        match rows.iter().position(|&free_from| free_from <= b.first) {
-            Some(r) => {
-                b.row = r;
-                rows[r] = b.end;
-            }
-            None => {
-                b.row = rows.len();
-                rows.push(b.end);
-            }
+        let free = |row: &Vec<(usize, usize)>| {
+            row.iter()
+                .all(|(first, end)| b.end <= *first || *end <= b.first)
+        };
+        let r = rows.iter().position(free).unwrap_or(rows.len());
+        if r == rows.len() {
+            rows.push(Vec::new());
         }
+        b.row = r;
+        rows[r].push((b.first, b.end));
     }
     (out, rows.len())
 }
@@ -292,7 +307,7 @@ pub fn month_week(items: &[Occurrence], week: &[Date], zone: &TimeZone) -> Month
     for day in &mut timed {
         day.sort_by_key(|&i| (items[i].start(zone), i));
     }
-    let (bars, bar_rows) = bars_of(covering, week);
+    let (bars, bar_rows) = bars_of(covering, week, |_| false);
     MonthWeek {
         bars,
         bar_rows,

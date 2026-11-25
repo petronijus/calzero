@@ -220,7 +220,7 @@ impl Row {
             Row::OpenAway => "Set out of office",
             Row::AwayOffer => "Offer it",
             Row::AwayNew => "New invitations",
-            Row::AwayExisting => "Invitations already there",
+            Row::AwayExisting => "Meetings already there",
             Row::OpenShortcuts => "Keyboard shortcuts",
             Row::OpenAbout => "Version and build",
         }

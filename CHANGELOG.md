@@ -10,6 +10,23 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Added
+
+- An out of office that is set shows on top of the all-day lane (🌴), on the
+  card of the time off it is for and in Settings → Out of office, each with
+  Turn off.
+- A palm by an account in the list says its out of office is set; the cross
+  beside it (`Alt+Shift+O`) turns it off.
+- It lists the user's own meetings with guests too, and where one is set
+  already it only declines meetings.
+- What the toolbar says could not be written is dismissed by `Esc` or a press.
+
+### Fixed
+
+- A change of one event of a series that Google had cut in two ("this and
+  following") was refused as not found.
+- Turning an out of office off twice in a row no longer escapes `Ctrl+Z`.
+
 ## [0.13.2] - 2026-11-25
 
 ### Added
