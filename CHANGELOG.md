@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-11-25
+
 ### Added
 
 - An out of office that is set shows on top of the all-day lane (🌴), on the
