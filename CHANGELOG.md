@@ -10,6 +10,20 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Added
+
+- Out of office (`Shift+O`, the command menu, Settings): the days
+  away, a title and a message go to Google as an out of office of the chosen
+  account. Google declines new invitations to those days (`Alt+N` turns that
+  off); the invitations already there are listed and those left ticked are
+  declined with the message, once Google has the out of office.
+- Settings → Out of office: what it starts with (title, message, whether new
+  invitations and those there are declined), and whether it is offered.
+- An event named as time off (vacation, day off, dovolená, Urlaub, sick, …)
+  offers an out of office for its days or hours under the toolbar: `Shift+O`
+  opens it filled in, `Alt+H` hides the offer. Its days take hours too
+  (`fri 13:00`).
+
 ## [0.12.1] - 2026-11-25
 
 ### Changed

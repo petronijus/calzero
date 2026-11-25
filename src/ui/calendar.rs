@@ -228,6 +228,18 @@ pub struct CalendarView {
     /// The invitations not answered yet, and the open inbox (`inbox.rs`).
     pub(super) invites: super::inbox::Invites,
     pub(super) inbox: Option<super::inbox::InboxDialog>,
+    /// Out of office (`Shift+O`).
+    pub(super) away: Option<super::away::AwayDialog>,
+    /// Meetings being declined for an out of office, first its answer.
+    pub(super) away_declines: Vec<super::away::Declines>,
+    /// What was filled in for one that was not created.
+    pub(super) away_unsent: Option<super::away::Filled>,
+    /// The out of office a new event suggests, until answered.
+    pub(super) away_offer: Option<super::away::Offer>,
+    /// What it meets is being read.
+    pub(super) away_offering: Option<Task<()>>,
+    /// What an out of office starts with (Settings).
+    pub(super) away_texts: calzero::view::away::Texts,
     /// About (`Ctrl+Shift+I`).
     pub(super) about: Option<super::about::AboutDialog>,
     /// Overlays closed and still moving out (`motion`).
@@ -413,6 +425,12 @@ impl CalendarView {
             export_dir: None,
             invites: Default::default(),
             inbox: None,
+            away: None,
+            away_declines: Vec::new(),
+            away_unsent: None,
+            away_offer: None,
+            away_offering: None,
+            away_texts: Default::default(),
             about: None,
             departures: Default::default(),
             sidebar_move: None,
@@ -598,6 +616,7 @@ impl CalendarView {
                 // already connected or disconnected one while the store
                 // opened (then `microsoft` or `ms_busy` is set, and wins).
                 v.calls = opened.calls;
+                v.away_texts = opened.away_texts;
                 if v.microsoft.is_none() && !v.ms_busy {
                     v.microsoft = opened.microsoft;
                 }
@@ -743,6 +762,8 @@ impl CalendarView {
                         let mut selection = v.selection.clone();
                         selection.retain_in(&v.shown_items());
                         v.selection = selection;
+                        v.read_away_again(cx);
+                        v.refresh_away_offer();
                     }
                     Err(e) => v.status.error = Some(format!("cannot read the local store: {e}")),
                 }
@@ -1461,10 +1482,21 @@ impl CalendarView {
     }
 
     /// One line about anything that keeps the view from being current.
-    fn status_line(&self) -> String {
+    pub(super) fn status_line(&self) -> String {
         let s = &self.status;
-        if let Some(e) = s.error.as_ref().or(s.write_errors.values().next()) {
+        if let Some(e) = &s.error {
             return e.clone();
+        }
+        // All of them: one must not hide another's conflict.
+        if !s.write_errors.is_empty() {
+            let away = s.write_errors.get("away");
+            let rest = s.write_errors.iter().filter(|(k, _)| **k != "away");
+            let all: Vec<&str> = rest
+                .map(|(_, e)| e)
+                .chain(away)
+                .map(String::as_str)
+                .collect();
+            return all.join(" · ");
         }
         if !s.opened {
             return String::new();
@@ -1782,6 +1814,15 @@ impl CalendarView {
             window,
             cx,
         );
+        let away = self.present(
+            "away-motion",
+            |v| &mut v.away,
+            |d| &mut d.away,
+            |_| Kind::Dialog,
+            |v, _, cx| super::away::render(v, cx),
+            window,
+            cx,
+        );
         let about = self.present(
             "about-motion",
             |v| &mut v.about,
@@ -2027,6 +2068,21 @@ impl CalendarView {
             .on_action(cx.listener(|v, _: &SettingsAbout, w, cx| {
                 v.open_settings_at(SettingsSection::About, w, cx)
             }))
+            .on_action(cx.listener(|v, _: &OpenAway, w, cx| v.open_away(false, w, cx)))
+            .on_action(cx.listener(|v, _: &KeepIn, _, cx| v.dismiss_away_offer(cx)))
+            .on_action(cx.listener(|v, _: &SettingsAway, w, cx| {
+                v.open_settings_at(SettingsSection::Away, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &CloseAway, w, cx| v.close_away(w, cx)))
+            .on_action(cx.listener(|v, _: &AwayConfirm, w, cx| v.away_confirm(w, cx)))
+            .on_action(cx.listener(|v, _: &AwayAccount, _, cx| v.away_account(cx)))
+            .on_action(cx.listener(|v, _: &AwayNew, _, cx| v.away_new(cx)))
+            .on_action(cx.listener(|v, _: &AwayUp, _, cx| v.away_step(-1, cx)))
+            .on_action(cx.listener(|v, _: &AwayDown, _, cx| v.away_step(1, cx)))
+            .on_action(cx.listener(|v, _: &AwayToggle, _, cx| v.away_toggle(None, cx)))
+            .on_action(cx.listener(|v, _: &AwayToggleAll, _, cx| v.away_toggle_all(cx)))
+            .on_action(cx.listener(|v, _: &AwayTab, w, cx| v.away_tab(1, w, cx)))
+            .on_action(cx.listener(|v, _: &AwayBackTab, w, cx| v.away_tab(-1, w, cx)))
             .on_action(cx.listener(|v, _: &OpenAbout, w, cx| v.open_about(w, cx)))
             .on_action(cx.listener(|v, _: &CloseAbout, w, cx| v.close_about(w, cx)))
             .on_action(cx.listener(|v, _: &ToggleAgenda, _, cx| {
@@ -2185,6 +2241,7 @@ impl CalendarView {
             .text_size(px(style::TEXT_PX))
             .child(self.toolbar(cx))
             .children(super::zones::zone_offer(self, cx))
+            .children(super::away::offer_bar(self, cx))
             .child(
                 div().flex().flex_1().min_h_0().children(sidebar).child(
                     div()
@@ -2219,6 +2276,7 @@ impl CalendarView {
             .children(quick_add)
             .children(settings)
             .children(about)
+            .children(away)
             .children(inbox)
             .children(commands_menu)
             // The question is over everything: it has the keyboard.

@@ -322,6 +322,18 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
             "inbox invites rsvp pending",
             Box::new(OpenInbox),
         ),
+        (
+            "Event",
+            "Out of office…",
+            "vacation holiday away ooo decline days off",
+            Box::new(OpenAway),
+        ),
+        (
+            "Event",
+            "Out of office: not for this event",
+            "vacation offer dismiss hide",
+            Box::new(KeepIn),
+        ),
         ("Navigation", "Go to date…", "jump", Box::new(GoToDate)),
         (
             "Navigation",
@@ -490,6 +502,12 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
             "Settings: conferencing…",
             "google meet microsoft teams zoom video call link conference",
             Box::new(SettingsConferencing),
+        ),
+        (
+            "App",
+            "Settings: out of office…",
+            "vacation holiday away message title decline offer",
+            Box::new(SettingsAway),
         ),
         (
             "App",

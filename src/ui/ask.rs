@@ -86,6 +86,8 @@ pub enum Asked {
     Invite(Box<super::create::NewMeeting>),
     /// An answer to an invitation of a series: this event or all of them.
     Answer(Box<Answering>),
+    /// Out of office: what it declines.
+    Away(Box<super::away::Plan>),
 }
 
 /// The answer waiting for its scope.
@@ -227,6 +229,11 @@ impl CalendarView {
         }
         if self.draft.is_some() {
             self.status.notice = Some("Create or drop the open new event first".into());
+            cx.notify();
+            return true;
+        }
+        if self.away.is_some() {
+            self.status.notice = Some("Set or close the out of office first".into());
             cx.notify();
             return true;
         }
@@ -414,6 +421,40 @@ impl CalendarView {
         cx.notify();
     }
 
+    /// Out of office: what it sends and declines (`detail`), before it does.
+    pub(super) fn ask_away(
+        &mut self,
+        plan: super::away::Plan,
+        detail: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.question_pending(cx) {
+            return;
+        }
+        let focus = cx.focus_handle();
+        let back = window
+            .focused(cx)
+            .unwrap_or_else(|| self.focus_to_return(window, cx));
+        window.focus(&focus, cx);
+        self.ask = Some(Ask {
+            asked: Asked::Away(Box::new(plan)),
+            recurring: false,
+            guests: false,
+            scope: Scope::This,
+            forced: Some(Scope::This),
+            notify: false,
+            detail: Some(detail),
+            note: None,
+            untouched: true,
+            let_go: None,
+            reason: None,
+            focus,
+            back,
+        });
+        cx.notify();
+    }
+
     /// Where the keyboard goes back to after the question: the event panel
     /// when it was there, else as [`Self::current_focus`] says.
     fn focus_to_return(&self, window: &Window, cx: &App) -> FocusHandle {
@@ -576,6 +617,7 @@ impl CalendarView {
                 let sent = self.insert_meeting(*meeting, send, cx);
                 self.draft_answered(sent, window, cx);
             }
+            (Asked::Away(plan), _) => self.send_away(*plan, window, cx),
             (Asked::Answer(a), scope) => self.answer_invitation(
                 a.o,
                 a.response,
@@ -633,6 +675,8 @@ impl CalendarView {
                 self.insert_meeting(*meeting, send, cx);
                 return;
             }
+            // Has one scope only.
+            Asked::Away(_) => return,
             Asked::Answer(a) => {
                 let all = scope == Scope::All;
                 self.answer_invitation(a.o, a.response, a.note, all, cx, |_, _, _| {});
@@ -1113,7 +1157,7 @@ impl CalendarView {
             Asked::Times(plan) => plan.len(),
             Asked::Delete(plan) | Asked::Fields(plan, _) => plan.len(),
             Asked::Undo(writes) => writes.len().min(1),
-            Asked::Invite(_) | Asked::Answer(_) => 1,
+            Asked::Invite(_) | Asked::Answer(_) | Asked::Away(_) => 1,
         };
         let verb = match ask.asked {
             Asked::Times(_) | Asked::Fields(..) => "Change",
@@ -1121,6 +1165,7 @@ impl CalendarView {
             Asked::Undo(_) => "Undo",
             Asked::Invite(_) => "Create",
             Asked::Answer(_) => "Answer",
+            Asked::Away(_) => "Set",
         };
         let what = if count == 1 {
             match &ask.asked {
@@ -1129,6 +1174,7 @@ impl CalendarView {
                 Asked::Undo(writes) => writes[0].title.clone(),
                 Asked::Invite(m) => m.shown_title(),
                 Asked::Answer(a) => title_of(&a.o),
+                Asked::Away(plan) => plan.shown_title(),
             }
         } else {
             format!("{count} events")

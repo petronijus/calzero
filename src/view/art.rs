@@ -64,6 +64,9 @@ const WORDS: [(&str, &[&str]); 42] = [
     ("office", &["in the office", "office day", "home office", "homeoffice", "v kancelari", "im buro", "wfh"]),
 ];
 
+/// More words for time off, without an illustration of their own.
+const TIME_OFF: &[&str] = &["days off", "sick", "sick leave", "nemocensk*", "krank*"];
+
 /// The illustration of an event titled `title`, of Google's `event_type`.
 pub fn of(title: &str, event_type: Option<&str>) -> Option<Art> {
     match event_type {
@@ -82,6 +85,21 @@ pub fn of(title: &str, event_type: Option<&str>) -> Option<Art> {
         .iter()
         .find(|(_, list)| list.iter().any(|w| says(&words, w)))
         .map(|(name, _)| Art(name))
+}
+
+/// Whether `title` says its event is time off, whatever else it names.
+pub fn is_time_off(title: &str) -> bool {
+    let folded = fold(title);
+    let words: Vec<&str> = folded
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    WORDS
+        .iter()
+        .filter(|(name, _)| *name == "vacation")
+        .flat_map(|(_, list)| list.iter())
+        .chain(TIME_OFF)
+        .any(|w| says(&words, w))
 }
 
 /// Every illustration there is.
@@ -108,6 +126,24 @@ mod tests {
 
     fn name(title: &str) -> Option<&'static str> {
         of(title, None).map(Art::name)
+    }
+
+    #[test]
+    fn time_off_is_told_by_its_name() {
+        for title in [
+            "vacation",
+            "Day off",
+            "Dovolená v Itálii",
+            "Urlaub",
+            "✈️ Flight, vacation",
+            "Days off",
+            "Sick",
+        ] {
+            assert!(is_time_off(title), "{title}");
+        }
+        for title in ["Public holiday", "Offsite", "Vaccination", "Office day"] {
+            assert!(!is_time_off(title), "{title}");
+        }
     }
 
     #[test]

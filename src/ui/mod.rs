@@ -7,6 +7,7 @@ mod accounts;
 mod agenda;
 mod art;
 mod ask;
+mod away;
 mod bench;
 mod calendar;
 mod clip;
@@ -257,6 +258,19 @@ actions!(
         SettingsAccounts,
         SettingsShortcuts,
         SettingsAbout,
+        OpenAway,
+        KeepIn,
+        SettingsAway,
+        CloseAway,
+        AwayConfirm,
+        AwayAccount,
+        AwayNew,
+        AwayUp,
+        AwayDown,
+        AwayToggle,
+        AwayToggleAll,
+        AwayTab,
+        AwayBackTab,
         OpenAbout,
         CloseAbout,
         ToggleAgenda,
@@ -311,6 +325,9 @@ fn key_bindings() -> Vec<KeyBinding> {
     // The dialog's own keys, never while its field takes text.
     let settings_keys = Some("Settings && !Input");
     let about = Some(about::ABOUT_CONTEXT);
+    // Out of office: the dialog, and its fields before their own keys.
+    let away_keys = Some("Away && !Input");
+    let away_field = Some("Away > Input");
     let inbox = Some(inbox::INBOX_CONTEXT);
     let commands_field = Some("CommandMenu > Input");
     let search_field = Some("EventSearch > Input");
@@ -509,6 +526,30 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("q", QuickAdd, grid),
         KeyBinding::new("l", ToggleAgenda, grid),
         KeyBinding::new("i", OpenInbox, grid),
+        KeyBinding::new("shift-o", OpenAway, grid_or_list),
+        KeyBinding::new("alt-h", KeepIn, grid_or_list),
+        KeyBinding::new("alt-h", KeepIn, panel_keys),
+        KeyBinding::new("shift-o", OpenAway, panel_keys),
+        KeyBinding::new("escape", CloseAway, away_keys),
+        KeyBinding::new("enter", AwayConfirm, away_keys),
+        KeyBinding::new("up", AwayUp, away_keys),
+        KeyBinding::new("down", AwayDown, away_keys),
+        KeyBinding::new("tab", AwayTab, away_keys),
+        KeyBinding::new("shift-tab", AwayBackTab, away_keys),
+        KeyBinding::new("alt-c", AwayAccount, away_keys),
+        KeyBinding::new("alt-n", AwayNew, away_keys),
+        KeyBinding::new("alt-x", AwayToggle, away_keys),
+        KeyBinding::new("alt-a", AwayToggleAll, away_keys),
+        KeyBinding::new("escape", CloseAway, away_field),
+        KeyBinding::new("enter", AwayConfirm, away_field),
+        KeyBinding::new("up", AwayUp, away_field),
+        KeyBinding::new("down", AwayDown, away_field),
+        KeyBinding::new("tab", AwayTab, away_field),
+        KeyBinding::new("shift-tab", AwayBackTab, away_field),
+        KeyBinding::new("alt-c", AwayAccount, away_field),
+        KeyBinding::new("alt-n", AwayNew, away_field),
+        KeyBinding::new("alt-x", AwayToggle, away_field),
+        KeyBinding::new("alt-a", AwayToggleAll, away_field),
         KeyBinding::new("alt-y", AcceptSystemZone, grid_or_list),
         KeyBinding::new("alt-n", KeepZone, grid_or_list),
         KeyBinding::new("up", InboxUp, inbox),
@@ -544,9 +585,10 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("2", SettingsCalendars, settings_keys),
         KeyBinding::new("3", SettingsNotifications, settings_keys),
         KeyBinding::new("4", SettingsConferencing, settings_keys),
-        KeyBinding::new("5", SettingsAccounts, settings_keys),
-        KeyBinding::new("6", SettingsShortcuts, settings_keys),
-        KeyBinding::new("7", SettingsAbout, settings_keys),
+        KeyBinding::new("5", SettingsAway, settings_keys),
+        KeyBinding::new("6", SettingsAccounts, settings_keys),
+        KeyBinding::new("7", SettingsShortcuts, settings_keys),
+        KeyBinding::new("8", SettingsAbout, settings_keys),
         KeyBinding::new("delete", SettingsRemove, settings_keys),
         KeyBinding::new("backspace", SettingsRemove, settings_keys),
         KeyBinding::new("escape", CloseSettings, settings),

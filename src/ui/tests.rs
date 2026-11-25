@@ -5135,6 +5135,401 @@ fn a_click_beside_keeps_a_note_being_written(cx: &mut TestAppContext) {
     assert!(h.read(|v| v.ask.is_none()));
 }
 
+/// The week's Friday and Thursday have invitations; a selected all-day
+/// "vacation" spans them (2026-11-19 to 20).
+fn going_away(cx: &mut TestAppContext) -> Harness<'_> {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let mut weekly = invitation(
+        "weekly",
+        "2026-11-12T10:00:00+01:00",
+        "2026-11-12T10:30:00+01:00",
+        "accepted",
+    );
+    weekly["recurrence"] = json!(["RRULE:FREQ=WEEKLY;COUNT=4"]);
+    weekly["etag"] = "\"w7\"".into();
+    h.store_put(cal, weekly);
+    for (id, day, status) in [
+        ("once", "2026-11-20", "needsAction"),
+        ("no", "2026-11-20", "declined"),
+        ("after", "2026-11-21", "accepted"),
+    ] {
+        let at = |t: &str| format!("{day}T{t}:00+01:00");
+        h.store_put(cal, invitation(id, &at("15:00"), &at("16:00"), status));
+    }
+    let vacation = json!({
+        "id": "vacation", "status": "confirmed", "summary": "vacation",
+        "iCalUID": "vacation@x", "etag": "\"v\"",
+        "start": {"date": "2026-11-19"}, "end": {"date": "2026-11-21"},
+        "organizer": {"email": ME, "self": true},
+    });
+    h.store_put(cal, vacation);
+    h.reload();
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| {
+            let o = v
+                .shown_items()
+                .iter()
+                .find(|o| o.id == "vacation")
+                .cloned()
+                .expect("the vacation");
+            v.selection.only(calzero::view::selection::EventKey::of(&o));
+        })
+    });
+    h.keys("shift-o");
+    h
+}
+
+fn away_meetings(h: &mut Harness) -> Vec<String> {
+    h.read(|v| {
+        let d = v.away.as_ref().expect("the dialog");
+        d.found.meetings.iter().map(|o| o.id.clone()).collect()
+    })
+}
+
+#[gpui::test]
+fn out_of_office_declines_the_days_invitations_once_google_has_it(cx: &mut TestAppContext) {
+    let mut h = going_away(cx);
+    assert_eq!(
+        away_meetings(&mut h),
+        ["weekly_20261119T090000Z", "once"],
+        "the selected event's days, what is not declined yet"
+    );
+    h.keys("enter");
+    assert!(h.read(|v| v.ask.is_some()), "asked first");
+    assert!(h.commands.try_recv().is_err(), "nothing sent before it");
+    h.keys("enter");
+    assert!(h.read(|v| v.away.is_none() && v.ask.is_none()));
+    let w = next_write(&mut h);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
+    assert_eq!(w.calendar, h.keys[0]);
+    let calzero::sync::poller::WriteOp::Insert { body } = &w.op else {
+        panic!("{:?}", w.op)
+    };
+    assert_eq!(body["eventType"], "outOfOffice");
+    assert_eq!(body["start"]["dateTime"], "2026-11-19T00:00:00");
+    assert_eq!(body["end"]["dateTime"], "2026-11-21T00:00:00");
+    assert_eq!(
+        body["outOfOfficeProperties"]["autoDeclineMode"],
+        "declineOnlyNewConflictingInvitations"
+    );
+    assert!(h.commands.try_recv().is_err(), "the meetings wait for it");
+    answer(&mut h, w.request, Ok(()));
+    let mut declined = Vec::new();
+    for _ in 0..2 {
+        let (id, me) = next_answer(&mut h);
+        assert_eq!(me["responseStatus"], "declined");
+        assert_eq!(me["comment"], "I am out of office");
+        declined.push(id);
+    }
+    declined.sort();
+    assert_eq!(declined, ["once", "weekly_20261119T090000Z"]);
+    assert!(h.commands.try_recv().is_err());
+}
+
+#[gpui::test]
+fn a_meeting_kept_is_not_declined_for_an_out_of_office(cx: &mut TestAppContext) {
+    let mut h = going_away(cx);
+    // The second one is kept, and Google is told to decline nothing.
+    h.keys("down alt-x alt-n enter enter");
+    let w = next_write(&mut h);
+    let calzero::sync::poller::WriteOp::Insert { body } = &w.op else {
+        panic!("{:?}", w.op)
+    };
+    assert_eq!(
+        body["outOfOfficeProperties"]["autoDeclineMode"],
+        "declineNone"
+    );
+    answer(&mut h, w.request, Ok(()));
+    assert_eq!(next_answer(&mut h).0, "weekly_20261119T090000Z");
+    assert!(h.commands.try_recv().is_err());
+}
+
+#[gpui::test]
+fn an_out_of_office_google_refuses_declines_nothing(cx: &mut TestAppContext) {
+    let mut h = going_away(cx);
+    h.keys("enter enter");
+    let w = next_write(&mut h);
+    answer(
+        &mut h,
+        w.request,
+        Err(calzero::sync::Error::NotPolled { account: ME.into() }),
+    );
+    assert!(h.commands.try_recv().is_err(), "nothing is declined");
+    // Nor one taken back before Google answered.
+    let mut h = going_away(cx);
+    h.keys("enter enter");
+    let w = next_write(&mut h);
+    h.keys("ctrl-z");
+    while h.commands.try_recv().is_ok() {}
+    answer(&mut h, w.request, Ok(()));
+    while let Ok(c) = h.commands.try_recv() {
+        if let Command::Write(w) = c {
+            assert!(
+                !matches!(w.op, calzero::sync::poller::WriteOp::Patch { .. }),
+                "{w:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_meeting_moved_meanwhile_is_not_declined_and_failures_are_counted(cx: &mut TestAppContext) {
+    let mut h = going_away(cx);
+    h.keys("enter enter");
+    let w = next_write(&mut h);
+    // The organiser moves one while Google makes the out of office.
+    let mut moved = invitation(
+        "once",
+        "2026-11-20T17:00:00+01:00",
+        "2026-11-20T18:00:00+01:00",
+        "needsAction",
+    );
+    moved["etag"] = "\"o2\"".into();
+    let cal = h.keys[0];
+    h.store_put(cal, moved);
+    h.reload();
+    answer(&mut h, w.request, Ok(()));
+    assert!(h.read(|v| v.away_waits()), "not the moment to quit");
+    let sent = next_write(&mut h);
+    assert_eq!(sent.event_id, "weekly_20261119T090000Z");
+    assert!(
+        matches!(&sent.seen, Some(calzero::event::EventTime::Timed { start, .. })
+            if *start == instant("2026-11-19T10:00:00+01:00")),
+        "only where it was seen"
+    );
+    assert!(h.commands.try_recv().is_err(), "the moved one stays");
+    let gone = Err(calzero::sync::Error::NotPolled { account: ME.into() });
+    answer(&mut h, sent.request, gone);
+    let said = h.read(|v| v.status.write_errors.get("away").cloned().unwrap());
+    assert!(
+        said.starts_with("2 of 2 meetings were not declined"),
+        "{said}"
+    );
+    assert!(said.contains("once (changed)"), "{said}");
+    assert!(h.read(|v| !v.away_waits()));
+    // It hides no other change's error.
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| {
+            v.status.write_errors.insert("event", "a conflict".into());
+            let line = v.status_line();
+            assert!(line.starts_with("a conflict · 2 of 2"), "{line}");
+        })
+    });
+}
+
+#[gpui::test]
+fn an_out_of_office_refused_comes_back_as_it_was(cx: &mut TestAppContext) {
+    let mut h = going_away(cx);
+    h.keys("alt-x alt-n enter enter");
+    let w = next_write(&mut h);
+    let refused = Err(calzero::sync::Error::NotPolled { account: ME.into() });
+    answer(&mut h, w.request, refused);
+    h.keys("shift-o");
+    h.keys("enter");
+    let detail = h.read(|v| v.ask.as_ref().unwrap().detail.clone().unwrap());
+    assert!(detail.contains("Declines 1 meeting now"), "{detail}");
+    assert!(detail.contains("left to answer"), "{detail}");
+}
+
+#[gpui::test]
+fn the_list_of_meetings_follows_the_store(cx: &mut TestAppContext) {
+    let mut h = going_away(cx);
+    let cal = h.keys[0];
+    let mut free = invitation(
+        "free",
+        "2026-11-19T12:00:00+01:00",
+        "2026-11-19T13:00:00+01:00",
+        "needsAction",
+    );
+    free["transparency"] = "transparent".into();
+    h.store_put(cal, free);
+    h.reload();
+    assert_eq!(
+        away_meetings(&mut h),
+        ["weekly_20261119T090000Z", "free", "once"]
+    );
+    // What takes no time is kept unless chosen.
+    h.keys("enter");
+    let detail = h.read(|v| v.ask.as_ref().unwrap().detail.clone().unwrap());
+    assert!(detail.contains("Declines 2 meetings now"), "{detail}");
+    // No other dialog opens under it.
+    h.keys("escape ctrl-,");
+    assert!(h.read(|v| v.away.is_some() && v.settings.is_none()));
+}
+
+fn named(h: &mut Harness, title: &str) -> calzero::sync::poller::Write {
+    h.keys("c");
+    h.cx.simulate_input(title);
+    h.keys("enter");
+    let w = next_insert(h);
+    h.cx.run_until_parked();
+    w
+}
+
+#[gpui::test]
+fn an_event_named_as_time_off_offers_the_out_of_office(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    named(&mut h, "Lunch");
+    assert!(h.read(|v| v.away_offer.is_none()));
+    named(&mut h, "Day off");
+    assert!(h.read(|v| v.away_offer.is_some()));
+    assert!(h.cx.debug_bounds("away-offer").is_some());
+    assert!(h.commands.try_recv().is_err(), "nothing but the event");
+    // Its own hours, in the dialog; nothing is sent by opening it.
+    h.keys("shift-o");
+    let from = h.cx.update(|_, cx| h.view.read(cx).away_texts_typed(cx));
+    assert_eq!(from[0], "2026-11-18 11:15");
+    assert_eq!(from[1], "2026-11-18 11:45");
+    assert!(h.read(|v| v.away_offer.is_none()));
+    h.keys("escape");
+    assert!(h.commands.try_recv().is_err());
+    // `Alt+H` hides it.
+    named(&mut h, "vacation");
+    h.keys("alt-h");
+    assert!(h.read(|v| v.away_offer.is_none() && v.away.is_none()));
+}
+
+#[gpui::test]
+fn the_offer_goes_with_its_event_and_the_setting(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let w = named(&mut h, "vacation");
+    let refused = Err(calzero::sync::Error::NotPolled { account: ME.into() });
+    answer(&mut h, w.request, refused);
+    assert!(h.cx.debug_bounds("away-offer").is_none());
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.prefs.away_offer = false));
+    named(&mut h, "vacation");
+    assert!(h.cx.debug_bounds("away-offer").is_none());
+}
+
+#[gpui::test]
+fn the_offer_follows_its_event(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let w = named(&mut h, "vacation");
+    let mut event = body(&w).clone();
+    event["id"] = w.event_id.clone().into();
+    event["status"] = "confirmed".into();
+    event["etag"] = "\"1\"".into();
+    event["iCalUID"] = "v@x".into();
+    // All day instead, as after a drag.
+    event["start"] = json!({"date": "2026-11-19"});
+    event["end"] = json!({"date": "2026-11-21"});
+    let cal = h.keys[0];
+    h.store_put(cal, event.clone());
+    answer(&mut h, w.request, Ok(()));
+    h.reload();
+    h.keys("shift-o");
+    let texts = h.cx.update(|_, cx| h.view.read(cx).away_texts_typed(cx));
+    assert_eq!(texts[..2], ["2026-11-19", "2026-11-20"]);
+    h.keys("escape");
+    // Deleted, it takes the offer along.
+    let w = named(&mut h, "Day off");
+    event = body(&w).clone();
+    event["id"] = w.event_id.clone().into();
+    event["status"] = "cancelled".into();
+    h.store_put(cal, event);
+    answer(&mut h, w.request, Ok(()));
+    h.reload();
+    h.reload();
+    assert!(h.read(|v| v.away_offer.is_none()));
+}
+
+#[gpui::test]
+fn a_renamed_event_offers_the_out_of_office(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("enter e t secondary-a backspace");
+    h.cx.simulate_input("Day off");
+    h.cx.update(|_, cx| {
+        h.view
+            .update(cx, |v, _| v.today = jiff::civil::date(2026, 11, 16))
+    });
+    h.keys("enter");
+    assert!(h.cx.debug_bounds("away-offer").is_some());
+    let w = next_write(&mut h);
+    let gone = Err(calzero::sync::Error::NotPolled { account: ME.into() });
+    answer(&mut h, w.request, gone);
+    assert!(h.read(|v| v.away_offer.is_none()), "refused, it goes");
+}
+
+#[gpui::test]
+fn no_offer_where_an_out_of_office_is_already(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let mut away = json!({
+        "id": "ooo", "status": "confirmed", "summary": "away", "etag": "\"o\"",
+        "iCalUID": "ooo@x", "eventType": "outOfOffice",
+        "organizer": {"email": ME, "self": true},
+    });
+    away["start"] = json!({"dateTime": "2026-11-18T00:00:00+01:00"});
+    away["end"] = json!({"dateTime": "2026-11-19T00:00:00+01:00"});
+    h.store_put(cal, away);
+    named(&mut h, "vacation");
+    assert!(h.read(|v| v.away_offer.is_none()));
+}
+
+#[gpui::test]
+fn out_of_office_starts_as_the_settings_say(cx: &mut TestAppContext) {
+    use calzero::view::settings::Section;
+    let mut h = open(cx);
+    h.keys("ctrl-, 5");
+    assert_eq!(
+        h.read(|v| v.settings.as_ref().unwrap().section),
+        Section::Away
+    );
+    // Offer, new ones, those there: all off; then the message.
+    h.keys("down right down right down right down down enter secondary-a backspace");
+    h.cx.simulate_input("Gone fishing");
+    h.keys("enter escape");
+    assert!(h.read(|v| v.settings.is_none()));
+    let stored = h.setting("away.texts").expect("stored");
+    assert!(stored.contains("Gone fishing"), "{stored}");
+    assert_eq!(h.setting("away.offer").as_deref(), Some("0"));
+    let cal = h.keys[0];
+    let at = |t: &str| format!("2026-11-18T{t}:00+01:00");
+    h.store_put(
+        cal,
+        invitation("once", &at("15:00"), &at("16:00"), "accepted"),
+    );
+    h.keys("shift-o");
+    let texts = h.cx.update(|_, cx| h.view.read(cx).away_texts_typed(cx));
+    assert_eq!(texts[3], "Gone fishing");
+    assert_eq!(away_meetings(&mut h), ["once"]);
+    h.keys("enter");
+    let detail = h.read(|v| v.ask.as_ref().unwrap().detail.clone().unwrap());
+    assert!(detail.contains("No meeting is declined"), "{detail}");
+    assert!(detail.contains("left to answer"), "{detail}");
+    // Ticked, it is declined.
+    h.keys("escape alt-x enter");
+    let detail = h.read(|v| v.ask.as_ref().unwrap().detail.clone().unwrap());
+    assert!(detail.contains("Declines 1 meeting now"), "{detail}");
+}
+
+#[gpui::test]
+fn out_of_office_asks_for_days_it_can_read(cx: &mut TestAppContext) {
+    let mut h = going_away(cx);
+    h.keys("tab secondary-a backspace");
+    h.cx.simulate_input("2026-11-01");
+    h.keys("enter");
+    assert!(h.read(|v| v.ask.is_none()), "the last day before the first");
+    h.keys("secondary-a backspace");
+    h.cx.simulate_input("2026-11-19");
+    h.cx.run_until_parked();
+    assert_eq!(away_meetings(&mut h), ["weekly_20261119T090000Z"]);
+    // `Esc` in the question goes back to the dialog, `Esc` again closes it.
+    h.keys("alt-a enter");
+    assert!(h.read(|v| {
+        let detail = v.ask.as_ref().unwrap().detail.clone().unwrap();
+        detail.contains("No meeting is declined")
+    }));
+    h.keys("escape");
+    assert!(h.read(|v| v.ask.is_none() && v.away.is_some()));
+    h.keys("escape");
+    assert!(h.read(|v| v.away.is_none()));
+    assert!(h.commands.try_recv().is_err(), "nothing is sent");
+}
+
 #[gpui::test]
 fn escape_drops_the_answer_and_its_note(cx: &mut TestAppContext) {
     let mut h = declining_a_series(cx);

@@ -531,6 +531,15 @@ The two things that can sink the project are checked before anything else.
 - [x] Guests' free/busy overlaid on the grid (`E F`, Google `freeBusy`).
   One narrow lane per person under the user's own events, asked again for
   the days shown as the user moves; `Esc` on the grid hides it.
+- [x] Out of office (`Shift+O`): days, title and message as Google's own
+  event on an account's primary calendar; the invitations of those days
+  listed, those ticked declined with the message once Google has it, one by
+  one and nobody e-mailed (free and all-day ones are kept unless chosen).
+  An event named as time off (`view/art.rs`) offers it for its days or
+  hours; its defaults are in Settings → Out of office.
+  Live 2026-11-25 on the personal account (2027-03-06): one single meeting
+  and one instance of a series declined, one kept, the rest untouched;
+  and hours (2027-03-01), offered by a new "Day off", both undone.
 - [x] RSVP yes/no/maybe (+ note) from the panel, context menu and chords.
   `E Shift+Y/N/M` opens the panel at the note field and `Enter` sends the
   answer with it; the question a series asks (this event or all) has a

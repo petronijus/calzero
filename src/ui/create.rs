@@ -504,13 +504,41 @@ impl CalendarView {
         cx: &mut Context<Self>,
     ) -> bool {
         let typed = m.typed.take();
+        let alone = m.body.get("attendees").is_none() && m.body.get("recurrence").is_none();
+        let (calendar, title, time) = (m.calendar, m.title.clone(), m.time.clone());
         let sent = self.insert_now(m, send, cx);
+        if sent
+            && alone
+            && let Some(id) = self.pending.last().map(|p| p.event_id.clone())
+        {
+            self.offer_away(EventKey { cal: calendar, id }, &title, &time, cx);
+        }
         match typed {
             Some(text) if sent => self.sent_quick.push((self.next_request, text)),
             Some(text) => self.last_quick = Some(text),
             None => {}
         }
         sent
+    }
+
+    /// Inserts `body`, which `Ctrl+Z` takes back; `false` when it could not
+    /// be sent (the toolbar says why).
+    pub(super) fn insert_undoable(
+        &mut self,
+        calendar: CalendarKey,
+        body: serde_json::Value,
+        time: EventTime,
+        title: String,
+        send: SendUpdates,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let since = self.next_request;
+        let shown = format!("“{title}”");
+        let Some(id) = self.send_insert(calendar, body, time, title, send, cx) else {
+            return false;
+        };
+        self.push_undo(vec![deleting_again(calendar, id, shown)], since, send);
+        true
     }
 
     fn insert_now(&mut self, m: NewMeeting, send: SendUpdates, cx: &mut Context<Self>) -> bool {
@@ -729,10 +757,19 @@ impl CalendarView {
     /// `Ctrl+Q`: a new event waiting for its Teams meeting would be lost,
     /// so the first press says so.
     pub(super) fn quit(&mut self, cx: &mut Context<Self>) {
-        if self.pending.iter().any(|p| p.waits) && !std::mem::replace(&mut self.quit_held, true) {
-            self.status.notice = Some(
-                "A new event waits for its Teams meeting; Ctrl+Q again quits without it".into(),
-            );
+        let teams = self.pending.iter().any(|p| p.waits);
+        let waits = match (self.away_waits(), teams) {
+            (false, false) => None,
+            (false, true) => Some("A new event waits for its Teams meeting"),
+            (true, false) => Some("Meetings are still being declined for your out of office"),
+            (true, true) => Some(
+                "A new event waits for its Teams meeting, and meetings are still being declined",
+            ),
+        };
+        if let Some(waits) = waits
+            && !std::mem::replace(&mut self.quit_held, true)
+        {
+            self.status.notice = Some(format!("{waits}; Ctrl+Q again quits without it"));
             cx.notify();
             return;
         }
@@ -784,6 +821,7 @@ impl CalendarView {
         {
             super::notify::tell(&format!("calzero: the answer was not sent ({e})"));
         }
+        self.away_answered(request, &result, cx);
         if self.change_written(request, &result, cx) || self.list_written(request, &result, cx) {
             return;
         }
@@ -797,8 +835,12 @@ impl CalendarView {
                 self.sent_quick.retain(|(r, _)| *r != request);
                 // It stays drawn until a load that started now shows it.
                 self.pending[at].shown_by_load = Some(self.load_seq + 1);
+                self.away_written(request, Ok(()), cx);
             }
-            Err(e) => self.insert_failed(request, &e.to_string(), e.outcome_unknown()),
+            Err(e) => {
+                self.insert_failed(request, &e.to_string(), e.outcome_unknown());
+                self.away_written(request, Err(e.outcome_unknown()), cx);
+            }
         }
         self.reload(cx);
         cx.notify();
@@ -823,6 +865,7 @@ impl CalendarView {
             .filter(|p| p.shown_by_load.is_none())
             .collect();
         self.sent_quick.clear();
+        self.away_orphaned(cx);
         let sent = self.sent_drafts.drain(..).next_back();
         // The one that is certainly lost is the one kept.
         if let Some((_, draft)) = sent.filter(|_| unsent.is_empty()) {

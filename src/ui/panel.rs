@@ -847,11 +847,22 @@ impl CalendarView {
             detail: None,
             call: None,
         };
+        let mut named = None;
         let edit = match field {
             Field::Title => {
                 let t = text(&p.title, cx);
                 if t == o.summary.clone().unwrap_or_default() {
                     return true;
+                }
+                // An event of one's own becomes time off by its name.
+                let before = o.summary.as_deref().unwrap_or_default();
+                if o.master_id.is_none()
+                    && raw.get("recurrence").is_none()
+                    && d.guests.is_empty()
+                    && raw.get("eventType").and_then(Value::as_str) != Some("outOfOffice")
+                    && !calzero::view::art::is_time_off(before)
+                {
+                    named = Some((t.clone(), o.time.clone()));
                 }
                 FieldEdit {
                     shown: Shown::Fields {
@@ -1024,7 +1035,10 @@ impl CalendarView {
                 return true;
             }
         };
-        self.change_fields(key, edit, window, cx);
+        self.change_fields(key.clone(), edit, window, cx);
+        if let Some((title, time)) = named {
+            self.offer_away(key, &title, &time, cx);
+        }
         true
     }
 
@@ -1667,7 +1681,7 @@ impl CalendarView {
             note.map(|_| me.and_then(|g| g.comment.as_deref()).unwrap_or("")),
         );
         let key = EventKey::of(o);
-        let sent = self.send_change(
+        let sent = self.send_change_seen(
             key.clone(),
             o.cal,
             o.id.clone(),
@@ -1681,6 +1695,8 @@ impl CalendarView {
                 color_id: None,
             },
             title_of(o),
+            // Only where it was seen: one moved since is a conflict.
+            o.etag.is_none().then(|| o.time.clone()),
             cx,
         );
         if sent && let Some(back) = back {

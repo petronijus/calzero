@@ -36,6 +36,10 @@ pub const KEY_SNOOZE: &str = "notify.snooze_minutes";
 pub const KEY_INVITES: &str = "notify.invites";
 pub const KEY_BAR_AHEAD: &str = "notify.bar_ahead";
 
+pub const KEY_AWAY_OFFER: &str = "away.offer";
+pub const KEY_AWAY_NEW: &str = "away.decline_new";
+pub const KEY_AWAY_EXISTING: &str = "away.decline_existing";
+
 /// Which new meetings (events with guests) get a call by themselves:
 /// the one their calendar prefers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -435,6 +439,12 @@ pub struct Prefs {
     pub invite_notifications: bool,
     /// How soon the next meeting must be for the bar to name it.
     pub bar_ahead: BarAhead,
+    /// A new event named as time off offers the out of office.
+    pub away_offer: bool,
+    /// An out of office starts with Google declining new invitations...
+    pub away_new: bool,
+    /// ... and with the invitations already there ticked to decline.
+    pub away_existing: bool,
 }
 
 impl Default for Prefs {
@@ -465,6 +475,9 @@ impl Default for Prefs {
             snooze_minutes: 5,
             invite_notifications: true,
             bar_ahead: BarAhead::default(),
+            away_offer: true,
+            away_new: true,
+            away_existing: true,
         }
     }
 }
@@ -529,6 +542,9 @@ impl Prefs {
             bar_ahead: get(KEY_BAR_AHEAD)
                 .map(|s| BarAhead::from_setting(&s))
                 .unwrap_or_default(),
+            away_offer: get(KEY_AWAY_OFFER).as_deref() != Some("0"),
+            away_new: get(KEY_AWAY_NEW).as_deref() != Some("0"),
+            away_existing: get(KEY_AWAY_EXISTING).as_deref() != Some("0"),
         }
     }
 
@@ -586,6 +602,13 @@ impl Prefs {
                 stored.invite_notifications,
             ),
             bar_ahead: pick(now.bar_ahead, before.bar_ahead, stored.bar_ahead),
+            away_offer: pick(now.away_offer, before.away_offer, stored.away_offer),
+            away_new: pick(now.away_new, before.away_new, stored.away_new),
+            away_existing: pick(
+                now.away_existing,
+                before.away_existing,
+                stored.away_existing,
+            ),
         }
     }
 
@@ -665,6 +688,18 @@ impl Prefs {
                 if self.invite_notifications { "1" } else { "0" }.to_owned(),
             ),
             (KEY_BAR_AHEAD, self.bar_ahead.as_setting()),
+            (
+                KEY_AWAY_OFFER,
+                if self.away_offer { "1" } else { "0" }.to_owned(),
+            ),
+            (
+                KEY_AWAY_NEW,
+                if self.away_new { "1" } else { "0" }.to_owned(),
+            ),
+            (
+                KEY_AWAY_EXISTING,
+                if self.away_existing { "1" } else { "0" }.to_owned(),
+            ),
         ]
     }
 }
@@ -785,6 +820,9 @@ mod tests {
             snooze_minutes: 15,
             invite_notifications: false,
             bar_ahead: BarAhead::Always,
+            away_offer: false,
+            away_new: false,
+            away_existing: false,
             ..Prefs::default()
         };
         p.hidden_days.toggle_weekends();

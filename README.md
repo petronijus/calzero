@@ -37,6 +37,7 @@ signed in again and signed out in the app's accounts dialog (`A`); see
 | `E F` | overlay the guests' free/busy on the grid (`Esc` hides it) |
 | `E Y` / `E N` / `E M` | answer yes / no / maybe (in the open card without `E`, as all its keys); an event of a series asks which events (`Tab` switches) and what is typed there goes along as a note; for a no there are ready-made ones to click |
 | `E Shift+Y` / `Shift+N` / `Shift+M` | answer with a note |
+| `Shift+O` | out of office: days away (the selected event's), which of their invitations to decline, a message; Google declines new ones. Offered for a new event named as time off (`Alt+H` hides the offer); Settings → Out of office says what it starts with |
 | right click | an event's context menu, each entry names its key |
 
 In Meet with, `Ctrl+↑`/`↓` changes the meeting length and `Enter` on an

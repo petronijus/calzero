@@ -19,17 +19,19 @@ pub enum Section {
     Calendars,
     Notifications,
     Conferencing,
+    Away,
     Accounts,
     Shortcuts,
     About,
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 8] = [
         Section::General,
         Section::Calendars,
         Section::Notifications,
         Section::Conferencing,
+        Section::Away,
         Section::Accounts,
         Section::Shortcuts,
         Section::About,
@@ -41,6 +43,7 @@ impl Section {
             Section::Calendars => "Calendars",
             Section::Notifications => "Notifications",
             Section::Conferencing => "Conferencing",
+            Section::Away => "Out of office",
             Section::Accounts => "Accounts",
             Section::Shortcuts => "Shortcuts",
             Section::About => "About",
@@ -62,6 +65,7 @@ impl Section {
             Section::Conferencing => {
                 "The call a meeting gets. An event is a meeting once it has a guest."
             }
+            Section::Away => "Days away as Google's own out of office, and what it starts with.",
             Section::Accounts => "The Google accounts calzero reads and writes.",
             Section::Shortcuts => "Every action has a key.",
             Section::About => "Which calzero this is.",
@@ -110,6 +114,12 @@ impl Section {
                 Row::BarAhead,
             ],
             Section::Conferencing => &[Row::CallProvider, Row::AutoMeet, Row::MicrosoftAccount],
+            Section::Away => &[
+                Row::OpenAway,
+                Row::AwayOffer,
+                Row::AwayNew,
+                Row::AwayExisting,
+            ],
             Section::Accounts => &[Row::OpenAccounts],
             Section::Shortcuts => &[Row::OpenShortcuts],
             Section::About => &[Row::OpenAbout],
@@ -144,6 +154,10 @@ pub enum Row {
     AutoMeet,
     MicrosoftAccount,
     OpenAccounts,
+    OpenAway,
+    AwayOffer,
+    AwayNew,
+    AwayExisting,
     OpenShortcuts,
     OpenAbout,
 }
@@ -169,6 +183,7 @@ pub enum Effect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Link {
     Accounts,
+    Away,
     Shortcuts,
     About,
     /// Connect or disconnect the Microsoft account used for Teams.
@@ -202,6 +217,10 @@ impl Row {
             Row::AutoMeet => "Automatic call",
             Row::MicrosoftAccount => "Microsoft account",
             Row::OpenAccounts => "Accounts",
+            Row::OpenAway => "Set out of office",
+            Row::AwayOffer => "Offer it",
+            Row::AwayNew => "New invitations",
+            Row::AwayExisting => "Invitations already there",
             Row::OpenShortcuts => "Keyboard shortcuts",
             Row::OpenAbout => "Version and build",
         }
@@ -284,6 +303,14 @@ impl Row {
             // window (it knows what is connected); this is the fallback.
             Row::MicrosoftAccount => "Not connected · Enter to connect".into(),
             Row::OpenAccounts => "Add, sign in again, sign out · Enter (A)".into(),
+            Row::OpenAway => "Enter (Shift+O)".into(),
+            Row::AwayOffer => on_off(
+                p.away_offer,
+                "When an event is named vacation, day off, …",
+                "Never",
+            ),
+            Row::AwayNew => on_off(p.away_new, "Google declines them", "Left to answer"),
+            Row::AwayExisting => on_off(p.away_existing, "Ticked to decline", "Kept unless ticked"),
             Row::OpenShortcuts => "Every key, by what it does · Enter (?)".into(),
             Row::OpenAbout => "Enter (Ctrl+Shift+I)".into(),
         }
@@ -313,6 +340,14 @@ impl Row {
             ),
             Row::MicrosoftAccount => {
                 Some("A Microsoft 365 account, so E J can create Microsoft Teams meetings.")
+            }
+            Row::AwayOffer => Some(
+                "English, Czech and German names (dovolená, Urlaub, sick, …), all day or for hours. \
+                 Only offered, under the toolbar: Shift+O opens it for that event, Alt+H hides it.",
+            ),
+            Row::AwayNew => Some("With the message; Google may e-mail their organisers."),
+            Row::AwayExisting => {
+                Some("Each is listed before anything is sent; free and all-day ones are kept.")
             }
             _ => None,
         }
@@ -421,8 +456,21 @@ impl Row {
                 p.auto_meet = cycle(&AutoMeet::ALL, p.auto_meet, forward, 0);
                 Effect::Stored
             }
+            Row::AwayOffer => {
+                p.away_offer = !p.away_offer;
+                Effect::Stored
+            }
+            Row::AwayNew => {
+                p.away_new = !p.away_new;
+                Effect::Stored
+            }
+            Row::AwayExisting => {
+                p.away_existing = !p.away_existing;
+                Effect::Stored
+            }
             Row::MicrosoftAccount => Effect::Open(Link::Microsoft),
             Row::OpenAccounts => Effect::Open(Link::Accounts),
+            Row::OpenAway => Effect::Open(Link::Away),
             Row::OpenShortcuts => Effect::Open(Link::Shortcuts),
             Row::OpenAbout => Effect::Open(Link::About),
         }

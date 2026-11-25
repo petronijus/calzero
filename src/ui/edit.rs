@@ -167,16 +167,6 @@ impl CalendarView {
         title: String,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((account, calendar_id)) = self
-            .row(cal)
-            .map(|r| (r.account.clone(), r.calendar_id.clone()))
-        else {
-            self.status.write_errors.insert(
-                "event",
-                format!("{title}: its calendar is gone; nothing was changed"),
-            );
-            return false;
-        };
         // The time the user saw it at, for an instance with no version
         // of its own (`WriteOp`'s etag `None`).
         let seen = (event_id == key.id)
@@ -189,6 +179,34 @@ impl CalendarView {
                     .map(|o| o.time.clone())
             })
             .flatten();
+        self.send_change_seen(key, cal, event_id, op, send, shown, title, seen, cx)
+    }
+
+    /// [`Self::send_change`] of an event last seen at `seen`, which may be
+    /// on days that are not loaded.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn send_change_seen(
+        &mut self,
+        key: EventKey,
+        cal: CalendarKey,
+        event_id: String,
+        op: WriteOp,
+        send: SendUpdates,
+        shown: Shown,
+        title: String,
+        seen: Option<EventTime>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((account, calendar_id)) = self
+            .row(cal)
+            .map(|r| (r.account.clone(), r.calendar_id.clone()))
+        else {
+            self.status.write_errors.insert(
+                "event",
+                format!("{title}: its calendar is gone; nothing was changed"),
+            );
+            return false;
+        };
         self.next_request += 1;
         let request = self.next_request;
         let write = Write {

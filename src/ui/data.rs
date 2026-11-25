@@ -34,6 +34,17 @@ use jiff::tz::TimeZone;
 pub type Command = poller::Command<HttpTransport, OAuthCredentials>;
 pub type Poller = poller::Poller<HttpTransport, OAuthCredentials>;
 
+/// What a time away meets ([`Library::away_meets`]).
+#[derive(Default)]
+pub struct AwayMeets {
+    pub list: Vec<(
+        calzero::view::occurrence::Occurrence,
+        calzero::view::away::Meets,
+    )>,
+    /// A series could not be read: the list may lack its meetings.
+    pub incomplete: bool,
+}
+
 /// How a calendar is drawn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CalendarStyle {
@@ -147,6 +158,8 @@ pub struct Library {
     wanted_zones: Arc<Mutex<Option<Zones>>>,
     /// The call links and defaults to store next, like `wanted`.
     wanted_calls: Arc<Mutex<Option<Calls>>>,
+    /// The out of office's texts to store next, like `wanted`.
+    wanted_away: Arc<Mutex<Option<calzero::view::away::Texts>>>,
     /// Calendar changes to store, oldest first. Each save drains it under
     /// the store's lock, so quick changes land in the order they were made.
     changes: Arc<Mutex<VecDeque<CalendarChange>>>,
@@ -161,6 +174,8 @@ pub struct Opened {
     pub zones: Zones,
     /// The user's call links and the calls accounts and calendars prefer.
     pub calls: Calls,
+    /// What an out of office starts with.
+    pub away_texts: calzero::view::away::Texts,
     pub poller_store: Store,
     pub accounts: Vec<String>,
     /// The connected Microsoft account (Teams conferencing), if any.
@@ -183,7 +198,15 @@ pub fn open() -> Result<Opened, store::Error> {
         .flatten()
         .filter(|s| !s.is_empty());
     let calls = Calls::load(views.setting(KEY_CALLS).ok().flatten().as_deref());
+    let away_texts = calzero::view::away::Texts::load(
+        views
+            .setting(calzero::view::away::KEY_TEXTS)
+            .ok()
+            .flatten()
+            .as_deref(),
+    );
     Ok(Opened {
+        away_texts,
         prefs,
         zones,
         calls,
@@ -192,6 +215,7 @@ pub fn open() -> Result<Opened, store::Error> {
             wanted: Arc::new(Mutex::new(None)),
             wanted_zones: Arc::default(),
             wanted_calls: Arc::default(),
+            wanted_away: Arc::default(),
             changes: Arc::default(),
         },
         poller_store,
@@ -222,6 +246,7 @@ impl Library {
             wanted: Arc::new(Mutex::new(None)),
             wanted_zones: Arc::default(),
             wanted_calls: Arc::default(),
+            wanted_away: Arc::default(),
             changes: Arc::default(),
         }
     }
@@ -310,6 +335,54 @@ impl Library {
                 rows,
                 occurrences,
             })
+        })?)
+    }
+
+    /// What on `cal` in `days` matters to a time away there and is not over
+    /// by `now`, soonest first; and whether a series could not be read.
+    /// Blocking: call on the background executor.
+    pub fn away_meets(
+        &self,
+        cal: CalendarKey,
+        days: calzero::view::away::Days,
+        zone: &TimeZone,
+        now: Timestamp,
+    ) -> Result<AwayMeets, LoadError> {
+        use calzero::view::away::{self, Meets};
+        let mut out = AwayMeets::default();
+        let Some((start, end)) = days.span(zone) else {
+            return Ok(out);
+        };
+        let mut store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
+        Ok(store.read_snapshot(|store| {
+            let found = occurrences(store, &[cal], start.timestamp(), end.timestamp(), zone)?;
+            out.incomplete = !found.unexpanded.is_empty();
+            // A series' instances share their master: read once.
+            let mut masters: HashMap<String, Meets> = HashMap::new();
+            for o in found.items {
+                if away::is_over(&o, now, zone) || o.unexpanded_series {
+                    continue;
+                }
+                let what = |raw: Option<serde_json::Value>| {
+                    raw.as_ref().map_or(Meets::Nothing, away::meets)
+                };
+                let own = store.raw_event(cal, &o.id)?;
+                let meets = match (own, &o.master_id) {
+                    (None, Some(master)) => match masters.get(master) {
+                        Some(meets) => *meets,
+                        None => {
+                            let meets = what(store.raw_event(cal, master)?);
+                            masters.insert(master.clone(), meets);
+                            meets
+                        }
+                    },
+                    (own, _) => what(own),
+                };
+                if meets != Meets::Nothing {
+                    out.list.push((o, meets));
+                }
+            }
+            Ok(out)
         })?)
     }
 
@@ -498,6 +571,13 @@ impl Library {
         }
     }
 
+    /// Marks the out of office's texts, as [`Library::want_zones`].
+    pub fn want_away_texts(&self, texts: calzero::view::away::Texts) {
+        if let Ok(mut wanted) = self.wanted_away.lock() {
+            *wanted = Some(texts);
+        }
+    }
+
     /// The user's own call links as stored. Blocking.
     pub fn call_links(&self) -> Vec<CustomLink> {
         let setting = self
@@ -529,6 +609,14 @@ impl Library {
             .take();
         if let Some(calls) = calls {
             settings.push((KEY_CALLS, calls.to_setting()));
+        }
+        let away = self
+            .wanted_away
+            .lock()
+            .map_err(|_| LoadError::Poisoned)?
+            .take();
+        if let Some(texts) = away {
+            settings.push((calzero::view::away::KEY_TEXTS, texts.to_setting()));
         }
         if settings.is_empty() {
             return Ok(());

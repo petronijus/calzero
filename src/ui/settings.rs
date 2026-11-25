@@ -1,9 +1,10 @@
 //! Settings (`Ctrl+,`, `G S`): a large dialog, its sections in a list on
 //! the left (`calzero::view::settings`): General, Calendars,
-//! Notifications, Conferencing, Accounts, Shortcuts, About.
+//! Notifications, Conferencing, Out of office, Accounts, Shortcuts,
+//! About.
 //!
 //! `↑`/`↓` choose a row, `←`/`→` (or `Enter`, `Space`) change it, `Tab` /
-//! `Shift+Tab` or `1`–`7` change the section, `Esc` closes. `G C`, `G N`
+//! `Shift+Tab` or `1`–`8` change the section, `Esc` closes. `G C`, `G N`
 //! and `G M` open Calendars, Notifications and Conferencing directly. A
 //! change applies at once and is stored with the other preferences.
 //!
@@ -65,6 +66,27 @@ enum CallRow {
     AddLink,
 }
 
+/// A row of the Out of office section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AwayRow {
+    Pref(Row),
+    Text(AwayText),
+}
+
+/// What an out of office starts with, typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AwayText {
+    Title,
+    Message,
+}
+
+fn away_rows() -> Vec<AwayRow> {
+    let prefs = Section::Away.rows().iter().map(|r| AwayRow::Pref(*r));
+    prefs
+        .chain([AwayText::Title, AwayText::Message].map(AwayRow::Text))
+        .collect()
+}
+
 fn call_rows(view: &CalendarView) -> Vec<CallRow> {
     let mut rows: Vec<CallRow> = Section::Conferencing
         .rows()
@@ -100,6 +122,9 @@ pub struct SettingsDialog {
     pub link: Option<Option<u32>>,
     pub link_name: Entity<InputState>,
     pub link_url: Entity<InputState>,
+    /// The out of office's text being typed.
+    pub typing: Option<AwayText>,
+    pub text: Entity<InputState>,
     pub focus: FocusHandle,
     back: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -134,6 +159,7 @@ impl CalendarView {
             s.at = 0;
             s.calendar = None;
             s.link = None;
+            s.typing = None;
             s.message = None;
             window.focus(&s.focus.clone(), cx);
             cx.notify();
@@ -167,6 +193,12 @@ impl CalendarView {
                 v.settings_save_link(window, cx);
             }
         });
+        let text = cx.new(|cx| InputState::new(window, cx).placeholder("Enter saves"));
+        let text_sub = cx.subscribe_in(&text, window, |v, _, e: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = e {
+                v.settings_save_away_text(window, cx);
+            }
+        });
         window.focus(&focus, cx);
         self.settings = Some(SettingsDialog {
             section,
@@ -178,9 +210,11 @@ impl CalendarView {
             link: None,
             link_name,
             link_url,
+            typing: None,
+            text,
             focus,
             back,
-            _subscriptions: vec![sub, name_sub, url_sub],
+            _subscriptions: vec![sub, name_sub, url_sub, text_sub],
         });
         cx.notify();
     }
@@ -207,8 +241,9 @@ impl CalendarView {
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(s) = &mut self.settings {
             if !s.focus.is_focused(window) {
-                // What was typed of a link is let go.
+                // What was typed of a link or a text is let go.
                 s.link = None;
+                s.typing = None;
                 s.message = None;
                 window.focus(&s.focus.clone(), cx);
                 cx.notify();
@@ -239,6 +274,7 @@ impl CalendarView {
             s.at = 0;
             s.calendar = None;
             s.link = None;
+            s.typing = None;
             s.message = None;
             cx.notify();
         }
@@ -253,6 +289,7 @@ impl CalendarView {
             (Section::Calendars, Some(_)) => CALENDAR_SETTINGS.len(),
             (Section::Calendars, None) => self.snapshot.rows.len(),
             (Section::Conferencing, _) => call_rows(self).len(),
+            (Section::Away, _) => away_rows().len(),
             (section, _) => section.rows().len(),
         }
     }
@@ -311,6 +348,14 @@ impl CalendarView {
         {
             return;
         }
+        if section == Section::Away
+            && let Some(AwayRow::Text(text)) = away_rows().get(at).copied()
+        {
+            if forward {
+                self.settings_edit_away_text(text, window, cx);
+            }
+            return;
+        }
         let Some(row) = section.rows().get(at).copied() else {
             return;
         };
@@ -335,6 +380,7 @@ impl CalendarView {
                 }
                 match link {
                     Link::Accounts => self.open_accounts(window, cx),
+                    Link::Away => self.open_away(false, window, cx),
                     Link::Shortcuts => self.open_commands(true, window, cx),
                     Link::About => self.open_about(window, cx),
                     Link::Microsoft => {}
@@ -437,6 +483,58 @@ impl CalendarView {
                 s.link = None;
                 window.focus(&s.focus.clone(), cx);
             }
+        }
+        cx.notify();
+    }
+
+    /// The field of a text an out of office starts with.
+    fn settings_edit_away_text(
+        &mut self,
+        which: AwayText,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = match which {
+            AwayText::Title => self.away_texts.title.clone(),
+            AwayText::Message => self.away_texts.message.clone(),
+        };
+        if let Some(s) = &mut self.settings {
+            s.typing = Some(which);
+            s.message = None;
+            s.text.clone().update(cx, |f, cx| {
+                f.set_value(now, window, cx);
+                f.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// `Enter` in it: stored off the UI thread. Before the store is open
+    /// nothing changes: what it holds is not known yet.
+    fn settings_save_away_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((which, text)) = self
+            .settings
+            .as_ref()
+            .and_then(|s| Some((s.typing?, s.text.read(cx).value().trim().to_owned())))
+        else {
+            return;
+        };
+        let Some(library) = self.library.clone() else {
+            self.ms_message("The calendar is still opening.", cx);
+            return;
+        };
+        match which {
+            AwayText::Title if text.is_empty() => {
+                self.away_texts.title = calzero::view::away::TITLE.into();
+            }
+            AwayText::Title => self.away_texts.title = text,
+            AwayText::Message => self.away_texts.message = text,
+        }
+        library.want_away_texts(self.away_texts.clone());
+        self.save_settings(cx);
+        if let Some(s) = &mut self.settings {
+            s.typing = None;
+            window.focus(&s.focus.clone(), cx);
         }
         cx.notify();
     }
@@ -745,16 +843,19 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
         (Section::Calendars, Some(key)) => calendar_page(view, s, key, &p, cx),
         (Section::Calendars, None) => calendar_list(view, s, &p, cx),
         (Section::Conferencing, _) => calls_page(view, s, &p, cx),
+        (Section::Away, _) => away_page(view, s, &p, cx),
         (section, _) => rows_page(view, s, section, &p, cx),
     };
     let keys = if s.link.is_some() {
         "Enter goes on and saves · Esc lets go"
+    } else if s.typing.is_some() {
+        "Enter saves · Esc lets go"
     } else if s.section == Section::Conferencing {
-        "↑↓ choose · ←→ or Enter change · Delete removes a link · Tab or 1–7 section · Esc closes"
+        "↑↓ choose · ←→ or Enter change · Delete removes a link · Tab or 1–8 section · Esc closes"
     } else if s.calendar.is_some() {
         "↑↓ choose · ←→ or Enter change · Esc back to the calendars"
     } else {
-        "↑↓ choose · ←→ or Enter change · Tab or 1–7 section · Esc closes"
+        "↑↓ choose · ←→ or Enter change · Tab or 1–8 section · Esc closes"
     };
     Some(
         widgets::modal(&s.focus, SETTINGS_CONTEXT, cx, |v, w, cx| {
@@ -909,6 +1010,67 @@ fn rows_page(
                 v.settings_change(true, w, cx);
             }),
         )
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(heading(section.title(), section.description(), p))
+        .children(rows)
+        .when_some(s.message.clone(), |e, m| {
+            e.child(div().pt_2().text_color(p.foreground).child(m))
+        })
+}
+
+/// Out of office: its preferences, and the texts it starts with.
+fn away_page(
+    view: &CalendarView,
+    s: &SettingsDialog,
+    p: &Palette,
+    cx: &mut Context<CalendarView>,
+) -> Div {
+    let section = Section::Away;
+    let rows = away_rows().into_iter().enumerate().map(|(i, row)| {
+        let (label, value, hint) = match row {
+            AwayRow::Pref(row) => (row.label(), row_value(view, row), row.hint()),
+            AwayRow::Text(AwayText::Title) => ("Title", view.away_texts.title.clone(), None),
+            AwayRow::Text(AwayText::Message) => (
+                "Message",
+                match view.away_texts.message.as_str() {
+                    "" => "No message".into(),
+                    m => m.to_owned(),
+                },
+                Some("Declined invitations get it. Each out of office can say another."),
+            ),
+        };
+        let edited = matches!(row, AwayRow::Text(t) if s.typing == Some(t));
+        let line = row_line(
+            ("settings-away", i),
+            label.to_owned(),
+            value,
+            hint,
+            i == s.at,
+            p,
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |v, _, w, cx| {
+                cx.stop_propagation();
+                if let Some(s) = &mut v.settings {
+                    s.at = i;
+                }
+                v.settings_change(true, w, cx);
+            }),
+        );
+        div().child(line).when(edited, |e| {
+            e.child(
+                div()
+                    .key_context(SETTINGS_FIELD_CONTEXT)
+                    .pl(px(182.0))
+                    .py_1()
+                    .child(Input::new(&s.text)),
+            )
+        })
     });
     div()
         .flex()
