@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-11-25
+
 ### Added
 
 - The out of office dialog has Cancel and Set buttons, and removes an out of
