@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-11-25
+
 ### Changed
 
 - The ready-made notes of a decline are tiles with an emoji, to click; their
