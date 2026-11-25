@@ -16,6 +16,10 @@ where it says: "spikes/one: cargo test --no-run". Variables of one command
 go in front of it: "env CC=… cargo build". Without a command (a build
 that cannot be listed) only older units of the workspace's own packages go.
 
+A unit removed before that is there again was built by a command not named
+here. It says so once and keeps the unit a week, so that a forgotten command
+is not compiled again after every prune.
+
 Never fails the recipe it follows: another cargo at work, or a listing that
 is not complete, leaves everything as it is. Both of cargo's layouts are
 known: deps/ with .fingerprint/ (to 1.99), and build/<package>/<hash>/.
@@ -39,6 +43,10 @@ ROOT = Path(__file__).resolve().parents[2]
 HASH = re.compile(r"(?:-|/build/[^/]+/)([0-9a-f]{16})(?=[./]|$)")
 # The own units made this close to the newest are one build.
 ONE_BUILD_SECONDS = 3600
+# What was removed, in the profile directory: {hash: [when, spared since]}.
+MEMORY = ".prune-target.json"
+SPARED_SECONDS = 7 * 86400
+REMEMBERED_SECONDS = 30 * 86400
 
 
 def listed(commands: list[str]) -> tuple[set[str], set[tuple[int, int]]] | None:
@@ -90,6 +98,33 @@ def units(profile: Path) -> Iterator[tuple[str, str, Path]]:
         name, _, digest = path.name.rpartition("-")
         if re.fullmatch("[0-9a-f]{16}", digest):
             yield name or path.parent.name, digest, path
+
+
+def recall(profile: Path) -> dict[str, list[float]]:
+    try:
+        memory = json.loads((profile / MEMORY).read_text())
+    except (OSError, ValueError):
+        return {}
+    limit = time.time() - REMEMBERED_SECONDS
+    return {d: at for d, at in memory.items() if max(at) > limit}
+
+
+def returned(profile: Path, hashes: set[str], memory: dict[str, list[float]]) -> tuple[set[str], set[str]]:
+    """The units to spare, removed before and built again since, and the
+    packages of those seen so for the first time (noted in `memory`)."""
+    now = time.time()
+    spared: set[str] = set()
+    packages: set[str] = set()
+    for package, digest, path in units(profile):
+        if digest in hashes or digest not in memory:
+            continue
+        if path.stat().st_mtime < now - SPARED_SECONDS:
+            continue
+        spared.add(digest)
+        if not memory[digest][1]:
+            memory[digest][1] = now
+            packages.add(package)
+    return spared, packages
 
 
 def own_packages(where: Path) -> dict[str, str]:
@@ -177,8 +212,14 @@ def prune(profile: Path, commands: list[str], dry_run: bool) -> str | None:
         for path in profile.glob(".cargo*lock"):
             locks.append(path.open("a"))
             fcntl.flock(locks[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+        memory = recall(profile) if commands else {}
+        spared, packages = returned(profile, hashes, memory)
+        hashes |= spared
         for path in list(stale(profile, hashes, own, started)):
             freed += size(path)
+            digest = digest_of(profile, path)
+            if digest and commands:
+                memory[digest] = [started, memory.get(digest, [0, 0])[1]]
             if dry_run:
                 continue
             # Build output, made again when needed: not for the trash.
@@ -186,14 +227,22 @@ def prune(profile: Path, commands: list[str], dry_run: bool) -> str | None:
                 shutil.rmtree(path, ignore_errors=True)
             else:
                 path.unlink(missing_ok=True)
+        if commands and not dry_run:
+            (profile / MEMORY).write_text(json.dumps(memory))
     except BlockingIOError:
         return "cargo is at work; nothing removed"
     finally:
         for lock in locks:
             lock.close()
-    if freed < 1e7:
-        return None
-    return f"{'would free' if dry_run else 'freed'} {freed / 1e9:.1f} GB of old builds"
+    said = []
+    if freed >= 1e7:
+        said.append(f"{'would free' if dry_run else 'freed'} {freed / 1e9:.1f} GB of old builds")
+    if packages:
+        said.append(
+            f"kept {', '.join(sorted(packages))}: built again by a command not named in this"
+            " call; name it if a recipe runs it before this one"
+        )
+    return "; ".join(said) or None
 
 
 def main() -> None:
