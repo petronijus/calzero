@@ -28,7 +28,7 @@ pre-push hook runs the fast lane on every push.
 ### macOS
 
 ```sh
-brew install just lefthook gitleaks uv cargo-sweep rustup && rustup-init
+brew install just lefthook gitleaks uv rustup && rustup-init
 ```
 
 `cargo run` (so `just run` and the spikes) signs the binary before starting
@@ -45,7 +45,7 @@ after every build.
 Arch / Omarchy:
 
 ```sh
-sudo pacman -S rust just lefthook gitleaks uv cargo-sweep \
+sudo pacman -S rust just lefthook gitleaks uv \
   vulkan-icd-loader wayland libxkbcommon libxkbcommon-x11 fontconfig freetype2 openssl
 ```
 
@@ -67,7 +67,7 @@ just setup
 | `just test` | `cargo test --locked`, including the headless UI tests (`src/ui/tests.rs`: GPUI's test platform, an in-memory store, no window on the desktop) | in `just check` |
 | `just build` | `cargo build --locked --release` | in `just ci` |
 | `just ci` | all of the above | before a commit that is meant to be pushed |
-| `just sweep` | `cargo sweep --installed` and `cargo sweep --time 14`: drops artifacts of uninstalled toolchains and anything unused for 14 days | by hand when `target/` grows; dependencies build with line tables only (`Cargo.toml`, `[profile.dev.package."*"]`) |
+| `just prune`, `just prune-release` | `tools/dev/prune-target.py`: removes from `target/debug` and `target/release` what the current build does not use, so one build is kept; cargo lists what that is, and everything stays while cargo works or the build is not up to date | by themselves after `just check` and `just ci` (`just package` does the same in `target/dist`); dependencies build with line tables only (`Cargo.toml`, `[profile.dev.package."*"]`) |
 
 What the tests cover: `src/layout.rs` — overlap clusters and their exact boundaries, lane assignment and reuse, expansion into free lanes, the minimum span (zero-length events, zoom-dependent block height), overflow at extreme times, exact right edges, and a seeded property test over 5,000 random days that no two overlapping events collide on screen.
 

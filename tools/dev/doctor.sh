@@ -78,8 +78,6 @@ done
 # The pre-commit hook runs `gitleaks git --pre-commit --staged` (8.19+).
 v="$(tool_ver gitleaks version)"
 at_least "$v" 8.19 && ok "gitleaks $v" || bad "gitleaks ${v:-missing or unknown version} (want ≥ 8.19)" "$(install gitleaks)"
-# `just sweep` keeps target/ from growing with every toolchain and dependency bump.
-has cargo-sweep && ok "cargo-sweep" || warn "cargo-sweep missing (\`just sweep\`)" "$(install cargo-sweep)"
 
 echo "Project"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"

@@ -43,7 +43,7 @@ gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] 
 # of the GPUI, wgpu and zbus trees was most of target/ (13 GB of debug
 # artifacts before this) and slowed every link. To step through one
 # dependency, give it full info: `[profile.dev.package.<crate>] debug = true`.
-# `just sweep` removes stale artifacts.
+# `just prune` (after every check) keeps one build in target/.
 [profile.dev.package."*"]
 debug = "line-tables-only"
 

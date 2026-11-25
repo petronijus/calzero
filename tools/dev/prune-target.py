@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Keeps one build in a Cargo profile directory: removes what it does not use.
+
+Every version bump, dependency update or toolchain gives the units of a build
+new hashes, and cargo never removes the old ones. What the current build uses
+comes from cargo itself: a build that is up to date lists its artifacts in
+about a second. The recipes run this after they built, with the commands they
+built with, so the listing compiles nothing.
+
+  prune-target.py [--dry-run] target/debug \\
+      "cargo test --locked --no-run" "cargo clippy --locked -- -D warnings"
+
+Name every command whose output is worth keeping in that directory: what none
+of them lists goes. A command of another workspace sharing the directory runs
+where it says: "spikes/one: cargo test --no-run". Without a command (a build
+that cannot be listed) only older units of the workspace's own packages go.
+
+Never fails the recipe it follows: another cargo at work, or a listing that
+is not complete, leaves everything as it is. Both of cargo's layouts are
+known: deps/ with .fingerprint/ (to 1.99), and build/<package>/<hash>/.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+# In `name-<hash>.ext`, `name-<hash>/`, and the new layout's `/<hash>/`.
+HASH = re.compile(r"(?:-|/build/[^/]+/)([0-9a-f]{16})(?=[./]|$)")
+# The own units made this close to the newest are one build.
+ONE_BUILD_SECONDS = 3600
+
+
+def listed(commands: list[str]) -> tuple[set[str], set[tuple[int, int]]] | None:
+    """The hashes, and the files listed without one, of the current build.
+
+    `None` unless cargo listed all of it as up to date.
+    """
+    hashes: set[str] = set()
+    plain: set[tuple[int, int]] = set()
+    for command in commands:
+        where, _, rest = command.rpartition(": cargo ")
+        words = shlex.split(f"cargo {rest}" if where else command)
+        end = words.index("--") if "--" in words else len(words)
+        words.insert(end, "--message-format=json")
+        run = subprocess.run(words, cwd=ROOT / where, capture_output=True, text=True, check=False)
+        if run.returncode != 0:
+            return None
+        for line in run.stdout.splitlines():
+            if not line.startswith("{"):
+                continue
+            message = json.loads(line)
+            if message["reason"] == "compiler-artifact":
+                if not message["fresh"]:
+                    return None
+                files = [*message["filenames"], message.get("executable") or ""]
+            elif message["reason"] == "build-script-executed":
+                files = [message["out_dir"]]
+            else:
+                continue
+            for file in filter(None, files):
+                found = HASH.findall(file)
+                hashes.update(found)
+                if not found and os.path.exists(file):
+                    info = os.stat(file)
+                    plain.add((info.st_dev, info.st_ino))
+    return (hashes, plain) if hashes else None
+
+
+def digest_of(profile: Path, path: Path) -> str | None:
+    """The hash of the unit `path` in `profile` belongs to."""
+    found = HASH.search(f"/{path.relative_to(profile)}")
+    return found.group(1) if found else None
+
+
+def units(profile: Path) -> Iterator[tuple[str, str, Path]]:
+    """What holds a unit's state, with its package and hash: one per unit."""
+    old = profile / ".fingerprint"
+    for path in old.iterdir() if old.is_dir() else (profile / "build").glob("*/*"):
+        name, _, digest = path.name.rpartition("-")
+        if re.fullmatch("[0-9a-f]{16}", digest):
+            yield name or path.parent.name, digest, path
+
+
+def own_packages(where: Path) -> dict[str, str]:
+    """The workspace's own targets (as crate names), and their packages."""
+    run = subprocess.run(
+        ["cargo", "metadata", "--format-version=1", "--no-deps", "--offline"],
+        cwd=where,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return {
+        target["name"].replace("-", "_"): package["name"]
+        for package in json.loads(run.stdout)["packages"]
+        for target in package["targets"]
+    }
+
+
+def stale(
+    profile: Path,
+    hashes: set[str],
+    own: dict[str, str],
+    started: float,
+) -> Iterator[Path]:
+    """What the kept build does not use, nothing newer than `started`."""
+    places = [profile / part for part in (".fingerprint", "build", "deps", "examples")]
+    if not (profile / ".fingerprint").is_dir():
+        places = [*(profile / "build").iterdir(), profile / "examples"]
+    for place in filter(Path.is_dir, places):
+        for path in place.iterdir():
+            found = digest_of(profile, path)
+            if found and found not in hashes and path.lstat().st_mtime < started:
+                yield path
+    # Incremental state has its own names: older than the oldest kept unit of
+    # its package, it belongs to an earlier build.
+    oldest: dict[str, float] = {}
+    for package, digest, path in units(profile):
+        if digest in hashes:
+            made = path.stat().st_mtime
+            oldest[package] = min(oldest.get(package, made), made)
+    incremental = profile / "incremental"
+    for path in incremental.iterdir() if incremental.is_dir() else ():
+        limit = oldest.get(own.get(path.name.rpartition("-")[0], ""))
+        used = max([path.stat().st_mtime, *(p.stat().st_mtime for p in path.iterdir())])
+        if limit is not None and used < limit - 60:
+            yield path
+
+
+def size(path: Path) -> int:
+    """The bytes removing `path` frees (a hard link's go with its last)."""
+    files = [p for p in path.rglob("*") if p.is_file()] if path.is_dir() else [path]
+    return sum(i.st_blocks * 512 // max(i.st_nlink, 1) for i in (f.lstat() for f in files))
+
+
+def prune(profile: Path, commands: list[str], dry_run: bool) -> str | None:
+    """Prunes one profile directory; what there is to say about it."""
+    if not any(True for _ in units(profile)):
+        return None
+    started = time.time()
+    where = ROOT / commands[0].rpartition(": cargo ")[0] if commands else ROOT
+    own = own_packages(where)
+    if commands:
+        found = listed(commands)
+        if found is None:
+            return "the build is not up to date; nothing removed"
+        hashes, plain = found
+        # A program listed by its plain name is a hard link to the hashed
+        # one: that hash names its other files and its state.
+        linked = ("deps/*", "examples/*", "build/*/*/*", "build/*/*/out/*")
+        for path in (p for pattern in linked for p in profile.glob(pattern)):
+            digest = digest_of(profile, path)
+            info = path.lstat()
+            if digest and (info.st_dev, info.st_ino) in plain:
+                hashes.add(digest)
+    else:
+        mine = set(own.values())
+        made = [(p, d, u.stat().st_mtime) for p, d, u in units(profile)]
+        newest = max((at for p, _, at in made if p in mine), default=0.0)
+        limit = newest - ONE_BUILD_SECONDS
+        hashes = {d for p, d, at in made if p not in mine or at >= limit}
+    freed = 0
+    locks = []
+    try:
+        # The locks cargo holds while it builds.
+        for path in profile.glob(".cargo*lock"):
+            locks.append(path.open("a"))
+            fcntl.flock(locks[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for path in list(stale(profile, hashes, own, started)):
+            freed += size(path)
+            if dry_run:
+                continue
+            # Build output, made again when needed: not for the trash.
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+    except BlockingIOError:
+        return "cargo is at work; nothing removed"
+    finally:
+        for lock in locks:
+            lock.close()
+    if freed < 1e7:
+        return None
+    return f"{'would free' if dry_run else 'freed'} {freed / 1e9:.1f} GB of old builds"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Keep one build in a Cargo profile directory")
+    parser.add_argument("profile", help="the profile directory, from the repo's root")
+    parser.add_argument("commands", nargs="*", help="the cargo commands whose build is kept")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    said = prune(ROOT / args.profile, args.commands, args.dry_run)
+    if said:
+        print(f"prune-target: {args.profile}: {said}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+        print(f"prune-target: {e}; the rest was left", file=sys.stderr)

@@ -23,7 +23,7 @@ doctor:
 # ── fast lane (≲ 1 min once the dependency cache is warm) ───────────────
 
 # Formatting, clippy, the docs check and the unit tests
-check: fmt-check lint lint-docs test
+check: fmt-check lint lint-docs test && prune
 
 # Format every source file in place
 fmt:
@@ -48,7 +48,7 @@ test:
 # ── full gate ────────────────────────────────────────────────────────────
 
 # Everything: the fast lane plus an optimised build of the app
-ci: check build
+ci: check build && prune-release
 
 # ── everyday ─────────────────────────────────────────────────────────────
 
@@ -56,10 +56,15 @@ ci: check build
 build:
     cargo build --locked --release
 
-# Remove build artifacts of toolchains no longer installed and anything unused for 14 days
-sweep:
-    cargo sweep --installed
-    cargo sweep --time 14
+# Remove from target/debug what the current build does not use (after every check)
+prune:
+    tools/dev/prune-target.py target/debug \
+        "cargo test --locked --no-run" \
+        "cargo clippy --locked --all-targets -- -D warnings"
+
+# The same in target/release (after ci)
+prune-release:
+    tools/dev/prune-target.py target/release "cargo build --locked --release"
 
 # Run the app (debug build, OAuth clients from 1Password); arguments go to calzero
 run *args:
@@ -90,6 +95,7 @@ reminders-spike email calendar:
 # Build the Arch package from this checkout, OAuth clients from 1Password (packaging/arch); version from the last release tag
 package:
     tools/dev/package.sh
+    tools/dev/prune-target.py target/dist
 
 # Install the newest package built (asks for sudo)
 install:
