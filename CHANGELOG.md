@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-25
+
 ### Added
 
 - Declining an event of a series offers ready-made notes: `Alt+V` vacation,
