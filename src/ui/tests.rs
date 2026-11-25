@@ -4894,6 +4894,149 @@ fn this_event_of_a_series_is_answered_on_its_own_instance(cx: &mut TestAppContex
     );
 }
 
+/// The inbox asks about a weekly invitation that has the note
+/// "maybe late" from before; returns the harness at the question of `N`.
+fn declining_a_series(cx: &mut TestAppContext) -> Harness<'_> {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let mut weekly = invitation(
+        "weekly",
+        "2026-11-19T10:00:00+01:00",
+        "2026-11-19T10:30:00+01:00",
+        "needsAction",
+    );
+    weekly["recurrence"] = json!(["RRULE:FREQ=WEEKLY;COUNT=4"]);
+    weekly["etag"] = "\"w7\"".into();
+    for a in weekly["attendees"].as_array_mut().unwrap() {
+        if a["self"] == true {
+            a["comment"] = "maybe late".into();
+        }
+    }
+    h.store_put(cal, weekly);
+    h.reload();
+    h.keys("i");
+    h.cx.run_until_parked();
+    h.keys("n");
+    h.cx.run_until_parked();
+    h
+}
+
+/// The account's own entry in the next write, and the event it goes to.
+fn next_answer(h: &mut Harness) -> (String, Value) {
+    let w = next_write(h);
+    assert_eq!(w.send, calzero::google::write::SendUpdates::None);
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("{:?}", w.op)
+    };
+    let me = changes["attendees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["self"] == true)
+        .unwrap()
+        .clone();
+    (w.event_id, me)
+}
+
+#[gpui::test]
+fn a_series_is_declined_with_the_note_of_the_question(cx: &mut TestAppContext) {
+    let mut h = declining_a_series(cx);
+    h.keys("n");
+    h.cx.run_until_parked();
+    // The question's letters are text here.
+    h.cx.simulate_input("at a fair, sorry");
+    assert_eq!(
+        h.read(|v| v.ask.as_ref().map(|a| a.scope)),
+        Some(super::ask::Scope::This)
+    );
+    // Back to the choices, the text kept.
+    h.keys("escape a enter");
+    h.cx.run_until_parked();
+    let (id, me) = next_answer(&mut h);
+    assert_eq!(id, "weekly", "all events");
+    assert_eq!(me["responseStatus"], "declined");
+    assert_eq!(me["comment"], "at a fair, sorry");
+}
+
+#[gpui::test]
+fn enter_in_the_questions_note_answers_this_event(cx: &mut TestAppContext) {
+    let mut h = declining_a_series(cx);
+    let at = h.cx.debug_bounds("ask-note").expect("the field").center();
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.cx.simulate_input("ill");
+    h.keys("enter");
+    h.cx.run_until_parked();
+    let (id, me) = next_answer(&mut h);
+    assert_eq!(id, "weekly_20261119T090000Z");
+    assert_eq!(me["comment"], "ill");
+}
+
+#[gpui::test]
+fn the_questions_note_left_empty_keeps_the_one_given_before(cx: &mut TestAppContext) {
+    let mut h = declining_a_series(cx);
+    h.keys("n escape enter");
+    h.cx.run_until_parked();
+    let (_, me) = next_answer(&mut h);
+    assert_eq!(me["responseStatus"], "declined");
+    assert_eq!(me["comment"], "maybe late");
+}
+
+#[gpui::test]
+fn tab_stays_in_the_question(cx: &mut TestAppContext) {
+    let mut h = declining_a_series(cx);
+    h.keys("tab");
+    h.cx.simulate_input("ill");
+    h.keys("tab");
+    // On the choices: a letter chooses again.
+    h.keys("a tab shift-tab");
+    assert_eq!(
+        h.read(|v| v.ask.as_ref().map(|a| a.scope)),
+        Some(super::ask::Scope::All)
+    );
+    // A press on a choice takes the keyboard out of the note too.
+    h.keys("n");
+    let at = h.cx.debug_bounds("ask-all").expect("the choice").center();
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("t enter");
+    h.cx.run_until_parked();
+    let (id, me) = next_answer(&mut h);
+    assert_eq!(id, "weekly_20261119T090000Z");
+    assert_eq!(me["comment"], "ill");
+}
+
+#[gpui::test]
+fn a_note_typed_before_the_question_is_changed_or_emptied_in_it(cx: &mut TestAppContext) {
+    for (typed, sent) in [("", None), ("ill", Some("ill"))] {
+        let mut h = declining_a_series(cx);
+        h.keys("escape");
+        let o = h.read(|v| v.invites.list[0].clone());
+        let view = h.view.clone();
+        h.cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.respond(o, "declined", Some("maybe late".into()), window, cx);
+            });
+        });
+        h.cx.run_until_parked();
+        h.keys("n ctrl-a backspace");
+        h.cx.simulate_input(typed);
+        h.keys("enter");
+        h.cx.run_until_parked();
+        let (_, me) = next_answer(&mut h);
+        assert_eq!(me.get("comment").and_then(Value::as_str), sent);
+    }
+}
+
+#[gpui::test]
+fn escape_twice_drops_the_answer_and_its_note(cx: &mut TestAppContext) {
+    let mut h = declining_a_series(cx);
+    h.keys("n");
+    h.cx.simulate_input("ill");
+    h.keys("escape");
+    assert!(h.read(|v| v.ask.is_some()), "back to the choices");
+    h.keys("escape");
+    assert!(h.read(|v| v.ask.is_none() && v.inbox.is_some()));
+}
+
 #[gpui::test]
 fn the_bar_answers_an_event_of_a_week_not_shown(cx: &mut TestAppContext) {
     let mut h = open(cx);

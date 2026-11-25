@@ -6,6 +6,9 @@
 //! switches the e-mail. A change made with `Ctrl` held skips the question
 //! (this event, nobody told).
 //!
+//! An answer to an invitation of a series has a field for a note too
+//! (`N`); `Enter` in it answers, `Esc` goes back to the choices.
+//!
 //! "All events" moves the series' master by the same amount as the
 //! instance (and gives it the instance's new length); "this and
 //! following" ends the series before the instance and starts a new one
@@ -19,6 +22,7 @@ use calzero::sync::poller::WriteOp;
 use calzero::view::edit::{self, CutError, Target};
 use calzero::view::occurrence::Occurrence;
 use calzero::view::selection::EventKey;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -75,6 +79,8 @@ pub struct Ask {
     pub notify: bool,
     /// What it does beyond the title: who is invited or removed.
     pub detail: Option<String>,
+    /// An answer's note.
+    pub note: Option<Entity<InputState>>,
     pub focus: FocusHandle,
     pub(super) back: FocusHandle,
 }
@@ -177,6 +183,7 @@ impl CalendarView {
             forced: Some(Scope::This),
             notify: false,
             detail: None,
+            note: None,
             focus,
             back,
         });
@@ -273,6 +280,7 @@ impl CalendarView {
             forced: Some(Scope::This),
             notify: false,
             detail,
+            note: None,
             focus,
             back,
         });
@@ -305,6 +313,12 @@ impl CalendarView {
             "declined" => "Going: no",
             _ => "Going: maybe",
         };
+        // A note typed before the question (`E Shift+N`) is there to change.
+        let field = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(note.clone().unwrap_or_default())
+                .placeholder("Add a note (empty keeps one given before)")
+        });
         self.ask = Some(Ask {
             asked: Asked::Answer(Box::new(Answering { o, response, note })),
             recurring: true,
@@ -313,6 +327,7 @@ impl CalendarView {
             forced: None,
             notify: false,
             detail: Some(said.into()),
+            note: Some(field),
             focus,
             back,
         });
@@ -356,6 +371,7 @@ impl CalendarView {
             forced: whole.then_some(Scope::All),
             notify: false,
             detail: None,
+            note: None,
             focus,
             back,
         });
@@ -381,6 +397,35 @@ impl CalendarView {
         }
     }
 
+    /// `N`: the keyboard goes to the answer's note.
+    pub(super) fn ask_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(note) = self.ask.as_ref().and_then(|a| a.note.clone()) {
+            note.update(cx, |s, cx| s.focus(window, cx));
+            cx.notify();
+        }
+    }
+
+    /// `Esc` in the note: back to the choices, what is typed stays.
+    pub(super) fn ask_note_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ask) = &self.ask {
+            window.focus(&ask.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// `Tab`: between the choices and the note; it never leaves the
+    /// question.
+    pub(super) fn ask_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ask) = &self.ask else {
+            return;
+        };
+        if ask.focus.is_focused(window) {
+            self.ask_note(window, cx);
+        } else {
+            self.ask_note_leave(window, cx);
+        }
+    }
+
     /// `Esc`: the change is dropped; nothing was sent.
     pub(super) fn ask_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ask) = self.ask.take() {
@@ -396,9 +441,17 @@ impl CalendarView {
 
     /// `Enter`: the change goes as chosen.
     pub(super) fn ask_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ask) = self.ask.take() else {
+        let Some(mut ask) = self.ask.take() else {
             return;
         };
+        if let (Asked::Answer(a), Some(note)) = (&mut ask.asked, &ask.note) {
+            let typed = note.read(cx).value().to_string();
+            // Left empty it leaves a note given before as it is; one that
+            // came with the answer and was emptied takes it away.
+            if a.note.is_some() || !typed.trim().is_empty() {
+                a.note = Some(typed);
+            }
+        }
         window.focus(&ask.back, cx);
         let send = if ask.notify {
             SendUpdates::All
@@ -1047,6 +1100,18 @@ impl CalendarView {
                     ),
                 );
         }
+        if let Some(note) = &ask.note {
+            panel = panel.child(
+                div()
+                    .debug_selector(|| "ask-note".to_owned())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pr_2()
+                    .child(div().flex_1().child(Input::new(note)))
+                    .child(div().text_color(p.muted).child("N")),
+            );
+        }
         if ask.guests {
             panel = panel.child(
                 choice("ask-notify", "Tell the guests by e-mail", "S", ask.notify).on_mouse_down(
@@ -1077,6 +1142,7 @@ impl CalendarView {
                     |v, w, cx| v.ask_confirm(w, cx),
                 )),
         );
+        let refocus = ask.focus.clone();
         // Over everything: the grid takes no press while it asks.
         Some(
             div()
@@ -1092,8 +1158,13 @@ impl CalendarView {
                     MouseButton::Left,
                     widgets::press_beside(cx, |v, w, cx| v.ask_cancel(w, cx)),
                 )
-                .child(panel.on_mouse_down(MouseButton::Left, |_, w, cx| {
-                    w.prevent_default();
+                .child(panel.on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                    // The note keeps a press on it; any other one brings
+                    // the keyboard back to the choices.
+                    if !w.default_prevented() {
+                        w.focus(&refocus, cx);
+                        w.prevent_default();
+                    }
                     cx.stop_propagation();
                 }))
                 .into_any_element(),

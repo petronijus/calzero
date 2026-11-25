@@ -180,6 +180,9 @@ actions!(
         AskFollowing,
         AskAll,
         AskNotify,
+        AskNote,
+        AskNoteLeave,
+        AskTab,
         AskConfirm,
         AskCancel,
         DuplicateEvents,
@@ -289,7 +292,9 @@ fn key_bindings() -> Vec<KeyBinding> {
     let grid_or_list = Some("CalendarGrid || CalendarList");
     let accounts = Some(ACCOUNTS_CONTEXT);
     let zones = Some(ZONES_CONTEXT);
-    let ask = Some(ASK_CONTEXT);
+    // The question's letters, not while its note takes text; and the note.
+    let ask_keys = Some("EditAsk && !Input");
+    let ask_note = Some("EditAsk > Input");
     // The panel's own keys, never while one of its fields takes text.
     let panel_keys = Some("EventPanel && !Input");
     // Its single letters, not while a list is open in it; and that list's.
@@ -576,12 +581,20 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-alt-down", EventsLonger, grid),
         KeyBinding::new("alt-left", EventsDayEarlier, grid),
         KeyBinding::new("alt-right", EventsDayLater, grid),
-        KeyBinding::new("t", AskThis, ask),
-        KeyBinding::new("f", AskFollowing, ask),
-        KeyBinding::new("a", AskAll, ask),
-        KeyBinding::new("s", AskNotify, ask),
-        KeyBinding::new("enter", AskConfirm, ask),
-        KeyBinding::new("escape", AskCancel, ask),
+        KeyBinding::new("t", AskThis, ask_keys),
+        KeyBinding::new("f", AskFollowing, ask_keys),
+        KeyBinding::new("a", AskAll, ask_keys),
+        KeyBinding::new("s", AskNotify, ask_keys),
+        KeyBinding::new("n", AskNote, ask_keys),
+        KeyBinding::new("enter", AskConfirm, ask_keys),
+        KeyBinding::new("escape", AskCancel, ask_keys),
+        // The window's own Tab would leave the question for what is under it.
+        KeyBinding::new("tab", AskTab, ask_keys),
+        KeyBinding::new("shift-tab", AskTab, ask_keys),
+        KeyBinding::new("tab", AskTab, ask_note),
+        KeyBinding::new("shift-tab", AskTab, ask_note),
+        KeyBinding::new("enter", AskConfirm, ask_note),
+        KeyBinding::new("escape", AskNoteLeave, ask_note),
         KeyBinding::new("escape", CancelDraft, Some(NEW_EVENT_CONTEXT)),
         // The draft's time, from its title field: keys the field leaves
         // free (it takes Alt/Ctrl+←/→ for words).

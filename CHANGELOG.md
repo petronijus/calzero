@@ -10,6 +10,12 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Added
+
+- The question an answer to a series asks (this event or all of them) has a
+  field for a note: `N` goes to it, `Enter` answers with it, `Esc` goes back
+  to the choices.
+
 ## [0.10.1] - 2026-11-24
 
 ### Changed

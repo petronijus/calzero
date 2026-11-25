@@ -533,7 +533,8 @@ The two things that can sink the project are checked before anything else.
   the days shown as the user moves; `Esc` on the grid hides it.
 - [x] RSVP yes/no/maybe (+ note) from the panel, context menu and chords.
   `E Shift+Y/N/M` opens the panel at the note field and `Enter` sends the
-  answer with it; the right-click menu of an event names each command's
+  answer with it; the question a series asks (this event or all) has a
+  field for the note too (`N`); the right-click menu of an event names each command's
   key and does what the key does. Answers never e-mail anyone.
 - [x] Google Meet added to meetings; join from the panel and `Mod+J`;
   Meet/Zoom/Teams links recognised in location and description (also
