@@ -4714,12 +4714,12 @@ fn the_inbox_lists_invitations_and_asks_this_event_or_all_for_a_series(cx: &mut 
         h.commands.try_recv().is_err(),
         "nothing sent before the answer"
     );
-    h.keys("f");
+    h.keys("alt-f");
     assert_eq!(
         h.read(|v| v.ask.as_ref().map(|a| a.scope)),
         Some(super::ask::Scope::This)
     );
-    h.keys("a enter");
+    h.keys("alt-a enter");
     h.cx.run_until_parked();
     let w = next_write(&mut h);
     assert_eq!(w.event_id, "weekly", "the series' master");
@@ -4872,7 +4872,7 @@ fn this_event_of_a_series_is_answered_on_its_own_instance(cx: &mut TestAppContex
     h.cx.run_until_parked();
     h.keys("n");
     h.cx.run_until_parked();
-    h.keys("t enter");
+    h.keys("alt-t enter");
     h.cx.run_until_parked();
     let w = next_write(&mut h);
     assert_eq!(w.event_id, "weekly_20261119T090000Z", "the instance");
@@ -4939,69 +4939,65 @@ fn next_answer(h: &mut Harness) -> (String, Value) {
 }
 
 #[gpui::test]
-fn a_series_is_declined_with_the_note_of_the_question(cx: &mut TestAppContext) {
+fn a_series_is_declined_with_the_note_typed_at_once(cx: &mut TestAppContext) {
     let mut h = declining_a_series(cx);
-    h.keys("n");
-    h.cx.run_until_parked();
-    // The question's letters are text here.
+    // The letters of other questions are text here.
     h.cx.simulate_input("at a fair, sorry");
-    assert_eq!(
-        h.read(|v| v.ask.as_ref().map(|a| a.scope)),
-        Some(super::ask::Scope::This)
-    );
-    // Back to the choices, the text kept.
-    h.keys("escape a enter");
-    h.cx.run_until_parked();
+    let scope = |h: &mut Harness| h.read(|v| v.ask.as_ref().map(|a| a.scope));
+    assert_eq!(scope(&mut h), Some(super::ask::Scope::This));
+    h.keys("tab shift-tab down up alt-a alt-t");
+    assert_eq!(scope(&mut h), Some(super::ask::Scope::This));
+    h.keys("tab");
+    h.cx.simulate_input("!");
+    h.keys("enter");
     let (id, me) = next_answer(&mut h);
     assert_eq!(id, "weekly", "all events");
     assert_eq!(me["responseStatus"], "declined");
-    assert_eq!(me["comment"], "at a fair, sorry");
+    assert_eq!(me["comment"], "at a fair, sorry!");
 }
 
 #[gpui::test]
-fn enter_in_the_questions_note_answers_this_event(cx: &mut TestAppContext) {
+fn a_press_in_the_question_leaves_the_keyboard_in_its_note(cx: &mut TestAppContext) {
     let mut h = declining_a_series(cx);
-    let at = h.cx.debug_bounds("ask-note").expect("the field").center();
-    h.cx.simulate_click(at, gpui::Modifiers::none());
-    h.cx.simulate_input("ill");
+    for at in ["ask-all", "ask-note", "ask-this"] {
+        let at = h.cx.debug_bounds(at).expect("shown").center();
+        h.cx.simulate_click(at, gpui::Modifiers::none());
+        h.cx.simulate_input("x");
+    }
     h.keys("enter");
-    h.cx.run_until_parked();
     let (id, me) = next_answer(&mut h);
     assert_eq!(id, "weekly_20261119T090000Z");
-    assert_eq!(me["comment"], "ill");
+    assert_eq!(me["comment"], "xxx");
+}
+
+#[gpui::test]
+fn the_key_held_since_it_opened_the_question_is_no_text(cx: &mut TestAppContext) {
+    let mut h = declining_a_series(cx);
+    let press = |h: &mut Harness, held: bool| {
+        h.cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("n").expect("a key"),
+            is_held: held,
+            prefer_character_input: false,
+        });
+    };
+    press(&mut h, true);
+    press(&mut h, true);
+    let note = |h: &mut Harness| {
+        let field = h.read(|v| v.ask.as_ref().unwrap().note.clone().unwrap());
+        h.cx.update(|_, cx| field.read(cx).value().to_string())
+    };
+    assert_eq!(note(&mut h), "");
+    h.keys("n");
+    assert_eq!(note(&mut h), "n");
 }
 
 #[gpui::test]
 fn the_questions_note_left_empty_keeps_the_one_given_before(cx: &mut TestAppContext) {
     let mut h = declining_a_series(cx);
-    h.keys("n escape enter");
-    h.cx.run_until_parked();
+    h.keys("enter");
     let (_, me) = next_answer(&mut h);
     assert_eq!(me["responseStatus"], "declined");
     assert_eq!(me["comment"], "maybe late");
-}
-
-#[gpui::test]
-fn tab_stays_in_the_question(cx: &mut TestAppContext) {
-    let mut h = declining_a_series(cx);
-    h.keys("tab");
-    h.cx.simulate_input("ill");
-    h.keys("tab");
-    // On the choices: a letter chooses again.
-    h.keys("a tab shift-tab");
-    assert_eq!(
-        h.read(|v| v.ask.as_ref().map(|a| a.scope)),
-        Some(super::ask::Scope::All)
-    );
-    // A press on a choice takes the keyboard out of the note too.
-    h.keys("n");
-    let at = h.cx.debug_bounds("ask-all").expect("the choice").center();
-    h.cx.simulate_click(at, gpui::Modifiers::none());
-    h.keys("t enter");
-    h.cx.run_until_parked();
-    let (id, me) = next_answer(&mut h);
-    assert_eq!(id, "weekly_20261119T090000Z");
-    assert_eq!(me["comment"], "ill");
 }
 
 #[gpui::test]
@@ -5017,24 +5013,103 @@ fn a_note_typed_before_the_question_is_changed_or_emptied_in_it(cx: &mut TestApp
             });
         });
         h.cx.run_until_parked();
-        h.keys("n ctrl-a backspace");
+        h.keys("secondary-a backspace");
         h.cx.simulate_input(typed);
         h.keys("enter");
-        h.cx.run_until_parked();
         let (_, me) = next_answer(&mut h);
         assert_eq!(me.get("comment").and_then(Value::as_str), sent);
     }
 }
 
 #[gpui::test]
-fn escape_twice_drops_the_answer_and_its_note(cx: &mut TestAppContext) {
+fn a_no_takes_a_ready_made_note_by_its_key(cx: &mut TestAppContext) {
+    for (key, text) in super::ask::REASONS {
+        let mut h = declining_a_series(cx);
+        h.keys(&key.to_lowercase().replace('+', "-"));
+        h.keys("enter");
+        let (_, me) = next_answer(&mut h);
+        assert_eq!(me["comment"], text);
+    }
+    // Another one replaces it, the same one again takes it out (the note
+    // from before stays).
     let mut h = declining_a_series(cx);
-    h.keys("n");
+    h.keys("alt-v alt-p alt-p enter");
+    assert_eq!(next_answer(&mut h).1["comment"], "maybe late");
+    // A press does the same, and typing goes on after it.
+    let mut h = declining_a_series(cx);
+    let at = h.cx.debug_bounds("ask-reason-Alt+V").expect("it").center();
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.cx.simulate_input(" till Friday");
+    h.keys("enter");
+    assert_eq!(next_answer(&mut h).1["comment"], "Vacation till Friday");
+}
+
+#[gpui::test]
+fn a_yes_offers_no_ready_made_notes(cx: &mut TestAppContext) {
+    let mut h = declining_a_series(cx);
+    h.keys("escape y");
+    assert!(h.cx.debug_bounds("ask-reason-Alt+V").is_none());
+    h.keys("alt-v alt-s enter");
+    let (_, me) = next_answer(&mut h);
+    assert_eq!(me["responseStatus"], "accepted");
+    assert_eq!(me["comment"], "maybe late");
+}
+
+#[gpui::test]
+fn a_ready_made_note_taken_out_gives_back_what_it_replaced(cx: &mut TestAppContext) {
+    let mut h = declining_a_series(cx);
+    h.cx.simulate_input("my words");
+    h.keys("alt-v alt-p alt-p enter");
+    assert_eq!(next_answer(&mut h).1["comment"], "my words");
+}
+
+#[gpui::test]
+fn a_held_enter_does_not_answer_the_question_it_opened(cx: &mut TestAppContext) {
+    let mut h = declining_a_series(cx);
+    let held = gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("enter").expect("a key"),
+        is_held: true,
+        prefer_character_input: false,
+    };
+    h.cx.simulate_event(held);
+    assert!(h.read(|v| v.ask.is_some()));
+    assert!(h.commands.try_recv().is_err(), "nothing is sent");
+    // As an input method reports it: let go and pressed again at once.
+    let keystroke = gpui::Keystroke::parse("enter").expect("a key");
+    h.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: keystroke.clone(),
+    });
+    h.cx.simulate_event(gpui::KeyDownEvent {
+        keystroke,
+        is_held: false,
+        prefer_character_input: false,
+    });
+    assert!(h.read(|v| v.ask.is_some()));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    h.keys("enter");
+    assert!(h.read(|v| v.ask.is_none()));
+}
+
+#[gpui::test]
+fn a_click_beside_keeps_a_note_being_written(cx: &mut TestAppContext) {
+    let mut h = declining_a_series(cx);
+    h.cx.simulate_input("ill");
+    click_beside(&mut h);
+    assert!(h.read(|v| v.ask.is_some()));
+    h.keys("enter");
+    assert_eq!(next_answer(&mut h).1["comment"], "ill");
+    let mut h = declining_a_series(cx);
+    click_beside(&mut h);
+    assert!(h.read(|v| v.ask.is_none()));
+}
+
+#[gpui::test]
+fn escape_drops_the_answer_and_its_note(cx: &mut TestAppContext) {
+    let mut h = declining_a_series(cx);
     h.cx.simulate_input("ill");
     h.keys("escape");
-    assert!(h.read(|v| v.ask.is_some()), "back to the choices");
-    h.keys("escape");
     assert!(h.read(|v| v.ask.is_none() && v.inbox.is_some()));
+    assert!(h.commands.try_recv().is_err(), "nothing is sent");
 }
 
 #[gpui::test]

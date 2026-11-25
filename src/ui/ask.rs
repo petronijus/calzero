@@ -6,8 +6,10 @@
 //! switches the e-mail. A change made with `Ctrl` held skips the question
 //! (this event, nobody told).
 //!
-//! An answer to an invitation of a series has a field for a note too
-//! (`N`); `Enter` in it answers, `Esc` goes back to the choices.
+//! The question of an answer to an invitation of a series has a note, and
+//! the keyboard is in it: typing writes it, `Tab` or `↑`/`↓` switches which
+//! events (`Alt+T`, `Alt+A` pick), `Enter` answers. A "no" has ready-made
+//! notes too, each with its key ([`REASONS`]).
 //!
 //! "All events" moves the series' master by the same amount as the
 //! instance (and gives it the instance's new length); "this and
@@ -15,6 +17,8 @@
 //! there with the rest (`calzero::view::edit::cut_series`). Both read the
 //! master's stored version first, off the UI thread, and send `If-Match`
 //! with it.
+
+use std::time::{Duration, Instant};
 
 use calzero::event::{EventTime, OriginalStart};
 use calzero::google::write::{SendUpdates, new_event_id};
@@ -40,6 +44,18 @@ pub enum Scope {
     Following,
     All,
 }
+
+/// A key pressed again this soon after it was let go was held.
+const REPEAT_GAP: Duration = Duration::from_millis(15);
+
+/// The ready-made notes of a "no", by their keys.
+pub const REASONS: [(&str, &str); 5] = [
+    ("Alt+V", "Vacation"),
+    ("Alt+D", "Day off, sorry"),
+    ("Alt+P", "Parallel meeting"),
+    ("Alt+S", "Sick, sorry"),
+    ("Alt+C", "I can't manage"),
+];
 
 /// The change waiting for the answer.
 #[derive(Clone)]
@@ -81,8 +97,43 @@ pub struct Ask {
     pub detail: Option<String>,
     /// An answer's note.
     pub note: Option<Entity<InputState>>,
+    /// No key was pressed in the note yet: the repeats of the one held
+    /// since it opened the question are not text.
+    untouched: bool,
+    /// The key last let go, and when ([`Ask::repeats`]).
+    let_go: Option<(String, Instant)>,
+    /// The ready-made note in the note, and what it replaced.
+    reason: Option<(&'static str, String)>,
     pub focus: FocusHandle,
     pub(super) back: FocusHandle,
+}
+
+impl Ask {
+    /// Whether its note says something else than when it opened.
+    fn note_changed(&self, cx: &App) -> bool {
+        match (&self.asked, &self.note) {
+            (Asked::Answer(a), Some(note)) => {
+                note.read(cx).value() != a.note.as_deref().unwrap_or_default()
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a key down is one still held. An input method (fcitx5)
+    /// reports a held key as let go and pressed again at once, which no
+    /// hand does.
+    fn repeats(&self, e: &KeyDownEvent) -> bool {
+        e.is_held
+            || self
+                .let_go
+                .as_ref()
+                .is_some_and(|(key, at)| *key == e.keystroke.key && at.elapsed() < REPEAT_GAP)
+    }
+
+    /// A "no" to an invitation.
+    pub fn declines(&self) -> bool {
+        matches!(&self.asked, Asked::Answer(a) if a.response == "declined")
+    }
 }
 
 impl CalendarView {
@@ -184,6 +235,9 @@ impl CalendarView {
             notify: false,
             detail: None,
             note: None,
+            untouched: true,
+            let_go: None,
+            reason: None,
             focus,
             back,
         });
@@ -281,6 +335,9 @@ impl CalendarView {
             notify: false,
             detail,
             note: None,
+            untouched: true,
+            let_go: None,
+            reason: None,
             focus,
             back,
         });
@@ -289,7 +346,7 @@ impl CalendarView {
     }
 
     /// An answer to an invitation of a series: as Google Calendar asks,
-    /// for this event or all events (`T`/`A`; "this and following" is not
+    /// for this event or all events (`Alt+T`/`Alt+A`; "this and following" is not
     /// an answer Google keeps). Nobody is e-mailed either way.
     pub(super) fn ask_answer(
         &mut self,
@@ -307,7 +364,6 @@ impl CalendarView {
         let back = window
             .focused(cx)
             .unwrap_or_else(|| self.focus_to_return(window, cx));
-        window.focus(&focus, cx);
         let said = match response {
             "accepted" => "Going: yes",
             "declined" => "Going: no",
@@ -317,8 +373,13 @@ impl CalendarView {
         let field = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(note.clone().unwrap_or_default())
-                .placeholder("Add a note (empty keeps one given before)")
+                .placeholder(if note.is_some() {
+                    "No note"
+                } else {
+                    "Add a note (empty keeps one given before)"
+                })
         });
+        field.update(cx, |s, cx| s.focus(window, cx));
         self.ask = Some(Ask {
             asked: Asked::Answer(Box::new(Answering { o, response, note })),
             recurring: true,
@@ -328,6 +389,9 @@ impl CalendarView {
             notify: false,
             detail: Some(said.into()),
             note: Some(field),
+            untouched: true,
+            let_go: None,
+            reason: None,
             focus,
             back,
         });
@@ -372,6 +436,9 @@ impl CalendarView {
             notify: false,
             detail: None,
             note: None,
+            untouched: true,
+            let_go: None,
+            reason: None,
             focus,
             back,
         });
@@ -397,33 +464,52 @@ impl CalendarView {
         }
     }
 
-    /// `N`: the keyboard goes to the answer's note.
-    pub(super) fn ask_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(note) = self.ask.as_ref().and_then(|a| a.note.clone()) {
-            note.update(cx, |s, cx| s.focus(window, cx));
-            cx.notify();
-        }
-    }
-
-    /// `Esc` in the note: back to the choices, what is typed stays.
-    pub(super) fn ask_note_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ask) = &self.ask {
-            window.focus(&ask.focus, cx);
-            cx.notify();
-        }
-    }
-
-    /// `Tab`: between the choices and the note; it never leaves the
-    /// question.
-    pub(super) fn ask_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ask) = &self.ask else {
+    /// A ready-made note (its key in [`REASONS`]) goes into the note, in
+    /// place of what is there; the one that is there already gives way to
+    /// what it replaced.
+    /// Nothing is sent before `Enter`.
+    pub(super) fn ask_reason(
+        &mut self,
+        key: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ask) = self.ask.as_mut().filter(|a| a.declines()) else {
             return;
         };
-        if ask.focus.is_focused(window) {
-            self.ask_note(window, cx);
+        let (Some(note), Some((_, text))) =
+            (ask.note.clone(), REASONS.iter().find(|(k, _)| *k == key))
+        else {
+            return;
+        };
+        let now = note.read(cx).value().to_string();
+        // What an untouched ready-made note replaced, if one is there.
+        let before = ask
+            .reason
+            .take()
+            .filter(|(reason, _)| now == *reason)
+            .map(|(_, before)| before);
+        let new = if now.trim() == *text {
+            before.unwrap_or_default()
         } else {
-            self.ask_note_leave(window, cx);
-        }
+            ask.reason = Some((text, before.unwrap_or(now)));
+            (*text).to_owned()
+        };
+        note.update(cx, |s, cx| s.set_value(new, window, cx));
+        cx.notify();
+    }
+
+    /// `Tab`, `↑`, `↓` in an answer's question: the other choice. In any
+    /// question `Tab` never leaves it.
+    pub(super) fn ask_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(ask) = self.ask.as_ref().filter(|a| a.note.is_some()) else {
+            return;
+        };
+        let other = match ask.scope {
+            Scope::All => Scope::This,
+            _ => Scope::All,
+        };
+        self.ask_scope(other, cx);
     }
 
     /// `Esc`: the change is dropped; nothing was sent.
@@ -1050,6 +1136,31 @@ impl CalendarView {
         let mut panel = div()
             .key_context(ASK_CONTEXT)
             .track_focus(&ask.focus)
+            .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+                // `Enter` answers, unless it is still held since it opened
+                // the question.
+                if e.keystroke.key == "enter" && !e.keystroke.modifiers.modified() {
+                    cx.stop_propagation();
+                    if !v.ask.as_ref().is_some_and(|a| a.repeats(e)) {
+                        v.ask_confirm(w, cx);
+                    }
+                    return;
+                }
+                if let Some(ask) = &mut v.ask
+                    && ask.note.is_some()
+                {
+                    if !ask.repeats(e) {
+                        ask.untouched = false;
+                    } else if ask.untouched {
+                        cx.stop_propagation();
+                    }
+                }
+            }))
+            .capture_key_up(cx.listener(|v, e: &KeyUpEvent, _, _| {
+                if let Some(ask) = &mut v.ask {
+                    ask.let_go = Some((e.keystroke.key.clone(), Instant::now()));
+                }
+            }))
             .w(px(380.0))
             .p_3()
             .flex()
@@ -1069,15 +1180,21 @@ impl CalendarView {
                     .child("It repeats by a rule calzero cannot show instance by instance: this changes every event of it."),
             );
         }
+        // With the note under the keyboard the letters are its text.
+        let (this_key, all_key) = match ask.note {
+            Some(_) => ("Alt+T", "Alt+A"),
+            None => ("T", "A"),
+        };
         let answering = matches!(ask.asked, Asked::Answer(_));
         if ask.recurring {
             panel = panel
                 .child(div().text_color(p.muted).child("It repeats. Which events?"))
                 .child(
-                    choice("ask-this", "This event", "T", ask.scope == Scope::This).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|v, _, _, cx| v.ask_scope(Scope::This, cx)),
-                    ),
+                    choice("ask-this", "This event", this_key, ask.scope == Scope::This)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|v, _, _, cx| v.ask_scope(Scope::This, cx)),
+                        ),
                 )
                 .when(!answering, |e| {
                     e.child(
@@ -1094,22 +1211,42 @@ impl CalendarView {
                     )
                 })
                 .child(
-                    choice("ask-all", "All events", "A", ask.scope == Scope::All).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|v, _, _, cx| v.ask_scope(Scope::All, cx)),
-                    ),
+                    choice("ask-all", "All events", all_key, ask.scope == Scope::All)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|v, _, _, cx| v.ask_scope(Scope::All, cx)),
+                        ),
                 );
+        }
+        if let Some(note) = ask.note.as_ref().filter(|_| ask.declines()) {
+            let typed = note.read(cx).value().trim().to_owned();
+            panel = panel.child(div().flex().flex_wrap().gap_1().children(REASONS.map(
+                |(key, text)| {
+                    div()
+                        .debug_selector(move || format!("ask-reason-{key}"))
+                        .flex()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(style::RADIUS_PX))
+                        .border_1()
+                        .border_color(p.border)
+                        .cursor_pointer()
+                        .when(typed == text, |e| e.bg(p.selection))
+                        .child(text)
+                        .child(div().text_color(p.muted).child(key))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, _, w, cx| v.ask_reason(key, w, cx)),
+                        )
+                },
+            )));
         }
         if let Some(note) = &ask.note {
             panel = panel.child(
                 div()
                     .debug_selector(|| "ask-note".to_owned())
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .pr_2()
-                    .child(div().flex_1().child(Input::new(note)))
-                    .child(div().text_color(p.muted).child("N")),
+                    .child(Input::new(note)),
             );
         }
         if ask.guests {
@@ -1142,7 +1279,10 @@ impl CalendarView {
                     |v, w, cx| v.ask_confirm(w, cx),
                 )),
         );
-        let refocus = ask.focus.clone();
+        let refocus = match &ask.note {
+            Some(note) => note.focus_handle(cx),
+            None => ask.focus.clone(),
+        };
         // Over everything: the grid takes no press while it asks.
         Some(
             div()
@@ -1153,14 +1293,19 @@ impl CalendarView {
                 .justify_center()
                 .items_start()
                 .occlude()
-                // A press beside it drops the change, as `Esc` does.
+                // A press beside it drops the change, as `Esc` does, but not a
+                // note that is being written.
                 .on_mouse_down(
                     MouseButton::Left,
-                    widgets::press_beside(cx, |v, w, cx| v.ask_cancel(w, cx)),
+                    widgets::press_beside(cx, |v, w, cx| {
+                        if !v.ask.as_ref().is_some_and(|a| a.note_changed(cx)) {
+                            v.ask_cancel(w, cx);
+                        }
+                    }),
                 )
                 .child(panel.on_mouse_down(MouseButton::Left, move |_, w, cx| {
-                    // The note keeps a press on it; any other one brings
-                    // the keyboard back to the choices.
+                    // The note keeps a press on it; after any other one the
+                    // keyboard is in it still (or in the question).
                     if !w.default_prevented() {
                         w.focus(&refocus, cx);
                         w.prevent_default();

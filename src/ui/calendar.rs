@@ -1954,10 +1954,12 @@ impl CalendarView {
             .on_action(cx.listener(|v, _: &AskFollowing, _, cx| v.ask_scope(Scope::Following, cx)))
             .on_action(cx.listener(|v, _: &AskAll, _, cx| v.ask_scope(Scope::All, cx)))
             .on_action(cx.listener(|v, _: &AskNotify, _, cx| v.ask_toggle_notify(cx)))
-            .on_action(cx.listener(|v, _: &AskNote, w, cx| v.ask_note(w, cx)))
-            .on_action(cx.listener(|v, _: &AskTab, w, cx| v.ask_tab(w, cx)))
-            .on_action(cx.listener(|v, _: &AskNoteLeave, w, cx| v.ask_note_leave(w, cx)))
-            .on_action(cx.listener(|v, _: &AskConfirm, w, cx| v.ask_confirm(w, cx)))
+            .on_action(cx.listener(|v, _: &AskVacation, w, cx| v.ask_reason("Alt+V", w, cx)))
+            .on_action(cx.listener(|v, _: &AskDayOff, w, cx| v.ask_reason("Alt+D", w, cx)))
+            .on_action(cx.listener(|v, _: &AskParallel, w, cx| v.ask_reason("Alt+P", w, cx)))
+            .on_action(cx.listener(|v, _: &AskSick, w, cx| v.ask_reason("Alt+S", w, cx)))
+            .on_action(cx.listener(|v, _: &AskCannot, w, cx| v.ask_reason("Alt+C", w, cx)))
+            .on_action(cx.listener(|v, _: &AskTab, _, cx| v.ask_tab(cx)))
             .on_action(cx.listener(|v, _: &AskCancel, w, cx| v.ask_cancel(w, cx)))
             .on_action(cx.listener(|v, _: &OpenTimeZones, w, cx| v.open_zones(w, cx)))
             .on_action(cx.listener(|v, _: &ZonesUp, _, cx| v.zones_step(false, cx)))
@@ -2223,8 +2225,9 @@ impl CalendarView {
             .children(settings)
             .children(about)
             .children(inbox)
-            .children(ask)
             .children(commands_menu)
+            // The question is over everything: it has the keyboard.
+            .children(ask)
             .child(super::wheel::listener(&cx.entity()))
     }
 }

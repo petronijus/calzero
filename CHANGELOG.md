@@ -10,6 +10,18 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Added
+
+- Declining an event of a series offers ready-made notes: `Alt+V` vacation,
+  `Alt+D` day off, `Alt+P` parallel meeting, `Alt+S` sick, `Alt+C` can't
+  manage. They fill the note, which can be changed before `Enter`.
+
+### Changed
+
+- In the question an answer to a series asks, typing goes straight into the
+  note. `Tab` or `↑`/`↓` switches between this event and all events
+  (`Alt+T`, `Alt+A` pick one), where `T`, `A` and `N` did; `Esc` drops it.
+
 ## [0.11.0] - 2026-11-25
 
 ### Added
