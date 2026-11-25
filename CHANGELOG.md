@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-25
+
 ### Added
 
 - The question an answer to a series asks (this event or all of them) has a
