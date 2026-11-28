@@ -11,8 +11,9 @@ Project configuration lives in `.claude/` (committed). What it does for you:
   - writing OAuth secrets or token files, `Cargo.lock` and anything under
     `target/` is refused, from the shell too, and so is a shell command that
     prints key material;
-  - when you finish a turn with code changes, `just check` runs; if it
-    fails, you get the output and must fix it before stopping.
+  - when you finish a turn with code changes, `just check` runs; if it fails
+    — it runs in the background, so the reply is not held — you are woken
+    with the output in a turn of your own to fix it.
 - **Rules** (`.claude/rules/`) load when you read files under `src/`,
   `tests/`, `tools/dev/` or `.claude/hooks/`.
 
