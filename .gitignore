@@ -10,6 +10,9 @@ lefthook-local.yml
 .ruff_cache/
 __pycache__/
 
+# The private overlay: its own git repo (build environment, notes)
+/private/
+
 # Secrets never live in the repo (1Password + Secret Service keyring)
 .env
 .env.*

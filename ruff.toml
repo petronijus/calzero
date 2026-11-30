@@ -1,5 +1,5 @@
 # Python here is dev tooling only (tools/dev, .claude/hooks): standard
-# library, Python >= 3.9, the same rules as Pinkni.
+# library, Python >= 3.9, the same rules as the other projects of its owner.
 target-version = "py39"
 line-length = 120
 

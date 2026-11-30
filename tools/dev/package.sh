@@ -5,8 +5,8 @@
 # runs on a copy in packaging/arch/build/ (ignored by git) and the
 # committed PKGBUILD stays as it is. The package lands in packaging/arch/,
 # where the last two are kept.
-# The OAuth clients come from 1Password (with-oauth.sh); the PKGBUILD
-# refuses to build without them.
+# The OAuth clients come from the build environment (with-oauth.sh); the
+# PKGBUILD refuses to build without them.
 set -euo pipefail
 
 repo=$(git rev-parse --show-toplevel)

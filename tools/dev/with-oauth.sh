@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 # with-oauth.sh <command…> — runs a command (a cargo build or run) with the
-# Google OAuth clients in its environment, so `option_env!` compiles them
-# into calzero (src/auth.rs, OAuthClient::built_in), and the Mapy.com API
-# key for address suggestions (src/places.rs, places::API_KEY).
+# build's OAuth clients and API keys in its environment, so `option_env!`
+# compiles them into calzero. Every one is optional; a build without one
+# just lacks what it enables:
 #
-# The ids and secrets come from 1Password through `op-cache` and go
-# straight into the environment: never printed, never written to the repo.
-# A client whose 1Password item is missing is skipped with a note; that
-# build simply cannot sign that kind of account in. Without the Mapy.com
-# key the location field just suggests nothing.
+#   CALZERO_GOOGLE_CLIENT_ID, _SECRET          any Google account (src/auth.rs)
+#   CALZERO_GOOGLE_WORKSPACE_DOMAINS           a Workspace with an Internal app
+#   CALZERO_GOOGLE_WORKSPACE_NAME              how the accounts dialog names it
+#   CALZERO_GOOGLE_WORKSPACE_CLIENT_ID, _SECRET  that Internal app
+#   CALZERO_MAPY_API_KEY                       address suggestions (src/places.rs)
+#   CALZERO_MS_CLIENT_ID, CALZERO_MS_TENANT_ID Teams meetings (src/ms/auth.rs)
+#
+# They come from the environment the command runs in and, first, from a
+# build environment script if there is one: $CALZERO_BUILD_ENV, else
+# private/build-env.sh (the checkout's private overlay, never committed).
+# That script is sourced, so it can fetch secrets from a password manager
+# and export them; it must never print them. docs/development.md shows
+# how to make the Google clients.
 #
 # Cargo tracks the variables `option_env!` reads, so a changed or newly
 # available client rebuilds the crate by itself.
@@ -19,40 +27,23 @@ if [[ $# -eq 0 ]]; then
     exit 2
 fi
 
-if ! command -v op-cache >/dev/null 2>&1; then
-    echo "with-oauth: op-cache not found; building without OAuth clients" >&2
-    exec "$@"
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+env_script=${CALZERO_BUILD_ENV:-$repo/private/build-env.sh}
+if [[ -f $env_script ]]; then
+    # shellcheck source=/dev/null
+    source "$env_script"
+elif [[ -n ${CALZERO_BUILD_ENV:-} ]]; then
+    echo "with-oauth: CALZERO_BUILD_ENV names no file: $env_script" >&2
+    exit 2
 fi
 
-# <1Password item> <environment prefix>
-load_client() {
-    local item=$1 prefix=$2 id secret
-    if id=$(op-cache "$item" client_id 2>/dev/null) &&
-        secret=$(op-cache "$item" client_secret 2>/dev/null); then
-        export "${prefix}_CLIENT_ID=$id" "${prefix}_CLIENT_SECRET=$secret"
-    else
-        echo "with-oauth: no 1Password item \"$item\"; that account kind cannot sign in" >&2
-    fi
-}
-
-load_client "calzero Google OAuth (Acme)" CALZERO_GOOGLE_ACME
-load_client "calzero Google OAuth (personal)" CALZERO_GOOGLE_PERSONAL
-
-if key=$(op-cache "calzero Mapy.com API" credential 2>/dev/null) && [[ -n $key ]]; then
-    export CALZERO_MAPY_API_KEY="$key"
-else
-    echo "with-oauth: no 1Password item \"calzero Mapy.com API\"; no address suggestions" >&2
+missing() { [[ -z ${!1:-} || -z ${!2:-} ]]; }
+if missing CALZERO_GOOGLE_CLIENT_ID CALZERO_GOOGLE_CLIENT_SECRET; then
+    echo "with-oauth: no Google OAuth client (CALZERO_GOOGLE_CLIENT_ID/_SECRET); Google accounts cannot sign in" >&2
 fi
-
-# The Microsoft Entra app (client and tenant ids, not secrets) for signing an
-# Acme Microsoft 365 account in and creating Teams meetings through Graph
-# (src/ms/auth.rs). Without it calzero offers no Teams conferencing.
-if id=$(op-cache "calzero Microsoft Entra app" client_id 2>/dev/null) &&
-    tenant=$(op-cache "calzero Microsoft Entra app" tenant_id 2>/dev/null) &&
-    [[ -n $id && -n $tenant ]]; then
-    export CALZERO_MS_CLIENT_ID="$id" CALZERO_MS_TENANT_ID="$tenant"
-else
-    echo "with-oauth: no 1Password item \"calzero Microsoft Entra app\"; no Teams conferencing" >&2
+if [[ -n ${CALZERO_GOOGLE_WORKSPACE_DOMAINS:-} ]] &&
+    missing CALZERO_GOOGLE_WORKSPACE_CLIENT_ID CALZERO_GOOGLE_WORKSPACE_CLIENT_SECRET; then
+    echo "with-oauth: a Workspace without its OAuth client (CALZERO_GOOGLE_WORKSPACE_CLIENT_ID/_SECRET); its accounts cannot sign in" >&2
 fi
 
 exec "$@"

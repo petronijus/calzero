@@ -52,9 +52,9 @@ ci: check build && prune-release
 
 # ── everyday ─────────────────────────────────────────────────────────────
 
-# Optimised build (target/release/calzero)
+# Optimised build (target/release/calzero), OAuth clients from the build environment
 build:
-    cargo build --locked --release
+    tools/dev/with-oauth.sh cargo build --locked --release
 
 # Remove from target/debug what the current build does not use (after every check)
 prune:
@@ -66,12 +66,12 @@ prune:
 prune-release:
     tools/dev/prune-target.py target/release "cargo build --locked --release"
 
-# Run the app (debug build, OAuth clients from 1Password); arguments go to calzero
+# Run the app (debug build, OAuth clients from the build environment); arguments go to calzero
 run *args:
     tools/dev/with-oauth.sh cargo run --locked -- {{args}}
 
-# Sign a real Google account in (phase 0 spike); kind: acme or personal
-sign-in-spike kind="acme":
+# Sign a real Google account in (phase 0 spike); kind: google or workspace
+sign-in-spike kind="google":
     tools/dev/with-oauth.sh cargo run --locked --example sign_in_spike -- {{kind}}
 
 # Sync signed-in accounts into the local store (phase 1 spike); no e-mails = every stored account
@@ -92,7 +92,7 @@ reminders-spike email calendar:
 
 # ── desktop ──────────────────────────────────────────────────────────────
 
-# Build the Arch package from this checkout, OAuth clients from 1Password (packaging/arch); version from the last release tag
+# Build the Arch package from this checkout, OAuth clients from the build environment (packaging/arch); version from the last release tag
 package:
     tools/dev/package.sh
     tools/dev/prune-target.py target/dist
