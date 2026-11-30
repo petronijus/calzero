@@ -10,6 +10,13 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Changed
+
+- calzero has its own icon (`assets/icon/calzero.svg`): a zero that is a
+  dial, with the red dot of the now line. The package installs it into the
+  hicolor theme (SVG and PNGs from 16 to 512 px), the desktop entry names
+  it, and the About dialog shows it.
+
 ## [0.14.0] - 2026-11-30
 
 ### Changed

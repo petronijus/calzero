@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- calzero's icon: a zero that is a dial, and the red "now" dot the
+       time grid draws on its now line. -->
+  <rect x="32" y="32" width="448" height="448" rx="104" fill="#fcfcfc"/>
+  <rect x="32.5" y="32.5" width="447" height="447" rx="103.5" fill="none" stroke="#000" stroke-opacity=".12"/>
+  <circle cx="256" cy="256" r="122" fill="none" stroke="#1f1f1f" stroke-width="48"/>
+  <circle cx="342.3" cy="169.7" r="40" fill="#fcfcfc"/>
+  <circle cx="342.3" cy="169.7" r="30" fill="#df2020"/>
+</svg>

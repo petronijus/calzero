@@ -61,6 +61,8 @@ pub const RADIUS_RAISED_PX: f32 = 8.0;
 pub const CONTROL_PX: f32 = 22.0;
 /// A calendar's or an event's colour in a list.
 pub const DOT_PX: f32 = 10.0;
+/// The app's own icon where calzero names itself (About).
+pub const APP_ICON_PX: f32 = 40.0;
 
 pub const LINE_PX: f32 = 16.0;
 

@@ -7690,3 +7690,12 @@ fn a_click_beside_the_question_drops_it_and_sends_nothing(cx: &mut TestAppContex
     assert!(h.read(|v| v.ask.is_none()));
     assert!(h.commands.try_recv().is_err(), "nothing is sent");
 }
+
+#[gpui::test]
+fn about_shows_the_app_icon(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    assert!(h.cx.debug_bounds("about-icon").is_none(), "no dialog yet");
+    h.keys("ctrl-shift-i");
+    let icon = h.cx.debug_bounds("about-icon").expect("the icon in About");
+    assert_eq!(f32::from(icon.size.width), super::style::APP_ICON_PX);
+}

@@ -2,6 +2,8 @@
 //! its version, the commit and date it was built from (`version`) — and
 //! where it keeps its data. `Esc` closes it.
 
+use std::sync::{Arc, OnceLock};
+
 use calzero::version;
 use gpui_kit::*;
 
@@ -11,6 +13,18 @@ use super::widgets;
 
 /// The key context of the dialog.
 pub const ABOUT_CONTEXT: &str = "About";
+
+/// The app's icon (`assets/icon/calzero.svg`, the one the package installs).
+fn icon() -> Arc<Image> {
+    static ICON: OnceLock<Arc<Image>> = OnceLock::new();
+    ICON.get_or_init(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Svg,
+            include_bytes!("../../assets/icon/calzero.svg").to_vec(),
+        ))
+    })
+    .clone()
+}
 
 /// The open dialog.
 pub struct AboutDialog {
@@ -73,20 +87,35 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                     .child(
                         div()
                             .flex()
-                            .items_baseline()
-                            .gap_2()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                img(icon())
+                                    .debug_selector(|| "about-icon".to_owned())
+                                    .flex_none()
+                                    .size(px(style::APP_ICON_PX)),
+                            )
                             .child(
                                 div()
-                                    .text_size(px(style::TEXT_TITLE_PX))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("calzero"),
-                            )
-                            .child(div().text_color(p.muted).child(build.version)),
-                    )
-                    .child(
-                        div().text_color(p.muted).child(
-                            "A keyboard-first Google Calendar client for the Linux desktop.",
-                        ),
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_baseline()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_size(px(style::TEXT_TITLE_PX))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("calzero"),
+                                            )
+                                            .child(div().text_color(p.muted).child(build.version)),
+                                    )
+                                    .child(div().text_color(p.muted).child(
+                                        "A keyboard-first Google Calendar client for the Linux desktop.",
+                                    )),
+                            ),
                     )
                     .child(div().h(px(4.0)))
                     .child(row("Version", build.version.to_owned()))

@@ -1,6 +1,8 @@
 <div align="center">
 
-# 📅 calzero
+<img src="assets/icon/calzero.svg" width="96" height="96" alt="">
+
+# calzero
 
 ### A native, keyboard-first Google Calendar client for the Linux desktop.
 

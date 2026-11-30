@@ -23,7 +23,7 @@ pkgdesc="Keyboard-first Google Calendar client for the Linux desktop"
 arch=('x86_64' 'aarch64')
 license=('MIT OR Apache-2.0')
 depends=('vulkan-icd-loader' 'wayland' 'libxkbcommon' 'fontconfig' 'freetype2' 'libnotify' 'xdg-utils')
-makedepends=('cargo' 'git')
+makedepends=('cargo' 'git' 'librsvg')
 options=('!lto' '!debug')
 source=()
 
@@ -110,6 +110,14 @@ package() {
     install -Dm755 "$repo/target/dist/calzero" "$pkgdir/usr/bin/calzero"
     install -Dm644 "$repo/packaging/calzero.desktop" "$pkgdir/usr/share/applications/calzero.desktop"
     install -Dm644 "$repo/LICENSE-MIT" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
+    # The icon: the SVG for every size a theme scales, and PNGs rendered
+    # from it for the fixed sizes some launchers and bars only look up.
+    local icon="$repo/assets/icon/calzero.svg" icons="$pkgdir/usr/share/icons/hicolor" size
+    install -Dm644 "$icon" "$icons/scalable/apps/calzero.svg"
+    for size in 16 22 24 32 48 64 128 256 512; do
+        install -dm755 "$icons/${size}x${size}/apps"
+        rsvg-convert -w "$size" -h "$size" "$icon" -o "$icons/${size}x${size}/apps/calzero.png"
+    done
     # The Omarchy bar widget: linked into ~/.config/omarchy/plugins by the
     # user (`just install-bar-widget` does it), never placed there by pacman.
     local plugin="$repo/integrations/omarchy/petronijus.calzero"
