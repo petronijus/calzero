@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-11-30
+
 ### Changed
 
 - calzero has its own icon (`assets/icon/calzero.svg`): a zero that is a
