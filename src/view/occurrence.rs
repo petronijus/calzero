@@ -358,7 +358,7 @@ mod tests {
     use crate::calendar::CalendarEntry;
     use serde_json::{Value, json};
 
-    const ACCOUNT: &str = "petronijus@example.org";
+    const ACCOUNT: &str = "alex@example.com";
 
     fn ts(s: &str) -> Timestamp {
         s.parse().unwrap()

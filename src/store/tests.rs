@@ -2,7 +2,7 @@ use super::*;
 use jiff::civil::date;
 use serde_json::json;
 
-const ACCOUNT: &str = "petronijus@example.org";
+const ACCOUNT: &str = "alex@example.com";
 
 fn prague() -> TimeZone {
     TimeZone::get("Europe/Prague").unwrap()
@@ -404,7 +404,7 @@ fn data_path_follows_xdg_and_ignores_relative_paths() {
 fn accounts_are_idempotent_and_removing_one_forgets_its_data() {
     let (mut s, cal) = store();
     s.add_account(ACCOUNT).unwrap();
-    s.add_account("pat@example.com").unwrap();
+    s.add_account("alex.doe@work.example").unwrap();
     assert_eq!(s.accounts().unwrap().len(), 2);
     sync(
         &mut s,
@@ -418,6 +418,36 @@ fn accounts_are_idempotent_and_removing_one_forgets_its_data() {
     assert!(s.calendars().unwrap().is_empty());
     assert!(week(&s).is_empty());
     assert!(matches!(s.sync_token(cal), Err(Error::UnknownCalendar(_))));
+}
+
+#[test]
+fn an_accounts_client_is_kept_from_its_sign_in_and_changed_by_the_next() {
+    let (mut s, _) = store();
+    s.add_account(ACCOUNT).unwrap();
+    assert!(
+        s.account_clients().unwrap().is_empty(),
+        "not known before a sign-in"
+    );
+    let work = AccountClient {
+        kind: ClientKind::Workspace,
+        hosted_domain: Some("work.example".into()),
+    };
+    s.set_account_client("alex.doe@work.example", &work)
+        .unwrap();
+    let consumer = AccountClient {
+        kind: ClientKind::Google,
+        hosted_domain: None,
+    };
+    s.set_account_client(ACCOUNT, &consumer).unwrap();
+    assert_eq!(s.accounts().unwrap().len(), 2, "a sign-in adds the account");
+    let clients = s.account_clients().unwrap();
+    assert_eq!(clients["alex.doe@work.example"], work);
+    assert_eq!(clients[ACCOUNT], consumer);
+    s.set_account_client(ACCOUNT, &work).unwrap();
+    assert_eq!(s.account_clients().unwrap()[ACCOUNT], work);
+    // Adding it again (the poller does at every start) keeps it.
+    s.add_account(ACCOUNT).unwrap();
+    assert_eq!(s.account_clients().unwrap()[ACCOUNT], work);
 }
 
 #[test]

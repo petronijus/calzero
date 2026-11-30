@@ -11,7 +11,7 @@ use super::*;
 use crate::auth::{self, AccessToken};
 use crate::google::{Outgoing, Response, RetryPolicy, test_token};
 
-pub(super) const ACCOUNT: &str = "petronijus@example.org";
+pub(super) const ACCOUNT: &str = "alex@example.com";
 pub(super) const HOLIDAYS: &str = "cs.czech#holiday@group.v.calendar.google.com";
 
 /// One request the fake Google received.

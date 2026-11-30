@@ -10,6 +10,32 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Changed
+
+- Google account kinds: `Personal` and `Acme` (with a company domain compiled in)
+  became `Google` (any account) and an optional `Workspace`, configured at
+  build time. The accounts dialog offers "Workspace" only when a build names
+  one. Each account now keeps the client it signed in with and its Workspace
+  domain in the store (schema version 6), so it refreshes and signs in again
+  with that client whatever the build's Workspace says; an account signed in
+  before goes by its e-mail domain until its next sign-in. "Work accounts
+  only" for automatic Meet follows the stored Workspace domain.
+- Build variables renamed: `CALZERO_GOOGLE_PERSONAL_CLIENT_ID`/`_SECRET` ->
+  `CALZERO_GOOGLE_CLIENT_ID`/`_SECRET`; `CALZERO_GOOGLE_ACME_CLIENT_ID`/`_SECRET`
+  -> `CALZERO_GOOGLE_WORKSPACE_CLIENT_ID`/`_SECRET`. New:
+  `CALZERO_GOOGLE_WORKSPACE_DOMAINS` and `CALZERO_GOOGLE_WORKSPACE_NAME`.
+  `CALZERO_MAPY_API_KEY`, `CALZERO_MS_CLIENT_ID` and `CALZERO_MS_TENANT_ID`
+  are unchanged.
+- `tools/dev/with-oauth.sh` no longer reads a password manager: it takes the
+  variables from the environment and from `$CALZERO_BUILD_ENV` or
+  `private/build-env.sh`. `just sign-in-spike` takes `google|workspace`
+  (was `acme|personal`).
+- The repo is public: the research note on the replaced app moved out of
+  `docs/research/`, and `docs/development.md` explains how to build with
+  your own OAuth client.
+- Licensed under MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`); the
+  Arch package says so and installs the MIT text.
+
 ## [0.13.3] - 2026-11-25
 
 ### Added
@@ -196,8 +222,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
   address in the location opens as itself.
 - Address suggestions while a location is typed, from Mapy.com: `↑`/`↓`
   choose, `Enter` or a click puts the place in and saves it, `Esc` closes
-  the list. Only the typed text is sent; the build needs the
-  `calzero Mapy.com API` key in 1Password, without it nothing is suggested.
+  the list. Only the typed text is sent; the build needs a
+  Mapy.com key (`CALZERO_MAPY_API_KEY`), without it nothing is suggested.
 - Settings is a window of sections (General, Calendars, Notifications,
   Conferencing, Accounts, Shortcuts, About): `Tab` or `1`–`7` between
   them, `G S`, `G C`, `G N`, `G M` and the command menu straight to one.
@@ -206,7 +232,7 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
   meeting (Microsoft Graph) and puts its join link in the event — Join and
   the location button then open it. Google Meet stays the other choice.
   The Microsoft refresh token lives only in the keyring; the build needs
-  the `calzero Microsoft Entra app` ids in 1Password.
+  the Entra app's ids (`CALZERO_MS_CLIENT_ID`, `CALZERO_MS_TENANT_ID`).
 - Settings › Calendars: every account's calendars, each with whether it
   shows, its colour, the default calendar and its **default reminders**,
   typed as an event's (`10m, 1h email`, `none`) and saved at Google.
@@ -287,6 +313,6 @@ replaces, for a personal Google account and a Google Workspace account.
 
 - `Esc` closes the event card a click opened (the keyboard stays in the
   grid after a click); the next `Esc` lets go of the selection.
-- A package built without the OAuth clients (1Password locked) is refused
+- A package built without the OAuth clients (the secret store locked) is refused
   instead of installing over a working one.
 

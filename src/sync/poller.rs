@@ -22,6 +22,7 @@ use futures_lite::future;
 
 use super::schedule::{AccountState, Activity, PollConfig, Schedule, Target, Work};
 use super::{CalendarList, Error, PassOutcome, sync_calendar, sync_calendar_list};
+use crate::auth::AccountClient;
 use crate::event::EventTime;
 use crate::google::write::{Etag, SendUpdates};
 use crate::google::{ApiError, CalendarApi, Credentials, Transport};
@@ -51,10 +52,14 @@ fn asked_for_call(op: &WriteOp) -> bool {
 /// What the app tells the poller.
 pub enum Command<T, C> {
     /// Polls an account signed in with `api`; an account already polled
-    /// starts over with it (a new sign-in after a revoked one).
+    /// starts over with it (a new sign-in after a revoked one). `client`
+    /// is the client it just signed in with, kept in the store
+    /// (`Store::set_account_client`); `None` for an account signed in
+    /// before, polled again at start.
     AddAccount {
         email: String,
         api: CalendarApi<T, C>,
+        client: Option<AccountClient>,
     },
     /// Stops polling an account. Its data stays in the store.
     RemoveAccount {
@@ -315,8 +320,8 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
     async fn apply(&mut self, command: Command<T, C>, updates: &Sender<Update>) -> Result<(), ()> {
         let now = Instant::now();
         match command {
-            Command::AddAccount { email, api } => {
-                let calendars = match self.known_calendars(&email) {
+            Command::AddAccount { email, api, client } => {
+                let calendars = match self.known_calendars(&email, client.as_ref()) {
                     Ok(calendars) => calendars,
                     Err(error) => {
                         // Without the stored calendars the list read (due at
@@ -860,9 +865,17 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
     }
 
     /// The account's calendars the store already has, so polling starts
-    /// before the calendar list is read.
-    fn known_calendars(&mut self, email: &str) -> Result<Vec<(CalendarKey, String)>, Error> {
-        self.store.add_account(email)?;
+    /// before the calendar list is read; first the account itself, with
+    /// the client it signed in with when it just did.
+    fn known_calendars(
+        &mut self,
+        email: &str,
+        client: Option<&AccountClient>,
+    ) -> Result<Vec<(CalendarKey, String)>, Error> {
+        match client {
+            Some(client) => self.store.set_account_client(email, client)?,
+            None => self.store.add_account(email)?,
+        }
         Ok(self
             .store
             .calendars()?
@@ -1079,6 +1092,7 @@ mod tests {
             .send_blocking(Command::AddAccount {
                 email: ACCOUNT.into(),
                 api,
+                client: None,
             })
             .unwrap();
     }
@@ -1153,6 +1167,35 @@ mod tests {
                 other => panic!("unexpected request {other}"),
             }
         })
+    }
+
+    #[test]
+    fn an_account_that_just_signed_in_keeps_its_client_in_the_store() {
+        let dir =
+            std::env::temp_dir().join(format!("calzero-poller-client-{}", std::process::id()));
+        let path = dir.join("calzero.sqlite3");
+        let (commands, command_rx) = async_channel::unbounded();
+        let (update_tx, updates) = async_channel::unbounded();
+        let poller = Poller::new(Store::open(&path).unwrap(), config(), Activity::Focused);
+        let handle = thread::spawn(move || block_on(poller.run(command_rx, update_tx)));
+        let google = google(Arc::new(Mutex::new(true)));
+        let client = AccountClient {
+            kind: crate::auth::ClientKind::Workspace,
+            hosted_domain: Some("work.example".into()),
+        };
+        commands
+            .send_blocking(Command::AddAccount {
+                email: ACCOUNT.into(),
+                api: CalendarApi::new(Arc::clone(&google), FakeCredentials::default())
+                    .with_retry(RetryPolicy::IMMEDIATE),
+                client: Some(client.clone()),
+            })
+            .unwrap();
+        assert!(matches!(next(&updates), Update::Account { .. }));
+        stop(commands, handle);
+        let stored = Store::open(&path).unwrap().account_clients().unwrap();
+        assert_eq!(stored.get(ACCOUNT), Some(&client));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

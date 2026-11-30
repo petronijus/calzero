@@ -936,7 +936,7 @@ mod tests {
     fn avatars_calls_and_lengths_read_as_the_panel_shows_them() {
         assert_eq!(initials(Some("Felix Schmidt"), "f@x"), "FS");
         assert_eq!(initials(Some("Anna Marie Kutikova"), "a@x"), "AK");
-        assert_eq!(initials(None, "jana.novak@example.com"), "JN");
+        assert_eq!(initials(None, "jana.novak@work.example"), "JN");
         assert_eq!(initials(Some("  "), "pat@example.com"), "P");
         assert_eq!(initials(Some("František"), "f@x"), "F");
         assert_eq!(avatar_hue("A@x"), avatar_hue("a@x"));
@@ -1291,9 +1291,9 @@ mod tests {
     fn a_location_opens_its_call_its_page_or_the_map() {
         assert_eq!(location_link("  "), None);
         assert_eq!(
-            location_link("Svatovítská 579/16,\n Praha 6").as_deref(),
+            location_link("Václavské náměstí 846/1,\n Praha 1").as_deref(),
             Some(
-                "https://www.google.com/maps/search/?api=1&query=Svatov%C3%ADtsk%C3%A1+579%2F16%2C+Praha+6"
+                "https://www.google.com/maps/search/?api=1&query=V%C3%A1clavsk%C3%A9+n%C3%A1m%C4%9Bst%C3%AD+846%2F1%2C+Praha+1"
             )
         );
         assert_eq!(

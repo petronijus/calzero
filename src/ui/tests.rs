@@ -10,13 +10,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_channel::Receiver;
 use calzero::account::SignedIn;
-use calzero::auth::{ClientKind, OAuthClient};
+use calzero::auth::{ClientKind, OAuthClient, Workspace};
 use calzero::calendar::CalendarEntry;
 use calzero::secrets::RefreshToken;
 use calzero::store::{CalendarKey, Store};
 use calzero::sync::poller::Update;
 use calzero::sync::schedule::AccountState;
-use calzero::view::accounts::{Message, Phase};
+use calzero::view::accounts::{Message, Phase, Row};
 use calzero::view::color::CALENDAR_PALETTE;
 use calzero::view::period::ViewKind;
 use calzero::view::prefs::Prefs;
@@ -121,7 +121,15 @@ impl AccountOps for FakeAccounts {
                 }
                 Ok(SignedIn {
                     email: NEW.into(),
-                    client: OAuthClient::new(kind, "id", "secret"),
+                    hosted_domain: None,
+                    client: match kind {
+                        ClientKind::Google => OAuthClient::new("id", "secret"),
+                        ClientKind::Workspace => OAuthClient::for_workspace(
+                            Workspace::parse(None, "work.example").expect("a domain"),
+                            "id",
+                            "secret",
+                        ),
+                    },
                     refresh: RefreshToken::new("refresh"),
                     missing_scopes: Vec::new(),
                 })
@@ -159,7 +167,7 @@ struct FakeMs {
 impl Default for FakeMs {
     fn default() -> Self {
         Self {
-            account: "pat@example.com".into(),
+            account: "alex@work.example".into(),
             join_url: "https://teams.microsoft.com/l/meetup-join/xyz".into(),
             configured: true,
             meetings: RefCell::new(Vec::new()),
@@ -585,16 +593,22 @@ fn the_accounts_dialog_opens_and_gives_the_keyboard_back(cx: &mut TestAppContext
 #[gpui::test]
 fn an_account_is_added_from_the_dialog(cx: &mut TestAppContext) {
     let mut h = open(cx);
-    // ME, then "Add: personal", "Add: Acme".
+    // ME, then "Add: Google account" (and the Workspace's, with one).
     h.keys("a down enter");
-    assert_eq!(
-        *h.accounts.sign_ins.borrow(),
-        [(ClientKind::Personal, None)]
-    );
-    let Ok(Command::AddAccount { email, .. }) = h.commands.try_recv() else {
+    assert_eq!(*h.accounts.sign_ins.borrow(), [(ClientKind::Google, None)]);
+    let Ok(Command::AddAccount { email, client, .. }) = h.commands.try_recv() else {
         panic!("the new account was not handed to the poller");
     };
     assert_eq!(email, NEW);
+    let signed_with = calzero::auth::AccountClient {
+        kind: ClientKind::Google,
+        hosted_domain: None,
+    };
+    assert_eq!(client.as_ref(), Some(&signed_with), "kept with the account");
+    assert_eq!(
+        h.read(|v| v.status.account_clients.get(NEW).cloned()),
+        Some(signed_with)
+    );
     assert_eq!(
         h.read(|v| v.status.account_order.clone()),
         [ME.to_owned(), NEW.to_owned()]
@@ -603,6 +617,23 @@ fn an_account_is_added_from_the_dialog(cx: &mut TestAppContext) {
         message(&mut h),
         Some(Message::Done(format!("{NEW} signed in")))
     );
+}
+
+#[gpui::test]
+fn a_build_without_a_workspace_offers_one_google_sign_in(cx: &mut TestAppContext) {
+    // The tests build without CALZERO_GOOGLE_WORKSPACE_*, as anybody's
+    // build without the private overlay: one "add" row, any Google account.
+    if calzero::auth::Workspace::built_in().is_some() {
+        return;
+    }
+    let mut h = open(cx);
+    h.keys("a");
+    let adds: Vec<_> = h
+        .read(|v| v.account_rows())
+        .into_iter()
+        .filter(|r| matches!(r, Row::Add(_)))
+        .collect();
+    assert_eq!(adds, [Row::Add(ClientKind::Google)]);
 }
 
 #[gpui::test]
@@ -622,7 +653,7 @@ fn an_account_that_must_sign_in_again_does_so_with_its_own_name(cx: &mut TestApp
     h.keys("a enter");
     assert_eq!(
         *h.accounts.sign_ins.borrow(),
-        [(ClientKind::Personal, Some(ME.to_owned()))]
+        [(ClientKind::Google, Some(ME.to_owned()))]
     );
 }
 
@@ -1181,7 +1212,7 @@ fn dialog_rows_are_selected_with_the_mouse(cx: &mut TestAppContext) {
     click(&mut h, "account-row-1");
     assert_eq!(
         *h.accounts.sign_ins.borrow(),
-        [(ClientKind::Personal, None)],
+        [(ClientKind::Google, None)],
         "an add row acts on a click"
     );
 }
@@ -1563,7 +1594,7 @@ const JOIN: &str = "https://teams.microsoft.com/l/meetup-join/xyz";
 fn a_new_event_with_teams_goes_out_with_its_link(cx: &mut TestAppContext) {
     let mut h = open(cx);
     h.activate();
-    let ms = with_teams(&mut h, FakeMs::default(), Some("pat@example.com"));
+    let ms = with_teams(&mut h, FakeMs::default(), Some("alex@work.example"));
     h.keys("c");
     h.cx.simulate_input("Sync");
     let location = h.read(|v| v.draft.as_ref().unwrap().location.clone());
@@ -1584,7 +1615,7 @@ fn a_new_event_with_teams_goes_out_with_its_link(cx: &mut TestAppContext) {
     assert!(b.get("conferenceData").is_none());
     assert_eq!(
         *ms.meetings.borrow(),
-        [("pat@example.com".to_owned(), "Sync".to_owned())]
+        [("alex@work.example".to_owned(), "Sync".to_owned())]
     );
     assert_eq!(h.read(|v| v.pending.len()), 1);
     // Ctrl+Z takes back just that.
@@ -1598,7 +1629,7 @@ fn a_new_event_with_teams_goes_out_with_its_link(cx: &mut TestAppContext) {
 fn a_teams_meeting_is_made_only_after_the_question(cx: &mut TestAppContext) {
     let mut h = open(cx);
     h.activate();
-    let ms = with_teams(&mut h, FakeMs::default(), Some("pat@example.com"));
+    let ms = with_teams(&mut h, FakeMs::default(), Some("alex@work.example"));
     h.keys("c tab tab tab tab tab");
     h.cx.simulate_input("pat@example.com");
     h.keys("enter");
@@ -1631,7 +1662,7 @@ fn guests_bring_the_call_the_calendar_prefers(cx: &mut TestAppContext) {
     // Teams that nobody can make: Google Meet, so the event is not refused.
     with_teams(&mut h, FakeMs::default(), None);
     assert_eq!(with_guests(&mut h), Call::Meet);
-    with_teams(&mut h, FakeMs::default(), Some("pat@example.com"));
+    with_teams(&mut h, FakeMs::default(), Some("alex@work.example"));
     assert_eq!(with_guests(&mut h), Call::Teams);
     h.cx.update(|_, cx| h.view.update(cx, |v, _| v.prefs.call_provider = room));
     assert_eq!(with_guests(&mut h), Call::from(room));
@@ -1662,7 +1693,7 @@ fn a_quick_add_whose_teams_meeting_fails_comes_back(cx: &mut TestAppContext) {
         refuses: Some("not allowed".into()),
         ..FakeMs::default()
     };
-    with_teams(&mut h, refusing, Some("pat@example.com"));
+    with_teams(&mut h, refusing, Some("alex@work.example"));
     const TEXT: &str = "Sync w/ anna fri 10";
     h.keys("q");
     h.cx.run_until_parked();
@@ -1690,7 +1721,7 @@ fn no_teams_meeting_no_event_and_the_form_comes_back(cx: &mut TestAppContext) {
         refuses: Some("not allowed".into()),
         ..FakeMs::default()
     };
-    with_teams(&mut h, refusing, Some("pat@example.com"));
+    with_teams(&mut h, refusing, Some("alex@work.example"));
     h.keys("c");
     h.cx.simulate_input("Sync");
     h.keys("alt-j ctrl-enter");
@@ -1712,7 +1743,7 @@ fn no_teams_meeting_no_event_and_the_form_comes_back(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_sync_stopping_while_a_teams_meeting_is_made_sends_nothing(cx: &mut TestAppContext) {
     let mut h = open(cx);
-    with_teams(&mut h, FakeMs::default(), Some("pat@example.com"));
+    with_teams(&mut h, FakeMs::default(), Some("alex@work.example"));
     h.keys("c");
     h.cx.simulate_input("Sync");
     h.keys("alt-j");
@@ -1736,7 +1767,7 @@ fn waiting_for_teams(h: &mut Harness) -> async_channel::Sender<()> {
         held: Some(held),
         ..FakeMs::default()
     };
-    with_teams(h, ms, Some("pat@example.com"));
+    with_teams(h, ms, Some("alex@work.example"));
     h.keys("c");
     h.cx.simulate_input("Sync");
     h.keys("alt-j ctrl-enter");
@@ -6317,7 +6348,7 @@ fn e_j_with_teams_creates_a_meeting_and_puts_its_link_in(cx: &mut TestAppContext
     h.cx.update(|_, cx| {
         h.view.update(cx, |v, _| {
             v.prefs.call_provider = calzero::view::prefs::CallProvider::Teams;
-            v.set_microsoft(ops, Some("pat@example.com".into()));
+            v.set_microsoft(ops, Some("alex@work.example".into()));
         })
     });
     let mine = at_hour(&mut h, "2026-11-16", 9.5);
@@ -6334,7 +6365,7 @@ fn e_j_with_teams_creates_a_meeting_and_puts_its_link_in(cx: &mut TestAppContext
         "the Teams join link goes into the free location"
     );
     assert_eq!(ms.meetings.borrow().len(), 1, "one meeting made");
-    assert_eq!(ms.meetings.borrow()[0].0, "pat@example.com");
+    assert_eq!(ms.meetings.borrow()[0].0, "alex@work.example");
 }
 
 #[gpui::test]
@@ -6528,7 +6559,7 @@ fn a_calendar_and_an_account_prefer_their_own_call(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_call_for_a_whole_series_keeps_the_series_own_texts(cx: &mut TestAppContext) {
     let mut h = open(cx);
-    let ms = with_teams(&mut h, FakeMs::default(), Some("pat@example.com"));
+    let ms = with_teams(&mut h, FakeMs::default(), Some("alex@work.example"));
     let cal = h.keys[0];
     let mut weekly = timed(
         "weekly",
@@ -6583,7 +6614,7 @@ fn a_late_teams_meeting_never_undoes_a_newer_choice(cx: &mut TestAppContext) {
             held: Some(held),
             ..FakeMs::default()
         },
-        Some("pat@example.com"),
+        Some("alex@work.example"),
     );
     let mine = at_hour(&mut h, "2026-11-16", 9.5);
     h.cx.simulate_click(mine, gpui::Modifiers::none());
@@ -6663,7 +6694,7 @@ fn a_late_teams_meeting_of_a_deleted_series_is_dropped(cx: &mut TestAppContext) 
             held: Some(held),
             ..FakeMs::default()
         },
-        Some("pat@example.com"),
+        Some("alex@work.example"),
     );
     let cal = h.keys[0];
     let mut weekly = timed(
@@ -6700,11 +6731,11 @@ fn connecting_microsoft_in_settings_remembers_the_account(cx: &mut TestAppContex
     h.cx.run_until_parked();
     assert_eq!(
         h.read(|v| v.microsoft.clone()),
-        Some("pat@example.com".into())
+        Some("alex@work.example".into())
     );
     assert_eq!(
         h.setting("conferencing.microsoft_account").as_deref(),
-        Some("pat@example.com"),
+        Some("alex@work.example"),
         "and it is stored for next time"
     );
     // Enter again disconnects it.

@@ -14,10 +14,11 @@
 //!
 //! Prints each step's outcome; never a token.
 
-use calzero::auth::{ClientKind, OAuthClient};
+use calzero::auth::OAuthClient;
 use calzero::google::write::Etag;
 use calzero::google::{ApiError, GoogleCalendar};
 use calzero::secrets::TokenStore;
+use calzero::store::Store;
 use serde_json::{Value, json};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -65,11 +66,15 @@ fn defaults(entry: &Value) -> Value {
 
 async fn run(email: &str, calendar: &str) -> Result<(), BoxError> {
     let keyring = TokenStore::connect().await?;
+    // The client each account signed in with, as the app's store keeps it.
+    let known = Store::open_read_only(&Store::default_path()?)
+        .and_then(|s| s.account_clients())
+        .unwrap_or_default();
     let refresh = keyring
         .load(email)
         .await?
         .ok_or("no refresh token for that account in the keyring")?;
-    let client = OAuthClient::built_in(ClientKind::for_account(email))?;
+    let client = OAuthClient::for_account(email, known.get(email).map(|c| c.kind))?;
     let mut api = GoogleCalendar::connect(client, refresh);
 
     let before = entry(&mut api, calendar).await?;

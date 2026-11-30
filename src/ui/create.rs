@@ -383,8 +383,8 @@ impl CalendarView {
             let auto = guests
                 && !has_call
                 && row.is_some_and(|r| {
-                    let work = calzero::auth::ClientKind::for_account(&r.account)
-                        == calzero::auth::ClientKind::Acme;
+                    let known = self.status.account_clients.get(&r.account);
+                    let work = calzero::auth::AccountClient::is_work(&r.account, known);
                     self.prefs.auto_meet.adds(work)
                 });
             if !auto {

@@ -165,7 +165,7 @@ mod tests {
     fn parses_an_entry() {
         let v = json!({
             "kind": "calendar#calendarListEntry", "etag": "\"e\"",
-            "id": "petronijus@example.org", "summary": "petronijus@example.org",
+            "id": "alex@example.com", "summary": "alex@example.com",
             "summaryOverride": "Personal", "timeZone": "Europe/Prague",
             "backgroundColor": "#9fe1e7", "foregroundColor": "#000000",
             "selected": true, "accessRole": "owner", "primary": true,
@@ -183,7 +183,10 @@ mod tests {
         let entry = |id: &str| {
             CalendarEntry::from_google(json!({"id": id, "accessRole": "reader"})).unwrap()
         };
-        assert_eq!(entry("jana@example.com").person(), Some("jana@example.com"));
+        assert_eq!(
+            entry("jana@work.example").person(),
+            Some("jana@work.example")
+        );
         for id in [
             "c_0123abc@group.calendar.google.com",
             "cs.czech#holiday@group.v.calendar.google.com",

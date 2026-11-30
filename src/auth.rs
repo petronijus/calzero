@@ -9,13 +9,17 @@
 //! ([`crate::secrets::TokenStore`]); access tokens live only in memory.
 //!
 //! Each account kind has its own OAuth client (docs/PLAN.md, Decisions):
-//! the Acme Workspace only admits its own internal app. The clients'
-//! ids and secrets are compiled in from the build environment (see
-//! [`OAuthClient::built_in`]); a desktop client's secret is not
-//! confidential to Google, but it never enters the repository.
+//! one for any Google account and, optionally, one for a Google Workspace
+//! that only admits its own Internal app. The clients' ids and secrets and
+//! the Workspace's domains are compiled in from the build environment (see
+//! [`OAuthClient::built_in`] and [`Workspace::built_in`]); a desktop
+//! client's secret is not confidential to Google, but it never enters the
+//! repository.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::io;
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use base64::Engine;
@@ -45,52 +49,169 @@ pub const SCOPES: [&str; 6] = [
     "https://www.googleapis.com/auth/directory.readonly",
 ];
 
-/// The Acme Google Workspace domain.
-const ACME_DOMAIN: &str = "example.com";
-
 /// An access token counts as expired this long before Google's expiry, so a
 /// request started with it does not race the deadline.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 
+/// A Google Workspace this build has an OAuth client of its own for: an
+/// Internal app in the Workspace's organisation, which signs in that
+/// organisation's accounts and nobody else's. Workspaces that admit
+/// External apps need none; their accounts sign in as any Google account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workspace {
+    /// How the accounts dialog names it ("Add: Example Workspace account").
+    name: String,
+    /// The organisation's domains, lowercase; the first goes to Google's
+    /// account chooser.
+    domains: Vec<String>,
+}
+
+impl Workspace {
+    /// A Workspace of `domains` (comma- or space-separated), shown as
+    /// `name`, or as its first domain without one. `None` without a domain.
+    pub fn parse(name: Option<&str>, domains: &str) -> Option<Self> {
+        let domains: Vec<String> = domains
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .map(|d| d.trim().trim_start_matches('@').to_ascii_lowercase())
+            .filter(|d| !d.is_empty())
+            .collect();
+        let first = domains.first()?.clone();
+        let name = name
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map_or(first, str::to_owned);
+        Some(Self { name, domains })
+    }
+
+    /// The Workspace compiled into this build, from the environment at
+    /// build time: `CALZERO_GOOGLE_WORKSPACE_DOMAINS` and, optionally,
+    /// `CALZERO_GOOGLE_WORKSPACE_NAME`. `None` in a build without one.
+    pub fn built_in() -> Option<&'static Workspace> {
+        static BUILT_IN: LazyLock<Option<Workspace>> = LazyLock::new(|| {
+            Workspace::parse(
+                option_env!("CALZERO_GOOGLE_WORKSPACE_NAME"),
+                option_env!("CALZERO_GOOGLE_WORKSPACE_DOMAINS")?,
+            )
+        });
+        BUILT_IN.as_ref()
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The domain Google's account chooser is narrowed to.
+    pub fn primary_domain(&self) -> &str {
+        &self.domains[0]
+    }
+
+    /// Whether the Workspace's ID token claim `hd` is one of its domains.
+    pub fn has_domain(&self, domain: &str) -> bool {
+        self.domains.iter().any(|d| d.eq_ignore_ascii_case(domain))
+    }
+
+    /// Whether an e-mail address is in one of the Workspace's domains.
+    pub fn has_account(&self, email: &str) -> bool {
+        email
+            .rsplit_once('@')
+            .is_some_and(|(_, domain)| self.has_domain(domain))
+    }
+}
+
 /// Which Google Cloud OAuth client signs an account in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ClientKind {
-    /// Any consumer Google account (`my-apps` project, External).
-    Personal,
-    /// Accounts of the Acme Workspace (Internal app in its organisation).
-    Acme,
+    /// Any Google account: a consumer one, or one of a Workspace that
+    /// admits External apps.
+    Google,
+    /// An account of the build's [`Workspace`], through its Internal app.
+    Workspace,
 }
 
 impl ClientKind {
-    pub const ALL: [ClientKind; 2] = [ClientKind::Personal, ClientKind::Acme];
+    /// The kinds of account this build can add: any Google account, and
+    /// the Workspace's when the build has one.
+    pub fn offered() -> Vec<ClientKind> {
+        Self::offered_with(Workspace::built_in())
+    }
 
-    /// The client an existing account signs in with again.
+    pub fn offered_with(workspace: Option<&Workspace>) -> Vec<ClientKind> {
+        let mut kinds = vec![ClientKind::Google];
+        kinds.extend(workspace.map(|_| ClientKind::Workspace));
+        kinds
+    }
+
+    /// The name it is kept under in the store.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ClientKind::Google => "google",
+            ClientKind::Workspace => "workspace",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "google" => Some(ClientKind::Google),
+            "workspace" => Some(ClientKind::Workspace),
+            _ => None,
+        }
+    }
+
+    /// The client an existing account signs in with again: the one it
+    /// last signed in with (`known`, from the store), else the one its
+    /// e-mail domain says ([`ClientKind::for_account`]; accounts from
+    /// before the store kept it).
+    pub fn for_known_account(email: &str, known: Option<ClientKind>) -> Self {
+        known.unwrap_or_else(|| Self::for_account(email))
+    }
+
+    /// The client an account's e-mail domain says: the build's Workspace's
+    /// for its domains, else any account's.
     pub fn for_account(email: &str) -> Self {
-        match email.rsplit_once('@') {
-            Some((_, domain)) if domain.eq_ignore_ascii_case(ACME_DOMAIN) => ClientKind::Acme,
-            _ => ClientKind::Personal,
+        Self::for_account_with(email, Workspace::built_in())
+    }
+
+    pub fn for_account_with(email: &str, workspace: Option<&Workspace>) -> Self {
+        match workspace {
+            Some(w) if w.has_account(email) => ClientKind::Workspace,
+            _ => ClientKind::Google,
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            ClientKind::Personal => "Personal Google account",
-            ClientKind::Acme => "Acme Workspace account",
+    pub fn label(self) -> Cow<'static, str> {
+        match (self, Workspace::built_in()) {
+            (ClientKind::Google, _) => "Google account".into(),
+            (ClientKind::Workspace, Some(w)) => format!("{} Workspace account", w.name).into(),
+            (ClientKind::Workspace, None) => "Workspace account".into(),
         }
     }
+}
 
-    /// The Workspace domain an account of this kind must belong to.
-    pub fn hosted_domain(self) -> Option<&'static str> {
-        match self {
-            ClientKind::Personal => None,
-            ClientKind::Acme => Some(ACME_DOMAIN),
+/// What an account last signed in with, kept with it in the store: the
+/// client its refresh token belongs to (a token refreshes only with the
+/// client that got it), and its Workspace domain (the ID token's `hd`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountClient {
+    pub kind: ClientKind,
+    /// `None` for a consumer account.
+    pub hosted_domain: Option<String>,
+}
+
+impl AccountClient {
+    /// Whether an account is a work (Workspace) one: it has a Workspace
+    /// domain, or signed in with a Workspace's client. Without `known`, as
+    /// its e-mail domain says.
+    pub fn is_work(email: &str, known: Option<&AccountClient>) -> bool {
+        match known {
+            Some(c) => c.hosted_domain.is_some() || c.kind == ClientKind::Workspace,
+            None => ClientKind::for_account(email) == ClientKind::Workspace,
         }
     }
 }
 
 impl fmt::Display for ClientKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.label())
+        f.write_str(&self.label())
     }
 }
 
@@ -98,46 +219,74 @@ impl fmt::Display for ClientKind {
 /// secret.
 #[derive(Clone)]
 pub struct OAuthClient {
-    kind: ClientKind,
+    /// `Some` for a Workspace's Internal app: only its accounts sign in.
+    workspace: Option<Workspace>,
     id: String,
     secret: String,
 }
 
 impl OAuthClient {
-    pub fn new(kind: ClientKind, id: impl Into<String>, secret: impl Into<String>) -> Self {
+    /// A client for any Google account.
+    pub fn new(id: impl Into<String>, secret: impl Into<String>) -> Self {
         Self {
-            kind,
+            workspace: None,
+            id: id.into(),
+            secret: secret.into(),
+        }
+    }
+
+    /// A Workspace's Internal app, which signs in only its accounts.
+    pub fn for_workspace(
+        workspace: Workspace,
+        id: impl Into<String>,
+        secret: impl Into<String>,
+    ) -> Self {
+        Self {
+            workspace: Some(workspace),
             id: id.into(),
             secret: secret.into(),
         }
     }
 
     /// The client compiled into this build, from the environment at build
-    /// time (`tools/dev/with-oauth.sh` reads them from 1Password):
-    /// `CALZERO_GOOGLE_PERSONAL_CLIENT_ID` / `_SECRET` and
-    /// `CALZERO_GOOGLE_ACME_CLIENT_ID` / `_SECRET`. A build without them
-    /// still runs; it just cannot sign that kind of account in.
+    /// time (`tools/dev/with-oauth.sh`): `CALZERO_GOOGLE_CLIENT_ID` /
+    /// `_SECRET` for any account, `CALZERO_GOOGLE_WORKSPACE_CLIENT_ID` /
+    /// `_SECRET` with the [`Workspace`]'s domains for its accounts. A build
+    /// without them still runs; it just cannot sign that kind of account in.
     pub fn built_in(kind: ClientKind) -> Result<Self, Error> {
-        let (id, secret) = match kind {
-            ClientKind::Personal => (
-                option_env!("CALZERO_GOOGLE_PERSONAL_CLIENT_ID"),
-                option_env!("CALZERO_GOOGLE_PERSONAL_CLIENT_SECRET"),
-            ),
-            ClientKind::Acme => (
-                option_env!("CALZERO_GOOGLE_ACME_CLIENT_ID"),
-                option_env!("CALZERO_GOOGLE_ACME_CLIENT_SECRET"),
-            ),
+        let configured = |id: Option<&'static str>, secret: Option<&'static str>| match (id, secret)
+        {
+            (Some(id), Some(secret)) if !id.is_empty() && !secret.is_empty() => Some((id, secret)),
+            _ => None,
         };
-        match (id, secret) {
-            (Some(id), Some(secret)) if !id.is_empty() && !secret.is_empty() => {
-                Ok(Self::new(kind, id, secret))
-            }
-            _ => Err(Error::NotConfigured(kind)),
+        match kind {
+            ClientKind::Google => configured(
+                option_env!("CALZERO_GOOGLE_CLIENT_ID"),
+                option_env!("CALZERO_GOOGLE_CLIENT_SECRET"),
+            )
+            .map(|(id, secret)| Self::new(id, secret)),
+            ClientKind::Workspace => Workspace::built_in()
+                .zip(configured(
+                    option_env!("CALZERO_GOOGLE_WORKSPACE_CLIENT_ID"),
+                    option_env!("CALZERO_GOOGLE_WORKSPACE_CLIENT_SECRET"),
+                ))
+                .map(|(w, (id, secret))| Self::for_workspace(w.clone(), id, secret)),
         }
+        .ok_or(Error::NotConfigured(kind))
+    }
+
+    /// The build's client for an account signed in before: the kind it
+    /// signed in with when the store knows it (`known`, from
+    /// `Store::account_clients`), else as its e-mail domain says.
+    pub fn for_account(email: &str, known: Option<ClientKind>) -> Result<Self, Error> {
+        Self::built_in(ClientKind::for_known_account(email, known))
     }
 
     pub fn kind(&self) -> ClientKind {
-        self.kind
+        match self.workspace {
+            Some(_) => ClientKind::Workspace,
+            None => ClientKind::Google,
+        }
     }
 
     pub fn id(&self) -> &str {
@@ -148,7 +297,7 @@ impl OAuthClient {
 impl fmt::Debug for OAuthClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OAuthClient")
-            .field("kind", &self.kind)
+            .field("workspace", &self.workspace)
             .field("id", &self.id)
             .field("secret", &"<redacted>")
             .finish()
@@ -261,7 +410,7 @@ pub enum Error {
     /// `access_type=offline` and `prompt=consent`).
     NoRefreshToken,
     /// The account is not one this client is for (e.g. a consumer account
-    /// through the Acme client).
+    /// through a Workspace's client).
     WrongAccount { kind: ClientKind, email: String },
     /// Google's response could not be understood. The message never
     /// contains response values (they may be tokens).
@@ -445,12 +594,16 @@ async fn exchange_code(
     if reply.status != 200 {
         return Err(google_error(reply.status, &reply.body));
     }
-    tokens_from_response(client.kind, &reply.body, issued)
+    tokens_from_response(client, &reply.body, issued)
 }
 
 /// Turns the token endpoint's answer to a code exchange into [`Tokens`],
 /// checking what was granted and who signed in.
-fn tokens_from_response(kind: ClientKind, body: &str, issued: SystemTime) -> Result<Tokens, Error> {
+fn tokens_from_response(
+    client: &OAuthClient,
+    body: &str,
+    issued: SystemTime,
+) -> Result<Tokens, Error> {
     #[derive(Deserialize)]
     struct Exchanged {
         access_token: String,
@@ -478,11 +631,14 @@ fn tokens_from_response(kind: ClientKind, body: &str, issued: SystemTime) -> Res
         .id_token
         .ok_or_else(|| Error::BadResponse("no ID token".into()))?;
     let identity = identity_from_id_token(&id_token)?;
-    if let Some(domain) = kind.hosted_domain()
-        && identity.hosted_domain.as_deref() != Some(domain)
+    if let Some(workspace) = &client.workspace
+        && !identity
+            .hosted_domain
+            .as_deref()
+            .is_some_and(|hd| workspace.has_domain(hd))
     {
         return Err(Error::WrongAccount {
-            kind,
+            kind: client.kind(),
             email: identity.email,
         });
     }
@@ -588,9 +744,9 @@ fn authorization_url(
             .append_pair("login_hint", hint),
         None => query.append_pair("prompt", "select_account consent"),
     };
-    if let Some(domain) = client.kind.hosted_domain() {
+    if let Some(workspace) = &client.workspace {
         // Narrows Google's account chooser; the ID token is checked anyway.
-        query.append_pair("hd", domain);
+        query.append_pair("hd", workspace.primary_domain());
     }
     format!("{AUTH_ENDPOINT}?{}", query.finish())
 }
@@ -599,12 +755,17 @@ fn authorization_url(
 mod tests {
     use super::*;
 
+    const ID: &str = "test-client.apps.googleusercontent.com";
+
+    fn example() -> Workspace {
+        Workspace::parse(Some("Example"), "example.com, example.org").unwrap()
+    }
+
     fn test_client(kind: ClientKind) -> OAuthClient {
-        OAuthClient::new(
-            kind,
-            "test-client.apps.googleusercontent.com",
-            "test-secret",
-        )
+        match kind {
+            ClientKind::Google => OAuthClient::new(ID, "test-secret"),
+            ClientKind::Workspace => OAuthClient::for_workspace(example(), ID, "test-secret"),
+        }
     }
 
     fn jwt(claims: &str) -> String {
@@ -627,13 +788,13 @@ mod tests {
         .to_string()
     }
 
-    const ACME_CLAIMS: &str =
+    const WORKSPACE_CLAIMS: &str =
         r#"{"email":"someone@example.com","email_verified":true,"hd":"example.com"}"#;
 
     #[test]
     fn the_consent_url_asks_for_everything_and_never_carries_the_secret() {
         let url = authorization_url(
-            &test_client(ClientKind::Acme),
+            &test_client(ClientKind::Workspace),
             "http://127.0.0.1:4242",
             "CHALLENGE",
             "STATE",
@@ -662,9 +823,9 @@ mod tests {
     }
 
     #[test]
-    fn a_login_hint_skips_the_account_chooser_and_personal_has_no_domain() {
+    fn a_login_hint_skips_the_account_chooser_and_any_account_has_no_domain() {
         let url = authorization_url(
-            &test_client(ClientKind::Personal),
+            &test_client(ClientKind::Google),
             "http://127.0.0.1:1",
             "c",
             "s",
@@ -685,13 +846,16 @@ mod tests {
             format!("openid {SCOPE_CALENDAR} https://www.googleapis.com/auth/userinfo.email");
         let issued = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let tokens = tokens_from_response(
-            ClientKind::Acme,
-            &token_body(&scope, Some("1//refresh"), ACME_CLAIMS),
+            &test_client(ClientKind::Workspace),
+            &token_body(&scope, Some("1//refresh"), WORKSPACE_CLAIMS),
             issued,
         )
         .unwrap();
         assert_eq!(tokens.identity.email, "someone@example.com");
-        assert_eq!(tokens.identity.hosted_domain.as_deref(), Some("example.com"));
+        assert_eq!(
+            tokens.identity.hosted_domain.as_deref(),
+            Some("example.com")
+        );
         assert_eq!(tokens.refresh.expose(), "1//refresh");
         assert_eq!(tokens.access.expose(), "ya29.access");
         assert_eq!(
@@ -713,16 +877,16 @@ mod tests {
         let now = SystemTime::now();
         assert!(matches!(
             tokens_from_response(
-                ClientKind::Acme,
-                &token_body("openid email", Some("r"), ACME_CLAIMS),
+                &test_client(ClientKind::Workspace),
+                &token_body("openid email", Some("r"), WORKSPACE_CLAIMS),
                 now
             ),
             Err(Error::CalendarNotGranted)
         ));
         assert!(matches!(
             tokens_from_response(
-                ClientKind::Acme,
-                &token_body(SCOPE_CALENDAR, None, ACME_CLAIMS),
+                &test_client(ClientKind::Workspace),
+                &token_body(SCOPE_CALENDAR, None, WORKSPACE_CLAIMS),
                 now
             ),
             Err(Error::NoRefreshToken)
@@ -730,29 +894,34 @@ mod tests {
     }
 
     #[test]
-    fn the_acme_client_only_accepts_acme_accounts() {
+    fn a_workspace_client_only_accepts_its_own_accounts() {
         let consumer = r#"{"email":"someone@gmail.com","email_verified":true}"#;
-        let result = tokens_from_response(
-            ClientKind::Acme,
-            &token_body(SCOPE_CALENDAR, Some("r"), consumer),
-            SystemTime::now(),
-        );
-        assert!(matches!(
-            result,
-            Err(Error::WrongAccount {
-                kind: ClientKind::Acme,
-                ..
-            })
-        ));
-        // The personal client takes any account.
-        assert!(
+        let other = r#"{"email":"a@elsewhere.com","email_verified":true,"hd":"elsewhere.com"}"#;
+        let second = r#"{"email":"a@example.org","email_verified":true,"hd":"example.org"}"#;
+        let exchange = |kind, claims| {
             tokens_from_response(
-                ClientKind::Personal,
-                &token_body(SCOPE_CALENDAR, Some("r"), consumer),
-                SystemTime::now()
+                &test_client(kind),
+                &token_body(SCOPE_CALENDAR, Some("r"), claims),
+                SystemTime::now(),
             )
-            .is_ok()
+        };
+        for claims in [consumer, other] {
+            assert!(matches!(
+                exchange(ClientKind::Workspace, claims),
+                Err(Error::WrongAccount {
+                    kind: ClientKind::Workspace,
+                    ..
+                })
+            ));
+        }
+        assert!(
+            exchange(ClientKind::Workspace, second).is_ok(),
+            "any of its domains"
         );
+        // The client for any account takes any account.
+        for claims in [consumer, other, WORKSPACE_CLAIMS] {
+            assert!(exchange(ClientKind::Google, claims).is_ok());
+        }
     }
 
     #[test]
@@ -767,9 +936,10 @@ mod tests {
     #[test]
     fn parse_errors_never_quote_response_values() {
         let body = r#"{"access_token": 12345678, "expires_in": "ya29.secret-looking"}"#;
-        let message = tokens_from_response(ClientKind::Personal, body, SystemTime::now())
-            .unwrap_err()
-            .to_string();
+        let message =
+            tokens_from_response(&test_client(ClientKind::Google), body, SystemTime::now())
+                .unwrap_err()
+                .to_string();
         assert!(
             !message.contains("12345678") && !message.contains("ya29"),
             "{message}"
@@ -791,7 +961,7 @@ mod tests {
 
     #[test]
     fn secrets_never_show_up_in_debug_output() {
-        let client = test_client(ClientKind::Personal);
+        let client = test_client(ClientKind::Google);
         let access = AccessToken::new("ya29.access".into(), 60, SystemTime::now());
         let shown = format!("{client:?} {access:?}");
         assert!(
@@ -810,21 +980,66 @@ mod tests {
 
     #[test]
     fn accounts_pick_their_client() {
-        assert_eq!(ClientKind::for_account("a@example.com"), ClientKind::Acme);
-        assert_eq!(ClientKind::for_account("a@EXAMPLE.COM"), ClientKind::Acme);
+        let w = example();
+        let kind = |email| ClientKind::for_account_with(email, Some(&w));
+        assert_eq!(kind("a@example.com"), ClientKind::Workspace);
+        assert_eq!(kind("a@EXAMPLE.ORG"), ClientKind::Workspace);
+        assert_eq!(kind("a@gmail.com"), ClientKind::Google);
+        assert_eq!(kind("a@not-example.com"), ClientKind::Google);
         assert_eq!(
-            ClientKind::for_account("a@example.org"),
-            ClientKind::Personal
+            ClientKind::for_account_with("a@example.com", None),
+            ClientKind::Google,
+            "a build without a Workspace"
         );
+    }
+
+    #[test]
+    fn a_known_client_wins_over_the_domain_and_names_round_trip() {
+        for kind in [ClientKind::Google, ClientKind::Workspace] {
+            assert_eq!(ClientKind::parse(kind.as_str()), Some(kind));
+            assert_eq!(
+                ClientKind::for_known_account("a@gmail.com", Some(kind)),
+                kind
+            );
+        }
+        assert_eq!(ClientKind::parse("acme"), None);
+        let work = AccountClient {
+            kind: ClientKind::Google,
+            hosted_domain: Some("example.com".into()),
+        };
+        assert!(AccountClient::is_work("a@example.com", Some(&work)));
+        let consumer = AccountClient {
+            kind: ClientKind::Google,
+            hosted_domain: None,
+        };
+        assert!(!AccountClient::is_work("a@gmail.com", Some(&consumer)));
+    }
+
+    #[test]
+    fn a_workspace_is_its_domains_and_a_name() {
+        let w = Workspace::parse(None, " @Example.com,example.org  example.net ").unwrap();
+        assert_eq!(w.name(), "example.com", "named after its first domain");
+        assert_eq!(w.primary_domain(), "example.com");
+        assert!(w.has_domain("example.net"));
         assert_eq!(
-            ClientKind::for_account("a@not-example.com"),
-            ClientKind::Personal
+            Workspace::parse(Some("  "), "example.com").unwrap().name(),
+            "example.com"
+        );
+        assert_eq!(Workspace::parse(Some("Example"), " , ").map(|_| ()), None);
+    }
+
+    #[test]
+    fn a_build_offers_the_workspace_only_with_one() {
+        assert_eq!(ClientKind::offered_with(None), [ClientKind::Google]);
+        assert_eq!(
+            ClientKind::offered_with(Some(&example())),
+            [ClientKind::Google, ClientKind::Workspace]
         );
     }
 
     #[test]
     fn a_sign_in_binds_a_loopback_redirect_and_builds_a_consent_url() {
-        let sign_in = SignIn::start(test_client(ClientKind::Acme), None).unwrap();
+        let sign_in = SignIn::start(test_client(ClientKind::Workspace), None).unwrap();
         assert!(
             sign_in
                 .url()

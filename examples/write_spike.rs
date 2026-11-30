@@ -21,10 +21,11 @@
 //! Prints each step's outcome; never a token. A failing step still deletes
 //! the event wherever it is, so nothing is left behind.
 
-use calzero::auth::{ClientKind, OAuthClient};
+use calzero::auth::OAuthClient;
 use calzero::google::write::{Deleted, Etag, SendUpdates, new_event_id};
 use calzero::google::{ApiError, GoogleCalendar};
 use calzero::secrets::TokenStore;
+use calzero::store::Store;
 use calzero::view::create::{self, Extras};
 use calzero::view::panel::{self, Repeat, Visibility};
 use serde_json::json;
@@ -57,11 +58,15 @@ fn check(step: &str, ok: bool) -> Result<(), BoxError> {
 
 async fn run(email: &str, first: &str, second: &str) -> Result<(), BoxError> {
     let keyring = TokenStore::connect().await?;
+    // The client each account signed in with, as the app's store keeps it.
+    let known = Store::open_read_only(&Store::default_path()?)
+        .and_then(|s| s.account_clients())
+        .unwrap_or_default();
     let refresh = keyring
         .load(email)
         .await?
         .ok_or("no refresh token for that account in the keyring")?;
-    let client = OAuthClient::built_in(ClientKind::for_account(email))?;
+    let client = OAuthClient::for_account(email, known.get(email).map(|c| c.kind))?;
     let mut api = GoogleCalendar::connect(client, refresh);
     let id = new_event_id()?;
 

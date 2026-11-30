@@ -10,27 +10,43 @@
 //! calzero's access at Google (every computer); Esc cancels what is
 //! pending, then closes.
 
-use crate::auth::ClientKind;
+use crate::auth::{ClientKind, Workspace};
 
 /// One line of the dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
-    /// A signed-in account; `needs_sign_in` when its access ended.
-    Account { email: String, needs_sign_in: bool },
+    /// A signed-in account; `needs_sign_in` when its access ended. `kind`
+    /// is the client it signs in again with.
+    Account {
+        email: String,
+        needs_sign_in: bool,
+        kind: ClientKind,
+    },
     /// "Add an account" of this kind.
     Add(ClientKind),
 }
 
 /// The dialog's rows: the accounts in their order (each with whether it
-/// must sign in again), then one "add" row per kind of account.
-pub fn rows(accounts: impl IntoIterator<Item = (String, bool)>) -> Vec<Row> {
+/// must sign in again and the client it last signed in with, if known),
+/// then one "add" row per kind of account a build
+/// with `workspace` offers ([`ClientKind::offered_with`]); the app's is
+/// [`Workspace::built_in`].
+pub fn rows(
+    accounts: impl IntoIterator<Item = (String, bool, Option<ClientKind>)>,
+    workspace: Option<&Workspace>,
+) -> Vec<Row> {
     accounts
         .into_iter()
-        .map(|(email, needs_sign_in)| Row::Account {
+        .map(|(email, needs_sign_in, known)| Row::Account {
+            kind: known.unwrap_or_else(|| ClientKind::for_account_with(&email, workspace)),
             email,
             needs_sign_in,
         })
-        .chain(ClientKind::ALL.into_iter().map(Row::Add))
+        .chain(
+            ClientKind::offered_with(workspace)
+                .into_iter()
+                .map(Row::Add),
+        )
         .collect()
 }
 
@@ -142,9 +158,9 @@ impl AccountsDialog {
                     needs_sign_in: false,
                     ..
                 } => None,
-                Row::Account { email, .. } => {
-                    let email = email.clone();
-                    self.begin_sign_in(ClientKind::for_account(&email), Some(email))
+                Row::Account { email, kind, .. } => {
+                    let (kind, email) = (*kind, email.clone());
+                    self.begin_sign_in(kind, Some(email))
                 }
                 Row::Add(kind) => self.begin_sign_in(*kind, None),
             },
@@ -159,9 +175,9 @@ impl AccountsDialog {
             return None;
         }
         match rows.get(self.selected(rows))? {
-            Row::Account { email, .. } => {
-                let email = email.clone();
-                self.begin_sign_in(ClientKind::for_account(&email), Some(email))
+            Row::Account { email, kind, .. } => {
+                let (kind, email) = (*kind, email.clone());
+                self.begin_sign_in(kind, Some(email))
             }
             Row::Add(_) => None,
         }
@@ -279,18 +295,26 @@ mod tests {
     use super::*;
 
     const ME: &str = "me@example.com";
-    const WORK: &str = "me@example.com";
+    const WORK: &str = "me@work.example";
+
+    fn workspace() -> Workspace {
+        Workspace::parse(Some("Work"), "work.example").unwrap()
+    }
 
     fn account(email: &str, needs_sign_in: bool) -> Row {
         Row::Account {
             email: email.into(),
             needs_sign_in,
+            kind: ClientKind::for_account_with(email, Some(&workspace())),
         }
     }
 
     /// ME works, WORK must sign in again.
     fn two() -> Vec<Row> {
-        rows([(ME.to_owned(), false), (WORK.to_owned(), true)])
+        rows(
+            [(ME.to_owned(), false, None), (WORK.to_owned(), true, None)],
+            Some(&workspace()),
+        )
     }
 
     #[test]
@@ -300,11 +324,46 @@ mod tests {
             [
                 account(ME, false),
                 account(WORK, true),
-                Row::Add(ClientKind::Personal),
-                Row::Add(ClientKind::Acme),
+                Row::Add(ClientKind::Google),
+                Row::Add(ClientKind::Workspace),
             ]
         );
-        assert_eq!(rows([]).len(), ClientKind::ALL.len());
+        assert_eq!(
+            rows([], None),
+            [Row::Add(ClientKind::Google)],
+            "no Workspace"
+        );
+    }
+
+    #[test]
+    fn an_account_signs_in_again_with_the_client_it_signed_in_with() {
+        // Signed in through "Add: Google account" although its domain is
+        // the Workspace's, or kept as a Workspace account by a build that
+        // no longer has one: the stored client wins over the domain.
+        let r = rows(
+            [
+                (WORK.to_owned(), true, Some(ClientKind::Google)),
+                (ME.to_owned(), true, Some(ClientKind::Workspace)),
+            ],
+            None,
+        );
+        let mut d = AccountsDialog::new();
+        assert_eq!(
+            d.enter(&r),
+            Some(Effect::SignIn {
+                kind: ClientKind::Google,
+                again: Some(WORK.into())
+            })
+        );
+        d.escape();
+        d.select(1, &r);
+        assert_eq!(
+            d.enter(&r),
+            Some(Effect::SignIn {
+                kind: ClientKind::Workspace,
+                again: Some(ME.into())
+            })
+        );
     }
 
     #[test]
@@ -317,7 +376,11 @@ mod tests {
             d.step(true, &r);
         }
         assert_eq!(d.selected(&r), 3);
-        assert_eq!(d.selected(&rows([])), 1, "an account went away");
+        assert_eq!(
+            d.selected(&rows([], Some(&workspace()))),
+            1,
+            "an account went away"
+        );
     }
 
     #[test]
@@ -328,7 +391,7 @@ mod tests {
         assert_eq!(
             d.enter(&r),
             Some(Effect::SignIn {
-                kind: ClientKind::Acme,
+                kind: ClientKind::Workspace,
                 again: Some(WORK.into())
             })
         );
@@ -342,7 +405,7 @@ mod tests {
         assert_eq!(
             d.enter(&r),
             Some(Effect::SignIn {
-                kind: ClientKind::Personal,
+                kind: ClientKind::Google,
                 again: None
             })
         );
@@ -362,7 +425,7 @@ mod tests {
         assert_eq!(
             d.sign_in_again(&r),
             Some(Effect::SignIn {
-                kind: ClientKind::Personal,
+                kind: ClientKind::Google,
                 again: Some(ME.into())
             }),
             "S asks for it"
@@ -378,7 +441,7 @@ mod tests {
         assert_eq!(
             d.click(3, &r),
             Some(Effect::SignIn {
-                kind: ClientKind::Acme,
+                kind: ClientKind::Workspace,
                 again: None
             })
         );

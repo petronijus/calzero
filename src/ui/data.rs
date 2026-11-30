@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use calzero::account::{self, Keyring, SignedIn};
-use calzero::auth::{ClientKind, OAuthClient};
+use calzero::auth::{AccountClient, ClientKind, OAuthClient};
 use calzero::google::{GoogleCalendar, HttpTransport, OAuthCredentials};
 use calzero::ms;
 use calzero::secrets::TokenStore;
@@ -193,6 +193,8 @@ pub struct Opened {
     pub away_texts: calzero::view::away::Texts,
     pub poller_store: Store,
     pub accounts: Vec<String>,
+    /// The client each account last signed in with, where known.
+    pub account_clients: HashMap<String, AccountClient>,
     /// The connected Microsoft account (Teams conferencing), if any.
     pub microsoft: Option<String>,
 }
@@ -204,6 +206,7 @@ pub fn open() -> Result<Opened, store::Error> {
     let views = Store::open(&path)?;
     let poller_store = Store::open(&path)?;
     let accounts = views.accounts()?;
+    let account_clients = views.account_clients()?;
     // A setting that cannot be read is the default, like one never stored.
     let prefs = Prefs::load(|key| views.setting(key).ok().flatten());
     let zones = Zones::load(views.setting(KEY_ZONES).ok().flatten().as_deref());
@@ -235,6 +238,7 @@ pub fn open() -> Result<Opened, store::Error> {
         },
         poller_store,
         accounts,
+        account_clients,
         microsoft,
     })
 }
@@ -750,6 +754,7 @@ pub struct Added {
 /// that were.
 pub async fn add_accounts(
     accounts: Vec<String>,
+    clients: HashMap<String, AccountClient>,
     commands: Sender<Command>,
 ) -> (Vec<Unpolled>, Vec<Added>) {
     let mut unpolled = Vec::new();
@@ -787,7 +792,9 @@ pub async fn add_accounts(
                 continue;
             }
         };
-        let client = match OAuthClient::built_in(ClientKind::for_account(&email)) {
+        // The client the token belongs to: the one it signed in with.
+        let known = clients.get(&email).map(|c| c.kind);
+        let client = match OAuthClient::built_in(ClientKind::for_known_account(&email, known)) {
             Ok(c) => c,
             Err(e) => {
                 unpolled.push(Unpolled {
@@ -803,6 +810,7 @@ pub async fn add_accounts(
             .send(Command::AddAccount {
                 email: email.clone(),
                 api,
+                client: None,
             })
             .await
             .is_err()

@@ -3,10 +3,11 @@
 //!
 //!   cargo run --example identify_spike -- <account> <e-mail>…
 
-use calzero::auth::{ClientKind, OAuthClient};
+use calzero::auth::OAuthClient;
 use calzero::google::GoogleCalendar;
 use calzero::people::Source;
 use calzero::secrets::TokenStore;
+use calzero::store::Store;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -24,8 +25,12 @@ fn main() {
 
 async fn run(account: &str, emails: &[String]) -> Result<(), BoxError> {
     let keyring = TokenStore::connect().await?;
+    // The client each account signed in with, as the app's store keeps it.
+    let known = Store::open_read_only(&Store::default_path()?)
+        .and_then(|s| s.account_clients())
+        .unwrap_or_default();
     let refresh = keyring.load(account).await?.ok_or("no refresh token")?;
-    let client = OAuthClient::built_in(ClientKind::for_account(account))?;
+    let client = OAuthClient::for_account(account, known.get(account).map(|c| c.kind))?;
     let mut api = GoogleCalendar::connect(client, refresh);
     for source in [Source::Directory, Source::Contacts, Source::OtherContacts] {
         for email in emails {

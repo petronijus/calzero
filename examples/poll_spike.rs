@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use async_io::Timer;
-use calzero::auth::{ClientKind, OAuthClient};
+use calzero::auth::OAuthClient;
 use calzero::google::GoogleCalendar;
 use calzero::secrets::TokenStore;
 use calzero::store::{CalendarKey, Store};
@@ -60,16 +60,21 @@ async fn run(duration: Duration) -> Result<(), BoxError> {
     let (commands, command_rx) = async_channel::unbounded();
     let (update_tx, updates) = async_channel::unbounded();
     let keyring = TokenStore::connect().await?;
+    // The client each account signed in with, as the app's store keeps it.
+    let known = Store::open_read_only(&Store::default_path()?)
+        .and_then(|s| s.account_clients())
+        .unwrap_or_default();
     for email in &emails {
         let Some(refresh) = keyring.load(email).await? else {
             println!("{email}: no refresh token in the keyring; skipped");
             continue;
         };
-        let client = OAuthClient::built_in(ClientKind::for_account(email))?;
+        let client = OAuthClient::for_account(email, known.get(email.as_str()).map(|c| c.kind))?;
         commands
             .send(Command::AddAccount {
                 email: email.clone(),
                 api: GoogleCalendar::connect(client, refresh),
+                client: None,
             })
             .await?;
     }

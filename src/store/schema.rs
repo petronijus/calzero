@@ -201,7 +201,17 @@ CREATE INDEX events_exception_date ON events (original_start_date)
     WHERE recurring_event_id IS NOT NULL AND original_start_date IS NOT NULL;
 "#;
 
-pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
+/// Version 6: the client each account last signed in with (`google` or
+/// `workspace`, `auth::ClientKind::as_str`) and its Workspace domain: a
+/// refresh token refreshes only with the client that got it, whatever the
+/// build's Workspace says about the e-mail's domain. `NULL` for accounts
+/// signed in before; their e-mail domain decides until they sign in again.
+const V6: &str = r#"
+ALTER TABLE accounts ADD COLUMN client TEXT CHECK (client IN ('google', 'workspace'));
+ALTER TABLE accounts ADD COLUMN hosted_domain TEXT;
+"#;
+
+pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
 
 /// The version a database has after every migration ran.
 pub const LATEST: u32 = MIGRATIONS.len() as u32;

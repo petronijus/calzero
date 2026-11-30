@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use async_channel::Sender;
+use calzero::auth::AccountClient;
 use calzero::store::CalendarKey;
 use calzero::sync::PassOutcome;
 use calzero::sync::poller::Update;
@@ -288,6 +289,9 @@ pub(super) struct Status {
     pub accounts_ready: bool,
     /// The accounts in the store's order (the order they were added).
     pub account_order: Vec<String>,
+    /// The client each account last signed in with, where the store
+    /// knows it (see `Store::account_clients`).
+    pub account_clients: HashMap<String, AccountClient>,
     pub accounts: BTreeMap<String, AccountState>,
     /// Accounts that could not be polled at start, by account (`None`:
     /// all of them); cleared when the account signs in.
@@ -372,6 +376,9 @@ impl CalendarView {
     ) -> Self {
         let mut this = Self::build(zone, Some(now), window, cx);
         let accounts = library.with_store(|s| s.accounts()).unwrap_or_default();
+        this.status.account_clients = library
+            .with_store(|s| s.account_clients())
+            .unwrap_or_default();
         for a in &accounts {
             this.status.accounts.insert(a.clone(), AccountState::Active);
         }
@@ -613,6 +620,7 @@ impl CalendarView {
                 .spawn(calzero::sync::wake::watch(commands.clone()));
             let adding = cx.background_executor().spawn(data::add_accounts(
                 opened.accounts.clone(),
+                opened.account_clients.clone(),
                 commands.clone(),
             ));
             let accounts = opened.accounts;
@@ -642,6 +650,7 @@ impl CalendarView {
                     v.status.accounts.insert(a.clone(), AccountState::Active);
                 }
                 v.status.account_order = accounts;
+                v.status.account_clients = opened.account_clients;
                 v._tasks.push(polling);
                 v._tasks.push(waking);
                 let store = std::mem::take(&mut v.zones_touched);

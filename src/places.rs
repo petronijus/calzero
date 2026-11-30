@@ -3,7 +3,7 @@
 //!
 //! Only the typed text leaves the machine, with the API key in the
 //! `X-Mapy-Api-Key` header (never in the URL). The key is compiled in from
-//! `CALZERO_MAPY_API_KEY` (1Password, `tools/dev/with-oauth.sh`); a build
+//! `CALZERO_MAPY_API_KEY` (the build environment, `tools/dev/with-oauth.sh`); a build
 //! without it suggests nothing and the location field works as before.
 //! Opening a location in maps needs none of this (`view::panel::
 //! location_link`).
@@ -300,10 +300,10 @@ mod tests {
 
     #[test]
     fn the_request_carries_the_query_and_never_the_key() {
-        let url = suggest_url("Svatovítská 16, Praha", "cs");
+        let url = suggest_url("Václavské náměstí 1, Praha", "cs");
         assert_eq!(
             url,
-            "https://api.mapy.com/v1/suggest?query=Svatov%C3%ADtsk%C3%A1+16%2C+Praha&lang=cs&limit=6"
+            "https://api.mapy.com/v1/suggest?query=V%C3%A1clavsk%C3%A9+n%C3%A1m%C4%9Bst%C3%AD+1%2C+Praha&lang=cs&limit=6"
         );
         assert!(!url.contains("apikey"));
     }

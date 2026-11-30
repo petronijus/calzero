@@ -52,6 +52,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 
+use crate::auth::{AccountClient, ClientKind};
 use crate::calendar::{AccessRole, CalendarEntry};
 use crate::event::{
     Change, EditFacts, EventTime, OriginalStart, ParseError, Response, Status, day_bounds,
@@ -434,6 +435,43 @@ impl Store {
             params![email, Timestamp::now().as_second()],
         )?;
         Ok(())
+    }
+
+    /// Adds an account that just signed in, or changes it, with the client
+    /// it signed in with.
+    pub fn set_account_client(&mut self, email: &str, client: &AccountClient) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO accounts (email, added_utc, client, hosted_domain) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (email) DO UPDATE SET client = ?3, hosted_domain = ?4",
+            params![
+                email,
+                Timestamp::now().as_second(),
+                client.kind.as_str(),
+                client.hosted_domain
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The client each account last signed in with, for the accounts the
+    /// store knows it of (see [`Store::set_account_client`]).
+    pub fn account_clients(&self) -> Result<HashMap<String, AccountClient>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT email, client, hosted_domain FROM accounts WHERE client IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let name: String = r.get(1)?;
+            let kind = ClientKind::parse(&name)
+                .ok_or_else(|| corrupt(1, format!("unknown account client {name:?}")))?;
+            Ok((
+                r.get(0)?,
+                AccountClient {
+                    kind,
+                    hosted_domain: r.get(2)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The accounts, in the order they were added.

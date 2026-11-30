@@ -4,7 +4,7 @@
 //!
 //! The public client (id and tenant) is compiled in from the build
 //! environment (see [`MsApp::built_in`]): a desktop/native app registration
-//! in the Acme Microsoft 365 tenant, single-tenant, with the delegated
+//! in the builder's Microsoft 365 tenant, single-tenant, with the delegated
 //! Graph scopes below and "Allow public client flows" on. There is no client
 //! secret (a public client has none). The refresh token then goes into the
 //! keyring; access tokens live only in memory.
@@ -476,7 +476,7 @@ mod tests {
         .to_string()
     }
 
-    const CLAIMS: &str = r#"{"preferred_username":"pat@example.com"}"#;
+    const CLAIMS: &str = r#"{"preferred_username":"alex@work.example"}"#;
 
     #[test]
     fn the_consent_url_is_the_tenant_endpoint_with_the_scopes() {
@@ -525,13 +525,13 @@ mod tests {
             "http://127.0.0.1:1",
             "c",
             "s",
-            Some("pat@example.com"),
+            Some("alex@work.example"),
         );
         let params: HashMap<String, String> =
             form_urlencoded::parse(url.split_once('?').unwrap().1.as_bytes())
                 .into_owned()
                 .collect();
-        assert_eq!(params["login_hint"], "pat@example.com");
+        assert_eq!(params["login_hint"], "alex@work.example");
         assert!(!params.contains_key("prompt"));
     }
 
@@ -541,7 +541,7 @@ mod tests {
         let issued = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
         let tokens =
             tokens_from_response(&token_body(scope, Some("ms.refresh"), CLAIMS), issued).unwrap();
-        assert_eq!(tokens.identity.username, "pat@example.com");
+        assert_eq!(tokens.identity.username, "alex@work.example");
         assert_eq!(tokens.refresh.expose(), "ms.refresh");
         assert_eq!(tokens.access.expose(), "ms.access");
         assert_eq!(
@@ -568,10 +568,10 @@ mod tests {
 
     #[test]
     fn the_username_falls_back_through_the_claims() {
-        let upn_only = r#"{"upn":"pat@example.com"}"#;
+        let upn_only = r#"{"upn":"alex@work.example"}"#;
         assert_eq!(
             identity_from_id_token(&jwt(upn_only)).unwrap().username,
-            "pat@example.com"
+            "alex@work.example"
         );
         let none = r#"{"sub":"abc"}"#;
         assert!(matches!(

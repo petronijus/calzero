@@ -1,9 +1,9 @@
 //! Phase 0 spike: sign a real Google account in through `calzero::auth`, on
 //! GPUI's executors, and prove the tokens work.
 //!
-//!   tools/dev/with-oauth.sh cargo run --example sign_in_spike -- acme
-//!   tools/dev/with-oauth.sh cargo run --example sign_in_spike -- personal
-//!   (or: just sign-in-spike acme)
+//!   tools/dev/with-oauth.sh cargo run --example sign_in_spike -- google
+//!   tools/dev/with-oauth.sh cargo run --example sign_in_spike -- workspace
+//!   (or: just sign-in-spike workspace)
 //!
 //! Opens Google's consent page in the browser, waits for the redirect,
 //! stores the refresh token in the keyring under the account's e-mail (as
@@ -69,10 +69,10 @@ async fn run(client: OAuthClient, sign_in: SignIn) -> Result<Summary, BoxError> 
 
 fn main() {
     let kind = match std::env::args().nth(1).as_deref() {
-        Some("personal") => ClientKind::Personal,
-        Some("acme") | None => ClientKind::Acme,
+        Some("google") | None => ClientKind::Google,
+        Some("workspace") => ClientKind::Workspace,
         Some(other) => {
-            eprintln!("unknown account kind {other:?}; use `acme` or `personal`");
+            eprintln!("unknown account kind {other:?}; use `google` or `workspace`");
             std::process::exit(2);
         }
     };

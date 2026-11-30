@@ -10,6 +10,7 @@
 //! the keyring cannot be reached, so it can be tried again.
 
 use calzero::account::SignedIn;
+use calzero::auth::{AccountClient, Workspace};
 use calzero::google::GoogleCalendar;
 use calzero::sync::schedule::AccountState;
 use calzero::sync::{self};
@@ -26,10 +27,14 @@ use super::widgets;
 impl CalendarView {
     /// The dialog's rows, from the accounts the view knows.
     pub(super) fn account_rows(&self) -> Vec<Row> {
-        rows(self.status.account_order.iter().map(|a| {
-            let needs = matches!(self.status.accounts.get(a), Some(AccountState::NeedsSignIn));
-            (a.clone(), needs)
-        }))
+        rows(
+            self.status.account_order.iter().map(|a| {
+                let needs = matches!(self.status.accounts.get(a), Some(AccountState::NeedsSignIn));
+                let known = self.status.account_clients.get(a).map(|c| c.kind);
+                (a.clone(), needs, known)
+            }),
+            Workspace::built_in(),
+        )
     }
 
     pub(super) fn open_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -219,14 +224,24 @@ impl CalendarView {
         };
         let email = signed.email.clone();
         let (client, refresh) = (signed.client.clone(), signed.refresh.clone());
+        let account_client = AccountClient {
+            kind: signed.client.kind(),
+            hosted_domain: signed.hosted_domain,
+        };
         let api = GoogleCalendar::connect(signed.client, signed.refresh);
         let handed = self.commands.as_ref().is_some_and(|c| {
             c.try_send(Command::AddAccount {
                 email: email.clone(),
                 api,
+                client: Some(account_client.clone()),
             })
             .is_ok()
         });
+        if handed {
+            self.status
+                .account_clients
+                .insert(email.clone(), account_client);
+        }
         if !handed {
             let problem = format!("{email}: signed in, but the sync has stopped; restart calzero");
             self.status

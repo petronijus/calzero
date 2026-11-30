@@ -14,7 +14,7 @@ fn first_sync_lists_calendars_and_pages_through_events() {
             assert_eq!(r.param("showHidden"), Some("true"));
             ok(calendar_list(&[ACCOUNT]))
         }
-        "/calendars/petronijus@example.org/events" => {
+        "/calendars/alex@example.com/events" => {
             assert_eq!(r.param("singleEvents"), Some("false"));
             assert_eq!(r.param("syncToken"), None);
             match r.param("pageToken") {
@@ -232,7 +232,7 @@ fn a_failing_calendar_does_not_stop_the_others() {
         "/calendars/cs.czech%23holiday@group.v.calendar.google.com/events" => {
             status(403, "forbidden")
         }
-        "/calendars/petronijus@example.org/events" => ok(last_page(
+        "/calendars/alex@example.com/events" => ok(last_page(
             vec![timed(
                 "a",
                 "2026-11-16T09:00:00+01:00",
@@ -383,7 +383,7 @@ fn sync_futures_are_send() {
     fn assert_send<F: std::future::Future + Send>(_: F) {}
     let mut s = Store::open_in_memory().unwrap();
     let mut api = crate::google::GoogleCalendar::connect(
-        crate::auth::OAuthClient::new(crate::auth::ClientKind::Personal, "id", "secret"),
+        crate::auth::OAuthClient::new("id", "secret"),
         crate::secrets::RefreshToken::new("r"),
     );
     assert_send(sync_account(&mut s, ACCOUNT, &mut api));
@@ -447,7 +447,7 @@ fn a_long_retry_after_is_returned_not_waited_for() {
 
 // ── a series cancelled in an incremental pass ───────────────────────────
 
-const SERIES: &str = "/calendars/petronijus@example.org/events";
+const SERIES: &str = "/calendars/alex@example.com/events";
 
 fn series_first_listing() -> Value {
     last_page(
@@ -476,7 +476,7 @@ fn cancel_series(
         ("/users/me/calendarList", _) => ok(calendar_list(&[ACCOUNT])),
         (SERIES, None) => ok(series_first_listing()),
         (SERIES, Some("s1")) => ok(last_page(second.clone(), "s2")),
-        ("/calendars/petronijus@example.org/events/s_20261116T090000Z", _) => {
+        ("/calendars/alex@example.com/events/s_20261116T090000Z", _) => {
             get.take().expect("one events.get at most")
         }
         other => panic!("unexpected request {other:?}"),

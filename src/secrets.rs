@@ -345,8 +345,8 @@ mod tests {
     #[test]
     fn a_google_and_a_microsoft_token_for_one_address_are_separate_items() {
         assert_ne!(
-            backend::attributes(APPLICATION, KIND_GOOGLE, "me@example.com"),
-            backend::attributes(APPLICATION, KIND_MICROSOFT, "me@example.com")
+            backend::attributes(APPLICATION, KIND_GOOGLE, "me@work.example"),
+            backend::attributes(APPLICATION, KIND_MICROSOFT, "me@work.example")
         );
     }
 
@@ -369,8 +369,8 @@ mod tests {
             backend::keychain_account(KIND_GOOGLE, "b@example.com")
         );
         assert_ne!(
-            backend::keychain_account(KIND_GOOGLE, "me@example.com"),
-            backend::keychain_account(KIND_MICROSOFT, "me@example.com")
+            backend::keychain_account(KIND_GOOGLE, "me@work.example"),
+            backend::keychain_account(KIND_MICROSOFT, "me@work.example")
         );
     }
 }

@@ -11,7 +11,7 @@
 
 use std::time::Instant;
 
-use calzero::auth::{ClientKind, OAuthClient};
+use calzero::auth::OAuthClient;
 use calzero::google::GoogleCalendar;
 use calzero::secrets::TokenStore;
 use calzero::store::Store;
@@ -47,12 +47,16 @@ async fn run(emails: Vec<String>) -> Result<(), BoxError> {
     }
 
     let keyring = TokenStore::connect().await?;
+    // The client each account signed in with, as the app's store keeps it.
+    let known = Store::open_read_only(&Store::default_path()?)
+        .and_then(|s| s.account_clients())
+        .unwrap_or_default();
     for email in &emails {
         let Some(refresh) = keyring.load(email).await? else {
             println!("{email}: no refresh token in the keyring; run `just sign-in-spike` first");
             continue;
         };
-        let client = OAuthClient::built_in(ClientKind::for_account(email))?;
+        let client = OAuthClient::for_account(email, known.get(email.as_str()).map(|c| c.kind))?;
         store.add_account(email)?;
         let mut api = GoogleCalendar::connect(client, refresh);
         for round in ["first run", "second run"] {

@@ -67,16 +67,19 @@ impl Keys for Keyring {
 pub struct SignedIn {
     pub email: String,
     pub client: OAuthClient,
+    /// The Workspace domain the account belongs to (the ID token's `hd`).
+    pub hosted_domain: Option<String>,
     pub refresh: RefreshToken,
     /// Requested scopes the user unticked on the consent screen.
     pub missing_scopes: Vec<&'static str>,
 }
 
-/// Starts a sign-in: the consent URL to open, and the listener waiting for
-/// the browser. `again` names the account that signs in again, which picks
-/// its client and pre-selects it on Google's page.
+/// Starts a sign-in with the build's client of `kind`: the consent URL to
+/// open, and the listener waiting for the browser. `again` names the
+/// account that signs in again, pre-selected on Google's page; its `kind`
+/// is the client it signed in with before
+/// ([`ClientKind::for_known_account`]).
 pub fn start(kind: ClientKind, again: Option<&str>) -> Result<SignIn, Error> {
-    let kind = again.map_or(kind, ClientKind::for_account);
     let client = OAuthClient::built_in(kind)?;
     Ok(SignIn::start(client, again)?)
 }
@@ -124,6 +127,7 @@ async fn keep(
     keys.store(&email, &tokens.refresh).await?;
     Ok(SignedIn {
         missing_scopes: tokens.missing_scopes(),
+        hosted_domain: tokens.identity.hosted_domain.clone(),
         email,
         client,
         refresh: tokens.refresh,
@@ -253,7 +257,7 @@ mod tests {
     }
 
     fn client() -> OAuthClient {
-        OAuthClient::new(ClientKind::Personal, "id", "secret")
+        OAuthClient::new("id", "secret")
     }
 
     #[test]
@@ -372,17 +376,17 @@ mod tests {
     }
 
     #[test]
-    fn signing_in_again_uses_the_accounts_own_client() {
-        // Without OAuth clients in the build both fail alike, so the kind
-        // shows in the error.
-        if OAuthClient::built_in(ClientKind::Acme).is_ok() {
+    fn a_kind_the_build_lacks_is_refused_and_named() {
+        // A work account whose client this build does not have is never
+        // signed in with another one.
+        if OAuthClient::built_in(ClientKind::Workspace).is_ok() {
             return;
         }
         let Err(Error::Auth(auth::Error::NotConfigured(kind))) =
-            start(ClientKind::Personal, Some("someone@example.com"))
+            start(ClientKind::Workspace, Some("someone@work.example"))
         else {
             panic!("expected the missing client");
         };
-        assert_eq!(kind, ClientKind::Acme);
+        assert_eq!(kind, ClientKind::Workspace);
     }
 }
