@@ -32,7 +32,7 @@ tool's `model` parameter rather than editing the frontmatter.
 
 ## Committing
 
-When Petr asks to run the checks and commit a stretch of work, follow the
+When the owner asks to run the checks and commit a stretch of work, follow the
 global `commit-in-background` skill: snapshot the finished tree, let a
 background agent (haiku for a fully written plan, sonnet when it must split
 hunks or write tests) make small commits and verify each one in its own

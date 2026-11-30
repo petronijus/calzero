@@ -19,7 +19,7 @@ disagrees with the code is a bug.
 | What the project is, quickstart, doc index | `README.md` |
 | Toolchain, setup per OS, checks, hooks, troubleshooting | `docs/development.md` |
 | Plan, phases, status, decisions | `docs/PLAN.md` |
-| Analyses of other apps (input, not specs) | `docs/research/` |
+| Analyses of other apps (input, not specs) | `docs/research/` (public ones; the owner's own are in the gitignored `private/research/`) |
 
 ## How to work
 

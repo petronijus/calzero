@@ -7,7 +7,7 @@ for humans and coding agents. The rules themselves are in `AGENTS.md`.
 
 | Machine | Lanes | Notes |
 |---|---|---|
-| Omarchy desktop (`petronijus-PC`) | all (`just ci`) | the target and reference machine |
+| Omarchy desktop (Arch, x86_64) | all (`just ci`) | the target and reference machine |
 | MacBook | `just check` | GPUI builds on macOS (Metal); the app targets Linux |
 
 There is deliberately no hosted CI: the recipes are the CI, and the
@@ -58,6 +58,92 @@ there; `just doctor` checks the minimum version instead.
 just setup
 ```
 
+## Building your own calzero
+
+calzero ships no Google OAuth client: Google ties a client to the project
+that made it, so you make your own (free, a few minutes) and build it into
+your binary. Without one the app starts but cannot sign an account in.
+
+### 1. A Google Cloud project
+
+1. In the [Cloud console](https://console.cloud.google.com/) create a
+   project (any name).
+2. APIs & Services › Library: enable the **Google Calendar API** (events,
+   calendar list, free/busy) and the **People API** (guest suggestions).
+   The Admin SDK is not needed: the directory scope below is a People API
+   scope.
+3. Google Auth platform (OAuth consent screen): choose the user type.
+   - **External** for any Google account. Add the data-access scopes below,
+     then publish the app (**In production**): in Testing mode refresh
+     tokens expire after 7 days and only listed test users may sign in.
+     Calendar is a sensitive scope, so an unverified app shows Google's
+     "unverified app" screen at the first consent (a personal build accepts
+     it; verification is only for distributing to others).
+   - **Internal** if the project belongs to a Google Workspace organisation
+     and only its accounts will sign in: no verification, no token expiry.
+4. Credentials › Create credentials › OAuth client ID › **Desktop app**. It
+   needs no redirect URI: calzero redirects to a loopback port
+   (`127.0.0.1`, PKCE). Note the client ID and secret.
+
+| Scope (`SCOPES` in `src/auth.rs`) | What calzero uses it for | Without it |
+|---|---|---|
+| `openid`, `email` | which account signed in | required |
+| `calendar` | read and write events and calendars | required: sign-in fails |
+| `contacts.readonly` | guest suggestions from your contacts | that source is skipped |
+| `contacts.other.readonly` | suggestions from people you e-mailed ("other contacts") | that source is skipped |
+| `directory.readonly` | suggestions and names from a Workspace's directory | that source is skipped |
+
+The consent screen lets the user untick any of the optional three.
+
+### 2. Build variables
+
+`tools/dev/with-oauth.sh <command>` runs a cargo command with these in its
+environment, and `option_env!` compiles them into the binary. Every one is
+optional.
+
+| Variable | Enables |
+|---|---|
+| `CALZERO_GOOGLE_CLIENT_ID`, `CALZERO_GOOGLE_CLIENT_SECRET` | signing in any Google account (the client above) |
+| `CALZERO_GOOGLE_WORKSPACE_DOMAINS` | a second kind, "Workspace": the domains (comma or space separated) whose accounts it signs in |
+| `CALZERO_GOOGLE_WORKSPACE_NAME` | how the accounts dialog names that Workspace |
+| `CALZERO_GOOGLE_WORKSPACE_CLIENT_ID`, `_SECRET` | the Internal app's Desktop client for that Workspace |
+| `CALZERO_MAPY_API_KEY` | address suggestions under the location field (a free [Mapy.com](https://developer.mapy.com/) key); without it the field is plain text |
+| `CALZERO_MS_CLIENT_ID`, `CALZERO_MS_TENANT_ID` | Microsoft Teams meetings for `E J`; without them only Google Meet is offered |
+
+Why a second, Workspace kind: a Workspace may block third-party apps it has
+not configured (`access_not_configured`), while it trusts an Internal app
+of its own organisation. Make that app as in step 1 with **Internal**, in a
+project of that organisation. Everybody else needs only the first client.
+
+The Microsoft app is a single-tenant "mobile and desktop" registration in
+your Microsoft Entra tenant, public client flows allowed, redirect URI
+`http://localhost` (Entra refuses `127.0.0.1`), delegated Graph permissions
+`OnlineMeetings.ReadWrite` and `User.Read`. A tenant whose user-consent
+policy blocks apps needs an administrator to grant consent once.
+
+Export the variables in your shell, or put them in `private/build-env.sh`
+(gitignored, sourced by `with-oauth.sh`; `CALZERO_BUILD_ENV` names another
+file). That script may fetch the secrets from a password manager; it must
+not print them:
+
+```sh
+export CALZERO_GOOGLE_CLIENT_ID=… CALZERO_GOOGLE_CLIENT_SECRET=…
+```
+
+### 3. Build and run
+
+| Command | Does |
+|---|---|
+| `just run` | debug build with the variables, starts the app; add accounts with `A` |
+| `just sign-in-spike [google\|workspace]` | signs one account in from the terminal, to check the client |
+| `just package` then `just install` | the Arch package with the variables, then `pacman -U` |
+| `just build` | an optimised binary with them (`target/release/calzero`) |
+
+The client secret ends up in the binary. Google accepts that for a Desktop
+client: such a secret is not confidential, and the tokens it helps get stay
+in the Secret Service keyring. Keep it out of the repo and of logs anyway,
+and do not publish the binary if the secret is yours alone to spend.
+
 ## Checks
 
 | Recipe | Runs | When |
@@ -65,7 +151,7 @@ just setup
 | `just check` | `just fmt-check`, `just lint` (clippy, warnings are errors), `just lint-docs`, `just test` | pre-push hook; Claude Code Stop hook |
 | `just lint-docs` | `tools/dev/docs-check.py`: every `just` recipe, relative link, heading anchor, repo path in inline code and `@import` the docs name exists; AGENTS.md and CLAUDE.md within 200 lines | pre-commit hook, `just check` |
 | `just test` | `cargo test --locked`, including the headless UI tests (`src/ui/tests.rs`: GPUI's test platform, an in-memory store, no window on the desktop) | in `just check` |
-| `just build` | `cargo build --locked --release` | in `just ci` |
+| `just build` | `tools/dev/with-oauth.sh cargo build --locked --release` | in `just ci` |
 | `just ci` | all of the above | before a commit that is meant to be pushed |
 | `just prune`, `just prune-release` | `tools/dev/prune-target.py`: removes from `target/debug` and `target/release` what the current build does not use, so one build is kept; cargo lists what that is, and everything stays while cargo works or the build is not up to date | by themselves after `just check` and `just ci` (`just package` does the same in `target/dist`); dependencies build with line tables only (`Cargo.toml`, `[profile.dev.package."*"]`) |
 
@@ -122,9 +208,8 @@ Personal overrides go into `lefthook-local.yml` (gitignored).
   `hooks/` (format and guard every write, shell writes included; run
   `just check` before a turn ends), `agents/` (test-runner, test-writer,
   calendar-integrity-reviewer, docs-writer), `rules/` (app-code,
-  dev-tooling), and `harness-version` — the version of
-  Petr's harness standard this repo follows (`/project-setup upgrade`
-  brings it up to date).
+  dev-tooling), and `harness-version` — the version of the owner's
+  harness standard this repo follows.
 - Personal Claude settings: `.claude/settings.local.json`,
   `CLAUDE.local.md` (gitignored).
 
@@ -134,7 +219,7 @@ Personal overrides go into `lefthook-local.yml` (gitignored).
 |---|---|
 | `docs-check` names a path or recipe that is right in context (another repo's file, a future file in a plan) | write the reference so it cannot be misread, or put `<!-- docs-check: ignore -->` on that line (above a code fence: the whole block); docs that record history go to `EXCLUDE` in `tools/dev/docs-check.py` |
 | `rust-toolchain.toml` seems ignored | Arch's `rust` package has no rustup; the file only matters on rustup machines. `just doctor` checks the minimum version |
-| macOS asks for the login password several times when calzero starts | the Keychain, once per token, for a program it does not know: choose "Always Allow". After every build again: the binary is not signed (`codesign -dr - target/debug/calzero`), see [macOS](#macos). 1Password's own question is apart (`op-cache` keeps its answers 30 minutes) |
+| macOS asks for the login password several times when calzero starts | the Keychain, once per token, for a program it does not know: choose "Always Allow". After every build again: the binary is not signed (`codesign -dr - target/debug/calzero`), see [macOS](#macos). |
 | `gpui-component` and `gpui` versions do not line up | `gpui-component` 0.9.x depends on its own `gpui-pre` fork, not crates.io `gpui`; the choice is phase 0 in `docs/PLAN.md` |
 
 ## Rendering benchmark

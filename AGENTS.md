@@ -4,13 +4,14 @@ calzero is a native, keyboard-first Google Calendar client for the Linux
 desktop (Omarchy/Hyprland, Wayland), written in Rust with GPUI. It replaces
 an Electron app that stays open all day: dense week and day views, fast
 event creation and editing from the keyboard, guests and availability, for
-two Google accounts (personal and a Google Workspace work account). No
+several Google accounts (consumer and Google Workspace). No
 Notion integration, no borrowed branding. This file is for every coding
 agent (Claude Code, Cursor, Codex, …); humans start at `README.md`.
 
-Read `docs/PLAN.md` for the current phase before starting work, and
-`docs/research/` for the analysis of the app it replaces (input for the
-design, not a spec to copy).
+Read `docs/PLAN.md` for the current phase before starting work. The
+analysis of the app it replaces is the owner's private research note
+(`private/research/`, absent in a fresh clone; `docs/research/README.md`):
+input for the design, not a spec to copy.
 
 ## Hard rules
 
@@ -35,7 +36,8 @@ design, not a spec to copy).
 - **Secrets.** OAuth tokens only in the Secret Service keyring; no tokens
   in logs. The desktop OAuth client's secret is not confidential to Google
   (it ships inside the binary), but it still stays out of the repo: it
-  lives in 1Password and is injected at build time.
+  is injected at build time from the environment or `private/build-env.sh`
+  (`docs/development.md`, "Building your own calzero").
 - No Notion (or any other product's) branding, icons or assets.
 - All code, comments, docs, logs, commit messages and UI strings are in
   English.
@@ -51,16 +53,16 @@ design, not a spec to copy).
 | `just ci` | full gate: `just check` plus an optimised build |
 | `just fmt` | format everything (`tools/dev/format.sh`) |
 | `just test` | unit tests only |
-| `just run` | run the app (debug build, OAuth clients from 1Password); accounts are added in the app (`A`) |
-| `just sign-in-spike [acme\|personal]` | sign a real Google account in (phase 0 spike) |
+| `just run` | run the app (debug build, OAuth clients from the build environment); accounts are added in the app (`A`) |
+| `just sign-in-spike [google\|workspace]` | sign a real Google account in (phase 0 spike; default `google`) |
 | `just sync-spike [e-mail…]` | sync signed-in accounts into the local store (phase 1 spike) |
 | `just poll-spike [seconds]` | run the poller against the signed-in accounts (phase 1 spike) |
 | `just write-spike <e-mail> <calendar> <second calendar>` | insert, patch, move, etag conflicts and delete on two test calendars (phase 2 spike) |
 | `just reminders-spike <e-mail> <calendar>` | a test calendar's default reminders at Google: set, stale-etag 412, none clears, put back (phase 6 spike) |
-| `just package` | build the Arch package (`tools/dev/package.sh`, OAuth clients from 1Password); version from the last release tag |
+| `just package` | build the Arch package (`tools/dev/package.sh`, OAuth clients from the build environment); version from the last release tag |
 | `just install` | `sudo pacman -U` the newest package built |
 | `just release <version>` | cut a release: bump, changelog, `just ci`, commit, tag, package; pushes nothing |
-| `just build` | optimised build (`target/release/calzero`) |
+| `just build` | optimised build (`target/release/calzero`, OAuth clients from the build environment) |
 | `just doctor` | check this machine against the pins below |
 
 There is no hosted CI. `just ci` is the CI, run on the Omarchy desktop. A
@@ -138,13 +140,17 @@ examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, p
                writes, who a guest is in the People sources, how long the views'
                event loads take)
 tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
-               with-oauth.sh (OAuth clients, the Mapy.com key and the
-               Microsoft Entra app ids from 1Password into the build),
+               with-oauth.sh (OAuth clients, the Workspace, the Mapy.com key
+               and the Microsoft Entra app ids from the environment or
+               `private/build-env.sh` into the build),
                macos-run.sh (cargo's runner on macOS: signs, then runs),
                prune-target.py (one build kept in target/, after checks),
                package.sh (the Arch package), release.py (`just release`)
 CHANGELOG.md   what changed in each release
 docs/          PLAN.md (phases, status), development.md, research/
+private/       the owner's private overlay: its own git repo, gitignored
+               here, absent in a fresh clone (build-env.sh, accounts.md,
+               research/); nothing public depends on it
 ```
 
 ## Conventions
@@ -167,7 +173,9 @@ docs/          PLAN.md (phases, status), development.md, research/
   heading) are in `src/ui/widgets.rs`.
 - Formatting is automatic (pre-commit hook): rustfmt (`rustfmt.toml`) and,
   for the Python dev tooling, ruff (`ruff.toml`).
-- Git identity: personal (`petronijus`), repo private on GitHub.
+- The repo is public on GitHub. What is private to the owner (account
+  specifics, build secrets, research notes) lives in the `private/` overlay,
+  never in a public file.
 - Dates in docs: YYYY-MM-DD, Europe/Prague.
 
 Details, per-OS setup and troubleshooting: `docs/development.md`.

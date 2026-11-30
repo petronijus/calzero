@@ -3,8 +3,8 @@
 calzero replaces the Notion Calendar desktop app (an Electron wrapper,
 about 1 GB resident) for daily use on the Omarchy desktop. Each phase ends
 in something usable, so the old app can be switched off as early as
-possible. Requirements: the analysis in
-[`research/notion-calendar.md`](research/notion-calendar.md), §9 (P0/P1/P2).
+possible. Requirements: the owner's analysis of that app (P0/P1/P2), kept
+in the private overlay (`private/research/`, see [`research/`](research/README.md)).
 
 ## Decisions
 
@@ -37,29 +37,24 @@ possible. Requirements: the analysis in
   `gpui-fast` fork. Updates move all of them in lockstep.
 - 2026-11-13 — Keyring: `oo7` 0.7 on its async-io runtime (the reactor GPUI
   already uses), no tokio.
-- 2026-11-13 — One OAuth client per account, because the Acme Workspace
+- 2026-11-13 — Two kinds of Google OAuth client, because a Workspace that
   blocks third-party apps it has not configured (`access_not_configured`
-  for the personal project's client) but trusts its own internal apps:
-  - Acme: Google Cloud project `calzero-514618` in the `example.com`
-    organisation, consent screen **Internal** (org users only, no
-    verification, no 7-day token expiry), Desktop client
-    "calzero (desktop)". 1Password: "calzero Google OAuth (Acme)",
-    fields `client_id`, `client_secret`. Verified 2026-11-13: the Acme
-    account gets the consent screen and Google redirects to the loopback
-    with a code for `calendar`, `contacts.readonly`, `directory.readonly`;
-    a non-org account gets `org_internal`.
-  - Personal: project `my-apps` (organisation `example.org`, External,
-    **In production** since 2026-11-13 so refresh tokens no longer expire
-    after 7 days), Desktop client "calzero desktop (bastla)". 1Password:
-    "calzero Google OAuth (personal)". Unverified, so the first consent
-    shows Google's "unverified app" screen once. It stays External because
-    the project's other apps (Pinkni, Kulturní přehled, Mindbaboon,
-    Narrative) sign in non-example.org accounts; each of them enforces its
-    own allowlist. Its privacy policy:
-    https://petronijus.github.io/legal/privacy.html (repo
-    `petronijus/legal`).
-  The app picks the client by account at sign-in (the user chooses
-  "personal" or "Acme"; the Acme client is used for `example.com`).
+  for an External project's client) trusts its own Internal apps:
+  - A client for any Google account: a Desktop client of an External
+    consent screen, **In production** so refresh tokens do not expire after
+    7 days. Unverified, so the first consent shows Google's "unverified
+    app" screen once.
+  - Optionally a client for one Workspace: a Desktop client of a project in
+    that organisation with the consent screen **Internal** (org users
+    only, no verification, no 7-day token expiry). A non-org account gets
+    `org_internal`.
+  Which client signs an account in: the user picks the kind at sign-in; an
+  account of the Workspace's domains takes the Workspace client again
+  later. Revised 2026-11-29: the kinds were `Personal` and `Acme` with the
+  work domain hard-coded; they are now `ClientKind::Google` (any account)
+  and `ClientKind::Workspace`, whose domains, name and client are build
+  variables, so the repo can be public (see the 2026-11-29 decision below
+  and [`development.md`](development.md#building-your-own-calzero)).
 - 2026-11-13 — New meetings must show up within seconds, not on the next
   poll. Google push (`events.watch`) needs a public HTTPS endpoint, so a
   small relay (Proxmox VM behind a Cloudflare tunnel, per the deploy
@@ -98,8 +93,7 @@ possible. Requirements: the analysis in
   only) about each of its stored exceptions the pass did not mention.
 - 2026-11-19 — Renamed from chronos to calzero, lowercase everywhere
   (crate, binary, Wayland `app_id`, window title, keyring, paths, the bar
-  widget `petronijus.calzero`, `CALZERO_*` variables, the 1Password items
-  `calzero Google OAuth (…)`, the GitHub repo). An install from before
+  widget `petronijus.calzero`, `CALZERO_*` variables, the GitHub repo). An install from before
   moves on calzero's first start (`src/legacy.rs`, also before the sync
   and poll spikes open the store): the directory `<data>/chronos` to
   `<data>/calzero`, then inside it `chronos.sqlite3`'s `-wal`/`-shm` and
@@ -123,13 +117,24 @@ possible. Requirements: the analysis in
   the best data for Czech addresses. Google Places needs a billing
   account, the public Photon instance is for demos only, Nominatim forbids
   autocomplete. Only the typed text is sent, the key in the
-  `X-Mapy-Api-Key` header. 1Password: "calzero Mapy.com API", field
-  `credential`, compiled in by `tools/dev/with-oauth.sh`. Opening a
+  `X-Mapy-Api-Key` header. The key is compiled in from
+  `CALZERO_MAPY_API_KEY` (`tools/dev/with-oauth.sh`); a build without it
+  has no address suggestions. Opening a
   location stays a plain Google Maps link (`E G`), no API.
   - [x] Create the Mapy.com key (done 2026-11-22): project "calzero"
     (id 23981), Basic tariff, paid consumption off, no payment method;
-    the key is in 1Password as above. Checked live: `suggest` answers 200
+    the key is in the owner's build environment. Checked live: `suggest` answers 200
     with places for "Rudolfinum", and the packaged build carries the key.
+- 2026-11-29 — The repo goes public. Account kinds and secrets are build
+  configuration, not code: `ClientKind::Google` signs any account in,
+  `ClientKind::Workspace` is offered only when the build names a Workspace
+  (`CALZERO_GOOGLE_WORKSPACE_DOMAINS`, `_NAME`, own client id and secret).
+  `tools/dev/with-oauth.sh` reads the variables from the environment and
+  from a build script, `$CALZERO_BUILD_ENV` or `private/build-env.sh`, the
+  owner's gitignored overlay (its own git repo); the public tooling no
+  longer knows a password manager. The owner's account specifics and the
+  research note on the replaced app live in that overlay. Variable
+  renames: see `CHANGELOG.md`.
 
 ## Phase 0 — feasibility (next)
 
@@ -144,25 +149,27 @@ The two things that can sink the project are checked before anything else.
   Memory: 224 MB RSS, of which ~120 MB is the shared Nvidia driver and
   ~19 MB Mesa loaded by the Vulkan loader; 126 MB PSS, 61 MB private.
   Full screen 7680×2160, 2026-11-16: 102–120 fps, the view renders in
-  0.15–0.18 ms; Petr found text, scrolling and zoom fine.
-- [x] **Acme can be connected.** Internal app in the Acme organisation
-  (see Decisions); consent and loopback redirect verified 2026-11-13.
+  0.15–0.18 ms; text, scrolling and zoom were found fine.
+- [x] **A Workspace can be connected.** Internal app in the Workspace's
+  organisation (see Decisions); consent and loopback redirect verified
+  2026-11-13.
 - [x] **Google sign-in in the app.** `src/auth.rs`: loopback redirect on an
   ephemeral `127.0.0.1` port + PKCE S256, `access_type=offline`, the client
   chosen per account; code exchange with ID-token identity and `hd` check,
   refresh, revoke. Scopes in one consent: `openid`, `email`, `calendar`,
   `contacts.readonly`, `contacts.other.readonly`, `directory.readonly`.
-  `just sign-in-spike acme`, 2026-11-13: the Acme account signed in,
+  `just sign-in-spike workspace` (then named `acme`), 2026-11-13: a Workspace account signed in,
   every scope granted, refresh token stored in the keyring and refreshed,
   6 calendars listed (2 owner, 4 reader). Revoke is unit-tested only; it
   runs live with sign-out in the app.
-- [x] **Client secret at build time.** `tools/dev/with-oauth.sh` reads the
-  clients from 1Password (`op-cache`) into the build environment;
+- [x] **Client secret at build time.** `tools/dev/with-oauth.sh` puts the
+  clients into the build environment (from `private/build-env.sh` or the
+  caller's environment since 2026-11-29);
   `option_env!` compiles them in (`just run`, `just sign-in-spike`). Left:
   the same for the Arch package build (phase 5).
-- [x] **Personal client out of Testing.** `my-apps` published to
+- [x] **Google client out of Testing.** The External project published to
   production with a privacy policy (see Decisions). `just sign-in-spike
-  personal`, 2026-11-13: petronijus@example.org signed in, every scope
+  google` (then named `personal`), 2026-11-13: a consumer account signed in, every scope
   granted, refresh works, 5 calendars listed (3 owner, 2 reader).
 - [x] **Keyring.** `src/secrets.rs` (`TokenStore`, `oo7`) stores, reads and
   deletes a token in gnome-keyring on Omarchy from GPUI's background
@@ -172,7 +179,7 @@ The two things that can sink the project are checked before anything else.
   view): about 10 minutes at three zoom levels. 2026-11-16, captured from
   its window at three hour heights: chip content, calendar stripes,
   response styles and the cascading overlap are recorded in
-  `docs/research/notion-calendar.md` ("Observed in the live app"); 4 and
+  the private research note ("Observed in the live app"); 4 and
   8 are left to calzero's own design.
 
 ## Phase 1 — read-only calendar
@@ -248,7 +255,7 @@ The two things that can sink the project are checked before anything else.
 - [ ] Push relay (see Decisions): `events.watch` channels renewed before
   expiry, the relay forwarding "calendar X changed" over a websocket
   (reconnect with backoff) as `PollNow` for that calendar. Waits for a
-  host (a VM behind a Cloudflare tunnel), deployed only on Petr's word.
+  host (a VM behind a Cloudflare tunnel), deployed only on the owner's word.
 - [x] Views: day (`1`/`D`), 2–9 days (`2`–`9`), week (`0`/`W`), month (`M`);
   horizontal scroll that snaps to periods; now line. `src/view/` and
   `src/ui/` (2026-11-15): `just run` opens the window on this week
@@ -268,7 +275,7 @@ The two things that can sink the project are checked before anything else.
   scroll event (Wayland sends no gesture end), snaps to the neighbour it
   got 15 % into, else back; a wheel notch steps a period. `T`, `J`/`K`
   and `Ctrl+R` (poll now) came with it. Checked live 2026-11-15 on both
-  accounts: week, month, 3 days. Left: the pan on a touchpad (Petr).
+  accounts: week, month, 3 days. Left: the pan on a touchpad (the owner).
 - [x] Density: hour-height zoom (`Shift+Mod+.` / `,` / `0`, persisted,
   12 hours per screen by default); all-day lane with "+N" overflow,
   collapsible (`Shift+Mod+A`); multi-day spans; overlap layout; one block
@@ -319,7 +326,7 @@ The two things that can sink the project are checked before anything else.
   when an account needs it; until then `just sign-in-spike`.
   2026-11-16, built, live run with both accounts still to do: the
   accounts dialog (`A`, or an account's name in the sidebar) lists the
-  accounts with their state; `Enter` adds a personal or Acme account,
+  accounts with their state; `Enter` adds an account of a kind the build offers (Google, Workspace),
   or signs the selected one in again when it needs to (`S` for any
   account; its own client, pre-selected on Google's page; `Enter` on an
   account that works does nothing), `Ctrl+C` copies the consent link,
@@ -417,7 +424,7 @@ The two things that can sink the project are checked before anything else.
   colour, busy, visibility, reminders); `src/ui/draft.rs`, `view::create::typed`
   and `with_extras`. Live run: `just write-spike`, step 5, calendar
   "chronos test". Teams is covered by tests only (no live run before the
-  Acme admin consents).
+  the Workspace admin consents).
 - [x] Feel of creating (2026-11-16, after the live run): a sent event is
   drawn at once as Google will have it, laid out with the others (no
   faded "saving…"); a drag follows the mouse to the nearest 15-minute
@@ -544,7 +551,7 @@ The two things that can sink the project are checked before anything else.
   `E Shift+Y/N/M` opens the panel at the note field and `Enter` sends the
   answer with it; the question a series asks (this event or all) has a
   field for the note too (typing goes into it) and, for a no, ready-made notes
-  (tiles for the mouse, no shortcuts, as Petr chose); the right-click menu of an event names each command's
+  (tiles for the mouse, no shortcuts, as the owner chose); the right-click menu of an event names each command's
   key and does what the key does. Answers never e-mail anyone.
 - [x] Google Meet added to meetings; join from the panel and `Mod+J`;
   Meet/Zoom/Teams links recognised in location and description (also
@@ -636,7 +643,7 @@ The two things that can sink the project are checked before anything else.
     address; the directory is asked for the part before the `@`, which it
     matches, not a whole address); photos are fetched only from Google's
     photo hosts into `~/.cache/calzero/avatars` and kept 30 days. Checked
-    live 2026-11-18: names for every Acme guest, photos where one is set
+    live 2026-11-18: names for every guest of the Workspace, photos where one is set
     (`examples/identify_spike.rs`). Initials on a colour stand in for the
     others.
   - The card has the window's whole height; only its side follows the
@@ -752,7 +759,7 @@ The two things that can sink the project are checked before anything else.
   - Arch package: `just package` builds `packaging/arch` from the
     checkout with the OAuth clients (the package is never committed or
     published). Built 2026-11-17.
-- [x] Install on the desktop (2026-11-17, Petr's choice): the package
+- [x] Install on the desktop (2026-11-17, the owner's choice): the package
   (`pacman -U`), autostart as Notion Calendar's (an XDG entry,
   `~/.config/autostart/calzero.desktop`) with its window in the same tile,
   tabbed with it (`["calzero"] = "4"` in `hypr/zones_apps.lua`; both kept
@@ -784,7 +791,7 @@ The two things that can sink the project are checked before anything else.
 Asked for 2026-11-21: the settings were one short list, the calendars'
 default reminders could not be reached at all, and meetings must be able
 to get Microsoft Teams, not only Google Meet. Modelled on Notion
-Calendar's settings (`docs/research/notion-calendar.md` §8 and its
+Calendar's settings (the private research note §8 and its
 `settingsView.*` strings: General, Calendars, Notifications,
 Conferencing), adapted: the keyboard reaches everything, and what Notion
 only links to in Google (a calendar's default reminders) is edited here.
@@ -830,9 +837,9 @@ only links to in Google (a calendar's default reminders) is edited here.
   meeting (`POST /me/onlineMeetings`, `ms::graph`) and puts its join link
   into the event's location (or description, keeping a physical location),
   so `E G`, Join and the notifications find it. The Entra app is
-  registered in the Acme tenant (ids in 1Password,
-  `calzero Microsoft Entra app`).
-  - [ ] **Admin consent in the Acme tenant**: its user-consent policy
+  registered in the owner's tenant (ids in the build environment,
+  `CALZERO_MS_CLIENT_ID`, `CALZERO_MS_TENANT_ID`).
+  - [ ] **Admin consent in that tenant**: its user-consent policy
     blocks users from consenting to the app ("Approval required"), although
     none of the three scopes needs admin consent by itself. A Cloud
     Application Administrator or Global Administrator grants it once:

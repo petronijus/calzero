@@ -44,6 +44,15 @@ In Meet with, `Ctrl+↑`/`↓` changes the meeting length and `Enter` on an
 empty field creates the event at the chosen time. Every key is listed in
 `key_bindings` in `src/ui/mod.rs`.
 
+## Install / Build
+
+calzero ships no binary and no Google credentials; you build it with your
+own Google OAuth client. On Arch or Omarchy: install the toolchain, create
+the client, export its ID and secret, then `just package` and
+`just install`. Every step, the build variables and what each optional
+piece (a Workspace, address suggestions, Teams meetings) adds:
+[Building your own calzero](docs/development.md#building-your-own-calzero).
+
 ## Quickstart
 
 On a machine with the pinned toolchain ([`docs/development.md`](docs/development.md)):
@@ -52,7 +61,7 @@ On a machine with the pinned toolchain ([`docs/development.md`](docs/development
 just setup     # checks the toolchain, installs git hooks, fetches dependencies
 just check     # fast lane: formatting, clippy, docs, unit tests
 just ci        # full gate: check + optimised build
-just run       # run the app
+just run       # run the app (needs your OAuth client, see above)
 ```
 
 `just` alone lists every recipe.
@@ -80,6 +89,7 @@ is cut: [`docs/development.md`](docs/development.md#releasing).
 src/        the app: library modules (testable without a window) + main.rs
 tools/dev/  formatter, docs check, commit-msg check, toolchain doctor
 docs/       plan, development guide, research
+private/    optional, gitignored overlay of the maintainer (build environment, notes)
 ```
 
 ## Docs
@@ -94,3 +104,11 @@ docs/       plan, development guide, research
 
 Rust (edition 2024) · GPUI · Google Calendar API v3. Dev tooling: just ·
 lefthook · gitleaks · rustfmt · clippy · ruff (dev scripts).
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option. Unless you explicitly state
+otherwise, any contribution intentionally submitted for inclusion in
+calzero by you, as defined in the Apache-2.0 license, shall be dual
+licensed as above, without any additional terms or conditions.
