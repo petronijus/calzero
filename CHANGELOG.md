@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-01
+
 ### Changed
 
 - No OAuth client is in the source any more, calzero's own included. The
