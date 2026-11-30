@@ -117,10 +117,16 @@ flowchart LR
 
 ## 🚀 Install
 
-calzero is built from source. Google sign-in works out of the box, with no
-Google Cloud project of your own.
+Google sign-in works out of the box, with no Google Cloud project of your
+own.
 
-**Arch / Omarchy:**
+**Arch / Omarchy, prebuilt (x86_64):** download the `.pkg.tar.zst` of the
+[latest release](https://github.com/petronijus/calzero/releases/latest),
+then `sudo pacman -U calzero-*.pkg.tar.zst`. It signs Google accounts in;
+address suggestions, Teams meetings and a Workspace's internal app need
+build settings of your own (below).
+
+**Arch / Omarchy, from source:**
 
 ```sh
 sudo pacman -S rust just lefthook gitleaks uv \
