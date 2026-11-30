@@ -5,7 +5,7 @@
 # just lacks what it enables:
 #
 #   CALZERO_GOOGLE_CLIENT_ID, _SECRET          any Google account (src/auth.rs);
-#                                              without them calzero's own client
+#                                              without them no Google sign-in
 #   CALZERO_GOOGLE_WORKSPACE_DOMAINS           a Workspace with an Internal app
 #   CALZERO_GOOGLE_WORKSPACE_NAME              how the accounts dialog names it
 #   CALZERO_GOOGLE_WORKSPACE_CLIENT_ID, _SECRET  that Internal app
@@ -45,7 +45,7 @@ fi
 missing() { [[ -z ${!1:-} || -z ${!2:-} ]]; }
 if [[ -n ${CALZERO_GOOGLE_CLIENT_ID:-}${CALZERO_GOOGLE_CLIENT_SECRET:-} ]] &&
     missing CALZERO_GOOGLE_CLIENT_ID CALZERO_GOOGLE_CLIENT_SECRET; then
-    echo "with-oauth: half a Google OAuth client (CALZERO_GOOGLE_CLIENT_ID/_SECRET); the build uses calzero's own" >&2
+    echo "with-oauth: half a Google OAuth client (CALZERO_GOOGLE_CLIENT_ID/_SECRET); this build cannot sign Google accounts in" >&2
 fi
 if [[ -n ${CALZERO_GOOGLE_WORKSPACE_DOMAINS:-} ]] &&
     missing CALZERO_GOOGLE_WORKSPACE_CLIENT_ID CALZERO_GOOGLE_WORKSPACE_CLIENT_SECRET; then

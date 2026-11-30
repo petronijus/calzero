@@ -98,6 +98,11 @@ package:
     tools/dev/package.sh
     tools/dev/prune-target.py target/dist
 
+# Build calzero's official package for a GitHub release (on a release tag; only calzero's own client, from private/release-env.sh)
+package-public:
+    tools/dev/package-public.sh
+    tools/dev/prune-target.py target/dist
+
 # Install the newest package built (asks for sudo)
 install:
     pkg=$(ls -t packaging/arch/calzero-*.pkg.tar.zst | head -n 1) && sudo pacman -U "$pkg"

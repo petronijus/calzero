@@ -117,33 +117,32 @@ flowchart LR
 
 ## 🚀 Install
 
-Google sign-in works out of the box, with no Google Cloud project of your
-own.
-
-**Arch / Omarchy, prebuilt (x86_64):** download the `.pkg.tar.zst` of the
+**Arch / Omarchy (x86_64):** download the `.pkg.tar.zst` of the
 [latest release](https://github.com/petronijus/calzero/releases/latest),
-then `sudo pacman -U calzero-*.pkg.tar.zst`. It signs Google accounts in;
-address suggestions, Teams meetings and a Workspace's internal app need
-build settings of your own (below).
-
-**Arch / Omarchy, from source:**
-
-```sh
-sudo pacman -S rust just lefthook gitleaks uv \
-  vulkan-icd-loader wayland libxkbcommon libxkbcommon-x11 fontconfig freetype2 openssl
-git clone https://github.com/petronijus/calzero && cd calzero
-just setup && just package && just install
-```
+then `sudo pacman -U calzero-*.pkg.tar.zst`. Google sign-in works out of
+the box, with no Google Cloud project of your own.
 
 Start calzero, press `A`, choose **Google account** and sign in in the
 browser. Until Google has verified the app, its consent page warns that it
 is unverified: **Advanced › Go to calzero**.
 
-**Other distributions:** the same libraries under their names, then
-`just build` (`target/release/calzero`). Your own OAuth client, a
-Workspace's internal app, address suggestions and Teams meetings are
-optional build settings:
+**From source** (any distribution): a build from source signs in with a
+Google OAuth client of your own, a free Desktop client in your Google Cloud
+project. Address suggestions, Teams meetings and a Workspace's internal app
+are optional build settings:
 [Building your own calzero](docs/development.md#building-your-own-calzero).
+On Arch:
+
+```sh
+sudo pacman -S rust just lefthook gitleaks uv \
+  vulkan-icd-loader wayland libxkbcommon libxkbcommon-x11 fontconfig freetype2 openssl
+git clone https://github.com/petronijus/calzero && cd calzero
+export CALZERO_GOOGLE_CLIENT_ID=… CALZERO_GOOGLE_CLIENT_SECRET=…
+just setup && just package && just install
+```
+
+Elsewhere, the same libraries under their names, then `just build`
+(`target/release/calzero`).
 
 ---
 

@@ -3,8 +3,9 @@
 #
 # makepkg writes the version it works out into the PKGBUILD it runs, so it
 # runs on a copy in packaging/arch/build/ (ignored by git) and the
-# committed PKGBUILD stays as it is. The package lands in packaging/arch/,
-# where the last two are kept.
+# committed PKGBUILD stays as it is. The package lands in packaging/arch/
+# ($CALZERO_PKGDEST names another directory: `just package-public` builds
+# into packaging/arch/public/), where the last two are kept.
 # The OAuth clients come from the build environment (with-oauth.sh); the
 # PKGBUILD refuses to build without them.
 set -euo pipefail
@@ -14,12 +15,14 @@ build="$repo/packaging/arch/build"
 mkdir -p "$build"
 cp "$repo/packaging/arch/PKGBUILD" "$build/PKGBUILD"
 cd "$build"
-export CALZERO_REPO="$repo" PKGDEST="$repo/packaging/arch"
+dest=${CALZERO_PKGDEST:-$repo/packaging/arch}
+mkdir -p "$dest"
+export CALZERO_REPO="$repo" PKGDEST="$dest"
 "$repo/tools/dev/with-oauth.sh" makepkg --force --cleanbuild --nodeps "$@"
 
 # The newest package and the one before it, to go back to; the rest is
 # moved to the trash.
-cd "$repo/packaging/arch"
+cd "$dest"
 mapfile -t old < <(find . -maxdepth 1 -name '*.pkg.tar.zst' -printf '%T@ %f\n' | sort -rn | tail -n +3 | cut -d' ' -f2-)
 if ((${#old[@]})); then
     # The trash refuses a bind mount (~/Documents/Dev here): the same

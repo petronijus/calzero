@@ -52,8 +52,9 @@ in the report with the reason.
   (`src/ui/mod.rs`); `tools/dev/readme-check.py` fails on a key that is not
   bound. A new everyday key may earn a row; most keys live in `?` only.
 - "Install": every command run as written on a clean machine's terms;
-  sign-in as a stranger sees it (calzero's built-in client, the
-  unverified-app screen until Google verifies it).
+  sign-in as a stranger sees it (the release package carries calzero's
+  client; a build from source needs the user's own, `docs/development.md`;
+  the unverified-app screen until Google verifies it).
 - Condense, never accumulate: the README stays readable in a minute. The
   detail lives in `CHANGELOG.md`, `docs/PLAN.md` and `docs/development.md`.
 

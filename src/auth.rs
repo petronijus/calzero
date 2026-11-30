@@ -215,18 +215,6 @@ impl fmt::Display for ClientKind {
     }
 }
 
-/// calzero's own Google OAuth client: a Desktop app of the Google Cloud
-/// project `calzero-app` (External, In production), so a build from this
-/// repository signs any Google account in without a client of its own. It
-/// is not confidential: an installed app's secret ships in every binary,
-/// Google does not treat it as a secret (RFC 8252, section 8.5), and PKCE
-/// protects each sign-in. A build names another client with
-/// `CALZERO_GOOGLE_CLIENT_ID` / `_SECRET`; tokens stay with the client that
-/// issued them, so switching clients means signing accounts in again.
-pub const CALZERO_CLIENT_ID: &str =
-    "removed-from-history.apps.googleusercontent.com";
-const CALZERO_CLIENT_SECRET: &str = "removed-from-history";
-
 /// A Google Cloud "Desktop app" OAuth client. `Debug` never prints the
 /// secret.
 #[derive(Clone)]
@@ -260,13 +248,18 @@ impl OAuthClient {
         }
     }
 
-    /// The client compiled into this build. For any account:
-    /// `CALZERO_GOOGLE_CLIENT_ID` / `_SECRET` from the environment at build
-    /// time (`tools/dev/with-oauth.sh`), else calzero's own client
-    /// ([`CALZERO_CLIENT_ID`]), so every build signs Google accounts in.
-    /// For a Workspace's accounts: `CALZERO_GOOGLE_WORKSPACE_CLIENT_ID` /
-    /// `_SECRET` with the [`Workspace`]'s domains; a build without them
-    /// cannot sign that kind of account in.
+    /// The client compiled into this build, from the environment at build
+    /// time (`tools/dev/with-oauth.sh`). For any account:
+    /// `CALZERO_GOOGLE_CLIENT_ID` / `_SECRET`; calzero's official builds
+    /// carry its own Desktop client (Google Cloud project `calzero-app`),
+    /// a build from source names one of its own. For a Workspace's
+    /// accounts: `CALZERO_GOOGLE_WORKSPACE_CLIENT_ID` / `_SECRET` with the
+    /// [`Workspace`]'s domains. A build without a kind's client cannot
+    /// sign that kind of account in ([`Error::NotConfigured`]).
+    ///
+    /// No client is in the source: an installed app's secret is not
+    /// confidential once it ships (RFC 8252, section 8.5; PKCE protects
+    /// each sign-in), but a public repository is not where it belongs.
     pub fn built_in(kind: ClientKind) -> Result<Self, Error> {
         let configured = |id: Option<&'static str>, secret: Option<&'static str>| match (id, secret)
         {
@@ -274,14 +267,11 @@ impl OAuthClient {
             _ => None,
         };
         match kind {
-            ClientKind::Google => {
-                let (id, secret) = configured(
-                    option_env!("CALZERO_GOOGLE_CLIENT_ID"),
-                    option_env!("CALZERO_GOOGLE_CLIENT_SECRET"),
-                )
-                .unwrap_or((CALZERO_CLIENT_ID, CALZERO_CLIENT_SECRET));
-                Some(Self::new(id, secret))
-            }
+            ClientKind::Google => configured(
+                option_env!("CALZERO_GOOGLE_CLIENT_ID"),
+                option_env!("CALZERO_GOOGLE_CLIENT_SECRET"),
+            )
+            .map(|(id, secret)| Self::new(id, secret)),
             ClientKind::Workspace => Workspace::built_in()
                 .zip(configured(
                     option_env!("CALZERO_GOOGLE_WORKSPACE_CLIENT_ID"),
@@ -438,7 +428,17 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::NotConfigured(kind) => {
-                write!(f, "this build has no OAuth client for a {kind}")
+                let vars = match kind {
+                    ClientKind::Google => "CALZERO_GOOGLE_CLIENT_ID and _SECRET",
+                    ClientKind::Workspace => {
+                        "CALZERO_GOOGLE_WORKSPACE_DOMAINS, _CLIENT_ID and _CLIENT_SECRET"
+                    }
+                };
+                write!(
+                    f,
+                    "this build has no OAuth client for a {kind}; build it with {vars} \
+                     (docs/development.md, \"Building your own calzero\")"
+                )
             }
             Error::Io(e) => write!(f, "sign-in listener: {e}"),
             Error::Http(e) => write!(f, "Google could not be reached: {e}"),
@@ -1065,5 +1065,21 @@ mod tests {
             sign_in.url()
         );
         assert!(sign_in.url().starts_with(AUTH_ENDPOINT));
+    }
+
+    #[test]
+    fn a_build_without_a_google_client_says_how_to_get_one() {
+        // No client is in the source: a build signs Google accounts in only
+        // with one from its environment, and says which variables it lacks.
+        if option_env!("CALZERO_GOOGLE_CLIENT_ID").is_some() {
+            return;
+        }
+        let Err(e) = OAuthClient::built_in(ClientKind::Google) else {
+            panic!("a client without CALZERO_GOOGLE_CLIENT_ID");
+        };
+        assert!(matches!(e, Error::NotConfigured(ClientKind::Google)));
+        let message = e.to_string();
+        assert!(message.contains("CALZERO_GOOGLE_CLIENT_ID"), "{message}");
+        assert!(message.contains("docs/development.md"), "{message}");
     }
 }

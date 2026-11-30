@@ -10,6 +10,20 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Changed
+
+- No OAuth client is in the source any more, calzero's own included. The
+  official package (GitHub releases) carries calzero's client; a build
+  from source names one of its own with `CALZERO_GOOGLE_CLIENT_ID` and
+  `_SECRET` (`docs/development.md`, "Building your own calzero"). Without
+  it, adding a Google account says which variables the build lacks, and
+  the Arch package refuses to build.
+- `just package-public` builds the official package from a release tag
+  with only calzero's own client (`private/release-env.sh`), into
+  `packaging/arch/public/`; `.gitleaks.toml` refuses a Google client
+  secret in a commit.
+- The README installs the prebuilt package from GitHub releases.
+
 ## [0.14.1] - 2026-11-30
 
 ### Changed

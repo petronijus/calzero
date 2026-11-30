@@ -55,16 +55,15 @@ build() {
     local repo
     repo=$(_repo)
     cd "$repo"
-    # Every build signs Google accounts in with calzero's own client
-    # (src/auth.rs) unless the environment names another. Half a client
-    # (an id without its secret) is a broken build environment, and a
-    # Workspace without its client cannot sign its accounts in: the package
-    # refuses both rather than install over a working one.
+    # A package signs Google accounts in with the client the environment
+    # names (no client is in the source): the builder's own, or calzero's
+    # for an official package (`just package-public`). A package without
+    # one could sign nobody in, half a client (an id without its secret)
+    # is a broken build environment, and a Workspace without its client
+    # cannot sign its accounts in: the package refuses all three rather
+    # than install over a working one.
     local var missing=()
-    local vars=()
-    if [[ -n ${CALZERO_GOOGLE_CLIENT_ID:-}${CALZERO_GOOGLE_CLIENT_SECRET:-} ]]; then
-        vars+=(CALZERO_GOOGLE_CLIENT_{ID,SECRET})
-    fi
+    local vars=(CALZERO_GOOGLE_CLIENT_{ID,SECRET})
     if [[ -n ${CALZERO_GOOGLE_WORKSPACE_DOMAINS:-} ]]; then
         vars+=(CALZERO_GOOGLE_WORKSPACE_CLIENT_{ID,SECRET})
     fi
@@ -72,7 +71,7 @@ build() {
         [[ -n ${!var:-} ]] || missing+=("$var")
     done
     if ((${#missing[@]})); then
-        error "Incomplete OAuth clients in the environment: ${missing[*]}"
+        error "OAuth client variables missing from the environment: ${missing[*]}"
         error "Build with \`just package\`; docs/development.md says where they come from."
         return 1
     fi

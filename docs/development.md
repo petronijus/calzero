@@ -60,22 +60,24 @@ just setup
 
 ## Building your own calzero
 
-Every build signs Google accounts in with calzero's own OAuth client
-(`CALZERO_CLIENT_ID` in `src/auth.rs`: a Desktop app of the Google Cloud
-project `calzero-app`, External, In production). Its secret is in the
-source on purpose: an installed app's secret ships in every binary, Google
-does not treat it as confidential (RFC 8252, section 8.5), and PKCE
-protects each sign-in. So `just build` from a fresh clone signs any Google
-account in, and nothing below is required. Until Google has verified the
-app, the first consent shows Google's "unverified app" screen
-(Advanced › Go to calzero) and the client is capped at 100 users.
+No OAuth client is in the source. calzero's official packages (GitHub
+releases, `just package-public`, see [Releasing](#releasing)) carry its own
+client, a Desktop app of the Google Cloud project `calzero-app` (External,
+In production); until Google has verified the app, its first consent shows
+the "unverified app" screen (Advanced › Go to calzero) and it is capped at
+100 users. A build from source signs Google accounts in with a client of
+your own (step 1): without `CALZERO_GOOGLE_CLIENT_ID` and `_SECRET` it
+builds and runs, and adding a Google account says what it lacks.
 
-The rest of this section is optional: your own client (step 1), a
-Workspace's Internal app, address suggestions and Teams meetings (step 2).
-Tokens stay with the client that issued them, so after switching clients
-each account signs in again.
+A Desktop client's secret is not confidential once it ships (RFC 8252,
+section 8.5; PKCE protects each sign-in), but it still stays out of a
+public repository: `.gitleaks.toml` refuses one in a commit.
 
-### 1. Your own Google Cloud project (optional)
+Step 2 is optional: a Workspace's Internal app, address suggestions and
+Teams meetings. Tokens stay with the client that issued them, so after
+switching clients each account signs in again.
+
+### 1. Your own Google Cloud project
 
 1. In the [Cloud console](https://console.cloud.google.com/) create a
    project (any name).
@@ -190,6 +192,17 @@ git tag `vX.Y.Z` and a `CHANGELOG.md` section. Write the notes under
 4. Nothing is pushed. Install with `just install` (`sudo pacman -U` of the
    newest package) and publish with `git push --follow-tags`, each on your
    word.
+5. The package for the GitHub release is a second one: `just
+   package-public` (`tools/dev/package-public.sh`) on the release tag, with
+   a clean tree. It drops every `CALZERO_*` variable of your shell and
+   builds with `private/release-env.sh` (`CALZERO_RELEASE_ENV` names
+   another file), which exports only calzero's own client
+   (`CALZERO_GOOGLE_CLIENT_ID` and `_SECRET`, from the password manager),
+   so nothing of your own build (a Workspace, Mapy.com, Microsoft Entra)
+   ships. It lands in `packaging/arch/public/` (gitignored) and fails when
+   the binary carries no Google client. Attach it to the release:
+   `gh release create vX.Y.Z packaging/arch/public/calzero-X.Y.Z-1-x86_64.pkg.tar.zst
+   --notes-file <the CHANGELOG section>`.
 
 `just package` (`tools/dev/package.sh`) runs `makepkg` on a copy of the
 PKGBUILD in `packaging/arch/build/` (gitignored), so the committed PKGBUILD <!-- docs-check: ignore -->

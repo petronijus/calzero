@@ -1,0 +1,14 @@
+# gitleaks: its default rules, plus what they miss for calzero.
+# The pre-commit hook (lefthook.yml) and `gitleaks git` read this file.
+
+[extend]
+useDefault = true
+
+# A Google OAuth client secret. No OAuth client lives in the source, not
+# even calzero's own Desktop client: builds take them from the environment
+# (tools/dev/with-oauth.sh; docs/development.md).
+[[rules]]
+id = "google-oauth-client-secret"
+description = "Google OAuth client secret"
+regex = '''GOCSPX-[A-Za-z0-9_-]{28}'''
+keywords = ["GOCSPX-"]

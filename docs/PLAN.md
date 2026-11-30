@@ -136,6 +136,17 @@ in the private overlay (`private/research/`, see [`research/`](research/README.m
   research note on the replaced app live in that overlay. Variable
   renames: see `CHANGELOG.md`.
 
+- 2026-12-01 — No OAuth client in the source, calzero's own included.
+  GitHub's push protection refused calzero's Desktop client in
+  `src/auth.rs`; its secret is not confidential once it ships (RFC 8252),
+  but a public repository is not its place, and Google scans public code
+  for client secrets. The official packages carry it from
+  `private/release-env.sh` (`just package-public`); a build from source
+  uses its own client. The history was rewritten before the first public
+  push (the client, the research note, the owner's work domain and names
+  removed); the original is the private `calzero-history` repo and a
+  bundle in the overlay.
+
 ## Phase 0 — feasibility (next)
 
 The two things that can sink the project are checked before anything else.
