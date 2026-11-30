@@ -215,6 +215,18 @@ impl fmt::Display for ClientKind {
     }
 }
 
+/// calzero's own Google OAuth client: a Desktop app of the Google Cloud
+/// project `calzero-app` (External, In production), so a build from this
+/// repository signs any Google account in without a client of its own. It
+/// is not confidential: an installed app's secret ships in every binary,
+/// Google does not treat it as a secret (RFC 8252, section 8.5), and PKCE
+/// protects each sign-in. A build names another client with
+/// `CALZERO_GOOGLE_CLIENT_ID` / `_SECRET`; tokens stay with the client that
+/// issued them, so switching clients means signing accounts in again.
+pub const CALZERO_CLIENT_ID: &str =
+    "removed-from-history.apps.googleusercontent.com";
+const CALZERO_CLIENT_SECRET: &str = "removed-from-history";
+
 /// A Google Cloud "Desktop app" OAuth client. `Debug` never prints the
 /// secret.
 #[derive(Clone)]
@@ -248,11 +260,13 @@ impl OAuthClient {
         }
     }
 
-    /// The client compiled into this build, from the environment at build
-    /// time (`tools/dev/with-oauth.sh`): `CALZERO_GOOGLE_CLIENT_ID` /
-    /// `_SECRET` for any account, `CALZERO_GOOGLE_WORKSPACE_CLIENT_ID` /
-    /// `_SECRET` with the [`Workspace`]'s domains for its accounts. A build
-    /// without them still runs; it just cannot sign that kind of account in.
+    /// The client compiled into this build. For any account:
+    /// `CALZERO_GOOGLE_CLIENT_ID` / `_SECRET` from the environment at build
+    /// time (`tools/dev/with-oauth.sh`), else calzero's own client
+    /// ([`CALZERO_CLIENT_ID`]), so every build signs Google accounts in.
+    /// For a Workspace's accounts: `CALZERO_GOOGLE_WORKSPACE_CLIENT_ID` /
+    /// `_SECRET` with the [`Workspace`]'s domains; a build without them
+    /// cannot sign that kind of account in.
     pub fn built_in(kind: ClientKind) -> Result<Self, Error> {
         let configured = |id: Option<&'static str>, secret: Option<&'static str>| match (id, secret)
         {
@@ -260,11 +274,14 @@ impl OAuthClient {
             _ => None,
         };
         match kind {
-            ClientKind::Google => configured(
-                option_env!("CALZERO_GOOGLE_CLIENT_ID"),
-                option_env!("CALZERO_GOOGLE_CLIENT_SECRET"),
-            )
-            .map(|(id, secret)| Self::new(id, secret)),
+            ClientKind::Google => {
+                let (id, secret) = configured(
+                    option_env!("CALZERO_GOOGLE_CLIENT_ID"),
+                    option_env!("CALZERO_GOOGLE_CLIENT_SECRET"),
+                )
+                .unwrap_or((CALZERO_CLIENT_ID, CALZERO_CLIENT_SECRET));
+                Some(Self::new(id, secret))
+            }
             ClientKind::Workspace => Workspace::built_in()
                 .zip(configured(
                     option_env!("CALZERO_GOOGLE_WORKSPACE_CLIENT_ID"),

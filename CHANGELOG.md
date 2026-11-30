@@ -33,6 +33,13 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 - The repo is public: the research note on the replaced app moved out of
   `docs/research/`, and `docs/development.md` explains how to build with
   your own OAuth client.
+- Google sign-in works in every build: calzero's own OAuth client
+  (Google Cloud project `calzero-app`) is built in, so nobody needs a
+  Google Cloud project of their own. `CALZERO_GOOGLE_CLIENT_ID`/`_SECRET`
+  still name another client. A build environment script that returns
+  non-zero now stops the build; the Arch package no longer requires the
+  Google client variables, only complete pairs.
+- Homepage and privacy policy: https://petronijus.github.io/calzero/.
 - Licensed under MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`); the
   Arch package says so and installs the MIT text.
 

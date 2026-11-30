@@ -60,11 +60,22 @@ just setup
 
 ## Building your own calzero
 
-calzero ships no Google OAuth client: Google ties a client to the project
-that made it, so you make your own (free, a few minutes) and build it into
-your binary. Without one the app starts but cannot sign an account in.
+Every build signs Google accounts in with calzero's own OAuth client
+(`CALZERO_CLIENT_ID` in `src/auth.rs`: a Desktop app of the Google Cloud
+project `calzero-app`, External, In production). Its secret is in the
+source on purpose: an installed app's secret ships in every binary, Google
+does not treat it as confidential (RFC 8252, section 8.5), and PKCE
+protects each sign-in. So `just build` from a fresh clone signs any Google
+account in, and nothing below is required. Until Google has verified the
+app, the first consent shows Google's "unverified app" screen
+(Advanced › Go to calzero) and the client is capped at 100 users.
 
-### 1. A Google Cloud project
+The rest of this section is optional: your own client (step 1), a
+Workspace's Internal app, address suggestions and Teams meetings (step 2).
+Tokens stay with the client that issued them, so after switching clients
+each account signs in again.
+
+### 1. Your own Google Cloud project (optional)
 
 1. In the [Cloud console](https://console.cloud.google.com/) create a
    project (any name).
@@ -103,7 +114,7 @@ optional.
 
 | Variable | Enables |
 |---|---|
-| `CALZERO_GOOGLE_CLIENT_ID`, `CALZERO_GOOGLE_CLIENT_SECRET` | signing in any Google account (the client above) |
+| `CALZERO_GOOGLE_CLIENT_ID`, `CALZERO_GOOGLE_CLIENT_SECRET` | your own client for any Google account (step 1) instead of calzero's |
 | `CALZERO_GOOGLE_WORKSPACE_DOMAINS` | a second kind, "Workspace": the domains (comma or space separated) whose accounts it signs in |
 | `CALZERO_GOOGLE_WORKSPACE_NAME` | how the accounts dialog names that Workspace |
 | `CALZERO_GOOGLE_WORKSPACE_CLIENT_ID`, `_SECRET` | the Internal app's Desktop client for that Workspace |
@@ -113,7 +124,7 @@ optional.
 Why a second, Workspace kind: a Workspace may block third-party apps it has
 not configured (`access_not_configured`), while it trusts an Internal app
 of its own organisation. Make that app as in step 1 with **Internal**, in a
-project of that organisation. Everybody else needs only the first client.
+project of that organisation. Everybody else needs no client of their own.
 
 The Microsoft app is a single-tenant "mobile and desktop" registration in
 your Microsoft Entra tenant, public client flows allowed, redirect URI
@@ -124,7 +135,8 @@ policy blocks apps needs an administrator to grant consent once.
 Export the variables in your shell, or put them in `private/build-env.sh`
 (gitignored, sourced by `with-oauth.sh`; `CALZERO_BUILD_ENV` names another
 file). That script may fetch the secrets from a password manager; it must
-not print them:
+not print them, and it fails the build by returning non-zero (say, a
+client it must have and could not load):
 
 ```sh
 export CALZERO_GOOGLE_CLIENT_ID=… CALZERO_GOOGLE_CLIENT_SECRET=…

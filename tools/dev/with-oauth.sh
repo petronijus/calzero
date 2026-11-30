@@ -4,7 +4,8 @@
 # compiles them into calzero. Every one is optional; a build without one
 # just lacks what it enables:
 #
-#   CALZERO_GOOGLE_CLIENT_ID, _SECRET          any Google account (src/auth.rs)
+#   CALZERO_GOOGLE_CLIENT_ID, _SECRET          any Google account (src/auth.rs);
+#                                              without them calzero's own client
 #   CALZERO_GOOGLE_WORKSPACE_DOMAINS           a Workspace with an Internal app
 #   CALZERO_GOOGLE_WORKSPACE_NAME              how the accounts dialog names it
 #   CALZERO_GOOGLE_WORKSPACE_CLIENT_ID, _SECRET  that Internal app
@@ -15,8 +16,9 @@
 # build environment script if there is one: $CALZERO_BUILD_ENV, else
 # private/build-env.sh (the checkout's private overlay, never committed).
 # That script is sourced, so it can fetch secrets from a password manager
-# and export them; it must never print them. docs/development.md shows
-# how to make the Google clients.
+# and export them; it must never print them. It fails the build by
+# returning non-zero (a client it must have and could not load).
+# docs/development.md shows how to make your own Google clients.
 #
 # Cargo tracks the variables `option_env!` reads, so a changed or newly
 # available client rebuilds the crate by itself.
@@ -31,15 +33,19 @@ repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 env_script=${CALZERO_BUILD_ENV:-$repo/private/build-env.sh}
 if [[ -f $env_script ]]; then
     # shellcheck source=/dev/null
-    source "$env_script"
+    if ! source "$env_script"; then
+        echo "with-oauth: $env_script failed; not building" >&2
+        exit 1
+    fi
 elif [[ -n ${CALZERO_BUILD_ENV:-} ]]; then
     echo "with-oauth: CALZERO_BUILD_ENV names no file: $env_script" >&2
     exit 2
 fi
 
 missing() { [[ -z ${!1:-} || -z ${!2:-} ]]; }
-if missing CALZERO_GOOGLE_CLIENT_ID CALZERO_GOOGLE_CLIENT_SECRET; then
-    echo "with-oauth: no Google OAuth client (CALZERO_GOOGLE_CLIENT_ID/_SECRET); Google accounts cannot sign in" >&2
+if [[ -n ${CALZERO_GOOGLE_CLIENT_ID:-}${CALZERO_GOOGLE_CLIENT_SECRET:-} ]] &&
+    missing CALZERO_GOOGLE_CLIENT_ID CALZERO_GOOGLE_CLIENT_SECRET; then
+    echo "with-oauth: half a Google OAuth client (CALZERO_GOOGLE_CLIENT_ID/_SECRET); the build uses calzero's own" >&2
 fi
 if [[ -n ${CALZERO_GOOGLE_WORKSPACE_DOMAINS:-} ]] &&
     missing CALZERO_GOOGLE_WORKSPACE_CLIENT_ID CALZERO_GOOGLE_WORKSPACE_CLIENT_SECRET; then

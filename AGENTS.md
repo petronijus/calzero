@@ -34,10 +34,13 @@ input for the design, not a spec to copy.
 - **Keyboard first.** Every user-facing action has a shortcut in the
   keymap, and an entry in the command menu once it exists (phase 4).
 - **Secrets.** OAuth tokens only in the Secret Service keyring; no tokens
-  in logs. The desktop OAuth client's secret is not confidential to Google
-  (it ships inside the binary), but it still stays out of the repo: it
-  is injected at build time from the environment or `private/build-env.sh`
-  (`docs/development.md`, "Building your own calzero").
+  in logs. calzero's own Google OAuth client (`CALZERO_CLIENT_ID` in
+  `src/auth.rs`, project `calzero-app`) is in the source on purpose: a
+  Desktop client's secret ships in every binary and is not confidential.
+  Every other client, key or app id (the owner's, a Workspace's, Mapy.com,
+  Microsoft Entra) stays out of the repo and is injected at build time
+  from the environment or `private/build-env.sh` (`docs/development.md`,
+  "Building your own calzero").
 - No Notion (or any other product's) branding, icons or assets.
 - All code, comments, docs, logs, commit messages and UI strings are in
   English.

@@ -46,11 +46,12 @@ empty field creates the event at the chosen time. Every key is listed in
 
 ## Install / Build
 
-calzero ships no binary and no Google credentials; you build it with your
-own Google OAuth client. On Arch or Omarchy: install the toolchain, create
-the client, export its ID and secret, then `just package` and
-`just install`. Every step, the build variables and what each optional
-piece (a Workspace, address suggestions, Teams meetings) adds:
+calzero ships no binary yet; you build it. Google sign-in works out of the
+box: every build carries calzero's own Google OAuth client, so you add your
+accounts with `A` and sign in with Google, no Google Cloud project needed.
+On Arch or Omarchy: install the toolchain, then `just package` and
+`just install`. Every step, and what each optional piece (your own OAuth
+client, a Workspace, address suggestions, Teams meetings) adds:
 [Building your own calzero](docs/development.md#building-your-own-calzero).
 
 ## Quickstart
