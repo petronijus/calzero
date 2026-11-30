@@ -64,7 +64,7 @@ input for the design, not a spec to copy.
 | `just reminders-spike <e-mail> <calendar>` | a test calendar's default reminders at Google: set, stale-etag 412, none clears, put back (phase 6 spike) |
 | `just package` | build the Arch package (`tools/dev/package.sh`, OAuth clients from the build environment); version from the last release tag |
 | `just install` | `sudo pacman -U` the newest package built |
-| `just release <version>` | cut a release: bump, changelog, `just ci`, commit, tag, package; pushes nothing |
+| `just release <version>` | cut a release: bump, changelog, `just ci`, commit, tag, package; pushes nothing; refuses new features with an unchanged README (`--readme-reviewed`) |
 | `just build` | optimised build (`target/release/calzero`, OAuth clients from the build environment) |
 | `just doctor` | check this machine against the pins below |
 
@@ -142,7 +142,7 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
 examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, poll,
                writes, who a guest is in the People sources, how long the views'
                event loads take)
-tools/dev/     formatter, docs check, commit-msg check, toolchain doctor,
+tools/dev/     formatter, docs check, README check, commit-msg check, toolchain doctor,
                with-oauth.sh (OAuth clients, the Workspace, the Mapy.com key
                and the Microsoft Entra app ids from the environment or
                `private/build-env.sh` into the build),
@@ -176,6 +176,9 @@ private/       the owner's private overlay: its own git repo, gitignored
   heading) are in `src/ui/widgets.rs`.
 - Formatting is automatic (pre-commit hook): rustfmt (`rustfmt.toml`) and,
   for the Python dev tooling, ruff (`ruff.toml`).
+- `README.md` is the shop window: a user-visible change updates its
+  "What works" or "Keys" row in the same commit, one line each, and
+  `CHANGELOG.md` keeps the story (`docs/development.md`, "The README").
 - The repo is public on GitHub. What is private to the owner (account
   specifics, build secrets, research notes) lives in the `private/` overlay,
   never in a public file.

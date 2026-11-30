@@ -2,7 +2,11 @@
 """release.py X.Y.Z — cuts a calzero release (`just release X.Y.Z`).
 
 1. Checks: a semantic version newer than Cargo.toml's, on `main`, nothing
-   uncommitted, and `## [Unreleased]` in CHANGELOG.md says something.
+   uncommitted, and `## [Unreleased]` in CHANGELOG.md says something. When
+   those notes add something (`### Added`) and README.md has not changed
+   since the last release tag, it stops: the README is the shop window and
+   a release must not leave it advertising the previous one. Review it;
+   `--readme-reviewed` says it rightly stays as it is.
 2. Moves the version: Cargo.toml (and Cargo.lock through cargo), and the
    changelog's Unreleased notes become `## [X.Y.Z] - <today, Prague>`.
 3. `just ci` on the result.
@@ -63,10 +67,28 @@ def notes_of(changelog: str) -> tuple[int, int, str]:
     return start, end, changelog[body:end].strip()
 
 
+def readme_untouched(root: Path) -> bool:
+    """README.md is the same as at the newest release tag (no tag: False)."""
+    last = subprocess.run(
+        ["git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if last.returncode != 0:
+        return False
+    same = subprocess.run(["git", "diff", "--quiet", last.stdout.strip(), "HEAD", "--", "README.md"], cwd=root)
+    return same.returncode == 0
+
+
 def main() -> None:
-    if len(sys.argv) != 2:
-        fail("usage: release.py X.Y.Z")
-    version = sys.argv[1].removeprefix("v")
+    args = sys.argv[1:]
+    readme_reviewed = "--readme-reviewed" in args
+    args = [a for a in args if a != "--readme-reviewed"]
+    if len(args) != 1:
+        fail("usage: release.py X.Y.Z [--readme-reviewed]")
+    version = args[0].removeprefix("v")
     root = Path(run("git", "rev-parse", "--show-toplevel", capture=True))
     cargo_path, changelog_path = root / "Cargo.toml", root / "CHANGELOG.md"
     cargo_toml = cargo_path.read_text()
@@ -84,6 +106,11 @@ def main() -> None:
     start, end, notes = notes_of(changelog)
     if not notes:
         fail(f"{UNRELEASED} says nothing: write what changed first")
+    if "### Added" in notes and not readme_reviewed and readme_untouched(root):
+        fail(
+            "the notes add features but README.md has not changed since the last release:"
+            ' update its "What works" and "Keys" (one line each), or pass --readme-reviewed'
+        )
 
     today = datetime.datetime.now(zoneinfo.ZoneInfo("Europe/Prague")).date()
     moved = [cargo_path, changelog_path, root / "Cargo.lock"]

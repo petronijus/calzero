@@ -40,6 +40,12 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
   non-zero now stops the build; the Arch package no longer requires the
   Google client variables, only complete pairs.
 - Homepage and privacy policy: https://petronijus.github.io/calzero/.
+- README rewritten as the project's shop window: what works, the essential
+  keys, how it works, install for anyone, privacy. `tools/dev/readme-check.py`
+  (in `just lint-docs` and the pre-commit hook) fails on a key the README
+  names that the keymap lacks and on a "What works" row longer than one
+  line; `just release` refuses notes with `### Added` while the README is
+  unchanged since the last tag (`--readme-reviewed` overrides).
 - Licensed under MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`); the
   Arch package says so and installs the MIT text.
 

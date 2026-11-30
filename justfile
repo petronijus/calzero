@@ -37,9 +37,10 @@ fmt-check:
 lint:
     cargo clippy --locked --all-targets -- -D warnings
 
-# Docs name only recipes, files, headings and imports that exist
+# Docs name only recipes, files, headings and imports that exist; the README only keys that exist, in short rows
 lint-docs:
     tools/dev/docs-check.py
+    tools/dev/readme-check.py
 
 # Unit tests (library and binary)
 test:
@@ -101,9 +102,9 @@ package:
 install:
     pkg=$(ls -t packaging/arch/calzero-*.pkg.tar.zst | head -n 1) && sudo pacman -U "$pkg"
 
-# Cut a release: version bump, changelog, `just ci`, commit, tag vX.Y.Z, package (nothing is pushed)
-release version:
-    tools/dev/release.py {{version}}
+# Cut a release: version bump, changelog, `just ci`, commit, tag vX.Y.Z, package (nothing is pushed); --readme-reviewed when the README rightly stays as it was
+release version *flags:
+    tools/dev/release.py {{version}} {{flags}}
 
 # Link the Omarchy bar widget into the shell's user plugins: the installed package's copy when there is one (it updates with the package), else this checkout's; `omarchy restart shell` loads a new version
 install-bar-widget:

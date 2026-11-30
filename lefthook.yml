@@ -15,7 +15,7 @@ pre-commit:
     - name: docs
       # No glob: renaming a file or a recipe breaks docs the commit never
       # touches. The whole run takes well under a second.
-      run: tools/dev/docs-check.py
+      run: tools/dev/docs-check.py && tools/dev/readme-check.py
 
 commit-msg:
   jobs:

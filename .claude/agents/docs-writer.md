@@ -16,7 +16,7 @@ disagrees with the code is a bug.
 |---|---|
 | Rules every agent follows, commands, layout, pins | `AGENTS.md` |
 | Claude Code specifics (hooks, agents, skills) | `CLAUDE.md` (imports AGENTS.md) |
-| What the project is, quickstart, doc index | `README.md` |
+| What the project is, what works, the essential keys, install, doc index | `README.md` (the shop window, see below) |
 | Toolchain, setup per OS, checks, hooks, troubleshooting | `docs/development.md` |
 | Plan, phases, status, decisions | `docs/PLAN.md` |
 | Analyses of other apps (input, not specs) | `docs/research/` (public ones; the owner's own are in the gitignored `private/research/`) |
@@ -28,13 +28,34 @@ disagrees with the code is a bug.
 2. Verify before writing: every command exists (`just --list`, scripts),
    every path exists, every version matches the build files. Then run
    `just lint-docs`: it proves the recipes, links, anchors, repo paths and
-   `@imports` the docs name; it must pass. It cannot judge whether the
+   `@imports` the docs name, and the README's keys and row lengths; it
+   must pass. It cannot judge whether the
    prose is true; that part is yours.
 3. Keep `AGENTS.md` and `CLAUDE.md` under 200 lines each; detail goes to
    `docs/` and `.claude/rules/`, linked.
 4. When an interface or format changes, update its spec in the same change
    and name the contract tests that must change with it.
 5. Status and decisions carry a date (YYYY-MM-DD, Europe/Prague).
+
+## README.md, the shop window
+
+Review it on **every** run; on any change to what a user sees, update it.
+Never skip it silently: if a real review finds nothing to change, say so
+in the report with the reason.
+
+- "What works": one row per area, **one line** (Notes within 160
+  characters): the current state, never history, root causes or
+  measurements. If you are writing a second sentence into a cell, it is a
+  `CHANGELOG.md` bullet in the wrong file: move it. ✅ only for what the
+  code does today, ⏳ for planned or partial.
+- "Keys": the essentials only, each verified in `key_bindings`
+  (`src/ui/mod.rs`); `tools/dev/readme-check.py` fails on a key that is not
+  bound. A new everyday key may earn a row; most keys live in `?` only.
+- "Install": every command run as written on a clean machine's terms;
+  sign-in as a stranger sees it (calzero's built-in client, the
+  unverified-app screen until Google verifies it).
+- Condense, never accumulate: the README stays readable in a minute. The
+  detail lives in `CHANGELOG.md`, `docs/PLAN.md` and `docs/development.md`.
 
 ## Style
 
@@ -44,5 +65,6 @@ paths and commands in backticks.
 
 ## Report
 
-The files you changed, one line each on what and why, whether
-`just lint-docs` passes, and any claim you could not verify.
+The files you changed, one line each on what and why, the README verdict
+(updated, or unchanged and why), whether `just lint-docs` passes, and any
+claim you could not verify.

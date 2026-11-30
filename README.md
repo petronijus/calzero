@@ -1,115 +1,187 @@
-# calzero
+<div align="center">
 
-A native, keyboard-first Google Calendar client for the Linux desktop. It
-is built to stay open all day: dense week and day views that show as much
-as fits, events created and edited from the keyboard in seconds, guests and
-their availability, for several Google accounts at once — at a fraction of
-the memory an Electron calendar needs.
+# 📅 calzero
 
-**Status:** phase 4, power features (2026-11-17): on top of the read-only
-views, events are created, edited, moved, copied and deleted from the
-keyboard, guests are suggested as you type, and a command menu, search,
-quick add, an agenda list, export and settings are in. Accounts are added,
-signed in again and signed out in the app's accounts dialog (`A`); see
-[`docs/PLAN.md`](docs/PLAN.md).
+### A native, keyboard-first Google Calendar client for the Linux desktop.
 
-## Keys for power features
+[![release](https://img.shields.io/github/v/tag/petronijus/calzero?sort=semver&label=release&color=8957e5)](CHANGELOG.md)
+[![Rust](https://img.shields.io/badge/Rust-2024-dea584?logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![GPUI](https://img.shields.io/badge/UI-GPUI%20·%20GPU--rendered-1f6feb)](https://www.gpui.rs)
+[![platform](https://img.shields.io/badge/Linux-Wayland%20·%20Omarchy%20·%20Hyprland-008b8b?logo=linux&logoColor=white)](#-install)
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#-license)
+
+Dense week and day views that show as much as fits, events created and
+edited from the keyboard in seconds, guests and their availability, for
+several Google accounts at once. It stays open all day in **about a quarter
+of the memory** of the Electron calendar it replaces.
+
+[**Install**](#-install) · [**Keys**](#️-keys) · [**What works**](#-what-works) · [**Changelog**](CHANGELOG.md) · [**Privacy**](https://petronijus.github.io/calzero/privacy.html)
+
+</div>
+
+---
+
+## ✨ Why
+
+Calendar apps on the Linux desktop are web pages in a box: a gigabyte of
+memory to show a week, and a mouse for every edit. calzero is a native Rust
+app on [GPUI](https://www.gpui.rs), the GPU-accelerated framework behind
+the Zed editor. Every view renders from a local copy of your calendars, so
+the window never waits on the network, and every action has a key.
+
+> Press `Q`, type `Lunch with Alex tomorrow 12`, press `Enter`. It is in
+> Google Calendar before you could have found the mouse.
+
+---
+
+## 🎯 What works
+
+One line per area. The full story (decisions, measurements, live runs) is
+in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/PLAN.md`](docs/PLAN.md).
+
+| Area | | Notes |
+|---|:---:|---|
+| 🗓 **Views** | ✅ | day, 2–9 days, week, month and an agenda list; hour zoom, hidden weekends and declined events |
+| 👥 **Accounts** | ✅ | several Google accounts side by side, personal and Workspace, added and removed in the app (`A`) |
+| 🔄 **Sync** | ✅ | incremental per calendar (`syncToken`), again at once on wake and when the network returns |
+| ✍️ **Create and edit** | ✅ | click, drag or `C`; every field from the keyboard (`E` chords); drag to move and resize with snapping |
+| 🔁 **Recurring events** | ✅ | expanded locally from `RRULE`, `RDATE` and `EXDATE`; an edit asks: this, this and following, or all |
+| 🛡 **Safe writes** | ✅ | optimistic with visible rollback; each change carries the event's `etag`, a conflict is shown, never overwritten |
+| ✉️ **No surprise e-mail** | ✅ | guests are notified only when you confirm it in that action |
+| 🙋 **Guests** | ✅ | suggestions from people you met, contacts and the Workspace directory; optional or required; RSVP with a note |
+| 🔍 **Availability** | ✅ | guests' free/busy over the grid (`E F`); Meet with (`F`): their calendars side by side and suggested times |
+| 🌍 **Time zones** | ✅ | up to four zone columns, travel to a zone (`Z`), a prompt when the system's zone changes |
+| 📹 **Video calls** | ✅ | Google Meet or your own link, Microsoft Teams as a build option; join with `Ctrl+J` |
+| 🏝 **Out of office** | ✅ | Google's own out-of-office events, declining the invitations they cover (`Shift+O`) |
+| 🧭 **Command menu and search** | ✅ | every action by name with its key (`Ctrl+K`); event search (`/`); one-line quick add (`Q`) |
+| 📥 **Invitations** | ✅ | an inbox of pending invitations (`I`) and desktop notifications with Yes, No and Maybe |
+| 🔔 **Reminders** | ✅ | desktop notifications with snooze; a meeting alert with Join a minute before |
+| 🧩 **Omarchy bar** | ✅ | the next meeting in the bar with join and RSVP (`calzero --next`) |
+| 📤 **Export** | ✅ | selected events as an iCalendar file (`E X`); any event opens in Google Calendar (`O`) |
+| ⚙️ **Settings** | ✅ | week start, clock, durations, theme, notifications, each calendar's defaults, conferencing (`Ctrl+,`) |
+| ⚡ **Push updates** | ⏳ | new meetings within seconds instead of at the next poll need a small relay; planned |
+| 📦 **Binary releases** | ⏳ | built from source today; `just package` makes the Arch package |
+
+---
+
+## ⌨️ Keys
+
+The essentials. `?` in the app lists every key, `Ctrl+K` finds every
+action by name, and the full keymap is `key_bindings` in
+[`src/ui/mod.rs`](src/ui/mod.rs).
 
 | Key | Does |
 |---|---|
-| `Ctrl+K` | command menu: every action by name, with its key |
-| `?` | shortcuts overlay |
-| `/` or `Ctrl+F` | search events |
-| `Q` | quick add: type an event in one line |
-| `L` | toggle the agenda list |
-| `E J` | an event's video call: add, swap or remove (`Enter` adds the preferred one to an event without any) |
-| `Ctrl+Shift+B` | dock the event panel at the right, or let it float |
-| `E X` | export the selected events as an iCalendar file |
-| `Ctrl+,` | settings |
+| `D` `W` `M` · `2`–`9` | day, week, month · that many days |
+| `T` · `Shift+←` `Shift+→` · `.` | today · previous, next period · go to a date |
+| `C` · `Q` | create an event · quick add in one line |
+| `N` `B` · `Enter` | next, previous event · open it |
+| `E T` `E S` `E D` `E R` | edit the title, start, day, repeat (and more `E` chords) |
+| `E P` · `F` | edit guests · Meet with: find a time with people |
+| `E Y` `E N` `E M` | answer yes, no, maybe (`Shift` adds a note) |
+| `Ctrl+J` · `E J` | join the call · add, swap or remove a call |
+| `Ctrl+C` `Ctrl+X` `Ctrl+V` `Ctrl+D` | copy, cut, paste, duplicate events |
+| `Delete` · `Ctrl+Z` | delete · undo (the remote delete waits for the undo window) |
+| `Ctrl+K` · `/` · `?` | command menu · search · every shortcut |
+| `L` · `I` · `A` · `Ctrl+,` | agenda · invitations · accounts · settings |
 
-## Keys for people
+---
 
-| Key | Does |
-|---|---|
-| `E P` | edit guests; `↑`/`↓` choose a guest or suggestion, `Enter` takes it, `Alt+O` optional/required, `Alt+X` remove, `Esc` closes |
-| `F` | Meet with: pick people, see their calendars and suggested times |
-| `P` | add someone's calendar to your list (a dialog; colour, hide or remove it from the sidebar) |
-| `E F` | overlay the guests' free/busy on the grid (`Esc` hides it) |
-| `E Y` / `E N` / `E M` | answer yes / no / maybe (in the open card without `E`, as all its keys); an event of a series asks which events (`Tab` switches) and what is typed there goes along as a note; for a no there are ready-made ones to click |
-| `E Shift+Y` / `Shift+N` / `Shift+M` | answer with a note |
-| `Shift+O` | out of office: days away (the selected event's), which of their invitations to decline, a message; Google declines new ones. Offered for a new event named as time off (`Alt+H` hides the offer); `Alt+Shift+O` or the cross by the account turns it off; Settings → Out of office says what it starts with |
-| right click | an event's context menu, each entry names its key |
+## 🧠 How it works
 
-In Meet with, `Ctrl+↑`/`↓` changes the meeting length and `Enter` on an
-empty field creates the event at the chosen time. Every key is listed in
-`key_bindings` in `src/ui/mod.rs`.
+```mermaid
+flowchart LR
+    G([☁️ Google<br/>Calendar and People API]) -->|incremental sync<br/>syncToken| P[poller<br/>per account]
+    P --> S[(🗄 SQLite store<br/>on your disk)]
+    S --> V[🖼 views<br/>GPUI, GPU-rendered]
+    V -->|keys| E[edit]
+    E -->|optimistic| S
+    E -->|If-Match etag<br/>explicit sendUpdates| G
+    K[(🔐 Secret Service<br/>keyring)] -.->|refresh token| P
 
-## Install / Build
+    style V fill:#1f6feb,stroke:#1f6feb,color:#fff
+    style S fill:#8957e5,stroke:#8957e5,color:#fff
+```
 
-calzero ships no binary yet; you build it. Google sign-in works out of the
-box: every build carries calzero's own Google OAuth client, so you add your
-accounts with `A` and sign in with Google, no Google Cloud project needed.
-On Arch or Omarchy: install the toolchain, then `just package` and
-`just install`. Every step, and what each optional piece (your own OAuth
-client, a Workspace, address suggestions, Teams meetings) adds:
-[Building your own calzero](docs/development.md#building-your-own-calzero).
+- **The window never waits.** Views read the local store; network, disk
+  and keyring work run off the UI thread.
+- **Sync only reads.** Every write traces back to one action of yours,
+  carries the event's `etag`, and says explicitly whether guests are told.
+- **Time is exact.** Timed events are UTC instants plus an IANA zone,
+  all-day events civil dates with an exclusive end, and series expand on
+  the wall clock, so a weekly 9:00 stays at 9:00 across a DST change.
 
-## Quickstart
+---
 
-On a machine with the pinned toolchain ([`docs/development.md`](docs/development.md)):
+## 🚀 Install
+
+calzero is built from source. Google sign-in works out of the box, with no
+Google Cloud project of your own.
+
+**Arch / Omarchy:**
 
 ```sh
-just setup     # checks the toolchain, installs git hooks, fetches dependencies
-just check     # fast lane: formatting, clippy, docs, unit tests
-just ci        # full gate: check + optimised build
-just run       # run the app (needs your OAuth client, see above)
+sudo pacman -S rust just lefthook gitleaks uv \
+  vulkan-icd-loader wayland libxkbcommon libxkbcommon-x11 fontconfig freetype2 openssl
+git clone https://github.com/petronijus/calzero && cd calzero
+just setup && just package && just install
 ```
 
-`just` alone lists every recipe.
+Start calzero, press `A`, choose **Google account** and sign in in the
+browser. Until Google has verified the app, its consent page warns that it
+is unverified: **Advanced › Go to calzero**.
 
-The version: `calzero --version`, or About (`Ctrl+Shift+I`) in the app.
-What changed in each release: [`CHANGELOG.md`](CHANGELOG.md); how a release
-is cut: [`docs/development.md`](docs/development.md#releasing).
+**Other distributions:** the same libraries under their names, then
+`just build` (`target/release/calzero`). Your own OAuth client, a
+Workspace's internal app, address suggestions and Teams meetings are
+optional build settings:
+[Building your own calzero](docs/development.md#building-your-own-calzero).
 
-## How it works
+---
 
-- **UI:** GPUI (the GPU-accelerated framework behind the Zed editor), native
-  Wayland, rendering from a local store so the window never waits on the
-  network.
-- **Data:** Google Calendar API v3 per account, synced incrementally into a
-  local SQLite store; edits are applied optimistically and sent in the
-  background.
-- **Sign-in:** OAuth 2.0 for installed apps (loopback redirect + PKCE);
-  tokens live in the Secret Service keyring. Guest suggestions use the
-  contacts, other-contacts and directory read scopes; the consent screen
-  lets each be declined, and calzero then skips that source.
+## 🔐 Privacy
 
-## Layout
+calzero has no server. It talks to Google directly from your computer,
+keeps your calendars in a local database only your user can read, and the
+sign-in tokens in the system keyring. No analytics, no tracking. Access to
+contacts and the directory is optional on Google's consent screen.
+[Privacy policy](https://petronijus.github.io/calzero/privacy.html).
 
+---
+
+## 🛠 Development
+
+```sh
+just setup     # toolchain check, git hooks, dependencies
+just check     # formatting, clippy, docs check, unit tests
+just ci        # the full gate: check plus an optimised build
+just run       # run the app
 ```
-src/        the app: library modules (testable without a window) + main.rs
-tools/dev/  formatter, docs check, commit-msg check, toolchain doctor
-docs/       plan, development guide, research
-private/    optional, gitignored overlay of the maintainer (build environment, notes)
-```
 
-## Docs
+`just` alone lists every recipe. There is no hosted CI: `just ci` is the
+CI, and the pre-push hook runs the fast lane.
 
 | Doc | For |
 |---|---|
-| [`docs/PLAN.md`](docs/PLAN.md) | phases, current status, decisions |
-| [`docs/development.md`](docs/development.md) | toolchain, setup per OS, checks, git hooks, troubleshooting |
-| [`AGENTS.md`](AGENTS.md) | rules for coding agents (Claude Code, Cursor, Codex) |
+| [`docs/development.md`](docs/development.md) | toolchain, setup per OS, building your own, checks, releases, troubleshooting |
+| [`docs/PLAN.md`](docs/PLAN.md) | phases, status, decisions |
+| [`CHANGELOG.md`](CHANGELOG.md) | what changed in each release |
+| [`AGENTS.md`](AGENTS.md) | the hard rules and the layout, for coding agents and people alike |
 
-## Stack
+The running version: `calzero --version`, or About (`Ctrl+Shift+I`).
 
-Rust (edition 2024) · GPUI · Google Calendar API v3. Dev tooling: just ·
-lefthook · gitleaks · rustfmt · clippy · ruff (dev scripts).
+**Stack:** Rust 2024 · GPUI and gpui-component · SQLite · Google Calendar
+API v3 and People API · oo7 (Secret Service) · just · lefthook · gitleaks.
 
-## License
+---
+
+## 📄 License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT) at your option. Unless you explicitly state
 otherwise, any contribution intentionally submitted for inclusion in
 calzero by you, as defined in the Apache-2.0 license, shall be dual
 licensed as above, without any additional terms or conditions.
+
+calzero is not affiliated with Google. Google Calendar is a trademark of
+Google LLC.
