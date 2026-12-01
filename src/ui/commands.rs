@@ -28,12 +28,14 @@ pub enum Does {
     Action(Box<dyn Action>),
     /// Shows or hides a calendar.
     Calendar(CalendarKey),
+    /// Opens the settings at a row.
+    Setting(calzero::view::settings::Place),
 }
 
 pub struct Entry {
     pub section: &'static str,
     pub title: String,
-    pub keywords: &'static str,
+    pub keywords: String,
     pub does: Does,
     pub keys: String,
 }
@@ -576,7 +578,7 @@ impl CalendarView {
             .map(|(section, title, keywords, action)| Entry {
                 section,
                 title: title.to_owned(),
-                keywords,
+                keywords: keywords.to_owned(),
                 keys: label(&*action),
                 does: Does::Action(action),
             })
@@ -591,10 +593,31 @@ impl CalendarView {
                     row.name,
                     row.account
                 ),
-                keywords: "calendar toggle",
+                keywords: "calendar toggle".to_owned(),
                 keys: String::new(),
                 does: Does::Calendar(row.key),
             });
+        }
+        // Each row of the settings, to open them at it (not among the
+        // shortcuts: they have no key); the sections that are only a way
+        // to a dialog have commands of their own.
+        use calzero::view::settings::{Place, Section};
+        for place in Place::all() {
+            if !shortcuts
+                && let Place::Row(section, row) = place
+                && !matches!(
+                    section,
+                    Section::Accounts | Section::Shortcuts | Section::About
+                )
+            {
+                entries.push(Entry {
+                    section: "Settings",
+                    title: format!("Settings: {}", row.label()),
+                    keywords: place.keywords(),
+                    keys: String::new(),
+                    does: Does::Setting(place),
+                });
+            }
         }
         drop(keymap);
         // Back exactly where the keyboard was, a text field included.
@@ -641,7 +664,7 @@ impl CalendarView {
         let items: Vec<(&str, &str)> = m
             .entries
             .iter()
-            .map(|e| (e.title.as_str(), e.keywords))
+            .map(|e| (e.title.as_str(), e.keywords.as_str()))
             .collect();
         m.shown = rank(text, &items);
         m.at = 0;
@@ -676,11 +699,13 @@ impl CalendarView {
             .map(|e| match &e.does {
                 Does::Action(action) => Does::Action(action.boxed_clone()),
                 Does::Calendar(key) => Does::Calendar(*key),
+                Does::Setting(place) => Does::Setting(*place),
             });
         self.depart(|d| &mut d.commands, m, cx);
         match does {
             Some(Does::Action(action)) => window.dispatch_action(action, cx),
             Some(Does::Calendar(key)) => self.toggle_calendar_shown(key, cx),
+            Some(Does::Setting(place)) => self.open_settings_place(place, window, cx),
             None => {}
         }
         cx.notify();

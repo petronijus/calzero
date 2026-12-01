@@ -77,12 +77,12 @@ in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/PLAN.md`](docs/PLAN.md).
 | 🌍 **Time zones** | up to four zone columns, travel to a zone (`Z`), a prompt when the system's zone changes |
 | 📹 **Video calls** | Google Meet or your own link, Microsoft Teams as a build option; join with `Ctrl+J` |
 | 🏝 **Out of office** | Google's own out-of-office events, declining the invitations they cover (`Shift+O`) |
-| 🧭 **Command menu and search** | every action by name with its key (`Ctrl+K`); event search (`/`); one-line quick add (`Q`) |
+| 🧭 **Command menu and search** | every action and setting by name with its key (`Ctrl+K`); event search (`/`); one-line quick add (`Q`) |
 | 📥 **Invitations** | an inbox of pending invitations (`I`) and desktop notifications with Yes, No and Maybe |
 | 🔔 **Reminders** | desktop notifications with snooze; a meeting alert with Join a minute before |
 | 🧩 **Omarchy bar** | the next meeting in the bar with join and RSVP (`calzero --next`) |
 | 📤 **Export** | selected events as an iCalendar file (`E X`); any event opens in Google Calendar (`O`) |
-| ⚙️ **Settings** | week start, clock, durations, theme, the browser links open in, notifications, each calendar's defaults, conferencing (`Ctrl+,`) |
+| ⚙️ **Settings** | week start, clock, theme, the browser links open in, notifications, each calendar's defaults, conferencing (`Ctrl+,`); `/` searches them |
 
 **On the way:** push updates (new meetings within seconds instead of at the
 next poll, through a small relay) and a macOS build.

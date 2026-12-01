@@ -324,6 +324,44 @@ impl Row {
         }
     }
 
+    /// Other words for it, for searching the settings and the command
+    /// menu: what people may call it.
+    pub fn keywords(self) -> &'static str {
+        match self {
+            Row::WeekStart => "first day monday sunday calendar",
+            Row::Clock => "time format 12 24 hour am pm",
+            Row::Theme => "dark light appearance colours colors mode",
+            Row::Weekends => "saturday sunday hide days",
+            Row::Declined => "rejected no rsvp hide",
+            Row::WorkShown => "office hours shade business",
+            Row::WorkStart => "office hours morning begin",
+            Row::WorkEnd => "office hours evening finish",
+            Row::WorkDays => "business week office",
+            Row::Art => "pictures images artwork",
+            Row::Browser => "browser web url chrome chromium firefox open",
+            Row::Motion => "animation transitions reduce motion fade",
+            Row::DefaultLength => "duration default minutes length new event",
+            Row::StartLate => "trim buffer speedy meetings gap",
+            Row::EndEarly => "trim buffer speedy meetings gap",
+            Row::Reminders => "notifications alerts desktop",
+            Row::MeetingAlert => "notification join before call upcoming",
+            Row::AlertSound => "chime audio sound notification",
+            Row::Snooze => "later remind again",
+            Row::Invites => "invitations notifications rsvp answer",
+            Row::BarAhead => "omarchy waybar panel next meeting",
+            Row::CallProvider => "video call meet teams zoom conferencing",
+            Row::AutoMeet => "automatic video call meet conferencing",
+            Row::MicrosoftAccount => "teams office 365 outlook connect",
+            Row::OpenAccounts => "google sign in out accounts",
+            Row::OpenAway => "out of office vacation holiday",
+            Row::AwayOffer => "vacation holiday day off",
+            Row::AwayNew => "decline invitations away",
+            Row::AwayExisting => "decline meetings away",
+            Row::OpenShortcuts => "keys keyboard bindings hotkeys",
+            Row::OpenAbout => "version build update",
+        }
+    }
+
     /// A short explanation under the row, where one helps.
     pub fn hint(self) -> Option<&'static str> {
         match self {
@@ -490,6 +528,51 @@ impl Row {
     }
 }
 
+/// Where a search of the settings can go: a section, or one of its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Section(Section),
+    Row(Section, Row),
+}
+
+impl Place {
+    /// Every section and every row, in the settings' order.
+    pub fn all() -> Vec<Place> {
+        Section::ALL
+            .iter()
+            .flat_map(|&s| {
+                std::iter::once(Place::Section(s))
+                    .chain(s.rows().iter().map(move |&r| Place::Row(s, r)))
+            })
+            .collect()
+    }
+
+    pub fn section(self) -> Section {
+        match self {
+            Place::Section(s) | Place::Row(s, _) => s,
+        }
+    }
+
+    /// What it is called.
+    pub fn title(self) -> &'static str {
+        match self {
+            Place::Section(s) => s.title(),
+            Place::Row(_, r) => r.label(),
+        }
+    }
+
+    /// The words a search finds it by besides its title: its section,
+    /// its explanation, other names for it.
+    pub fn keywords(self) -> String {
+        match self {
+            Place::Section(s) => s.description().to_owned(),
+            Place::Row(s, r) => {
+                format!("{} {} {}", s.title(), r.hint().unwrap_or(""), r.keywords())
+            }
+        }
+    }
+}
+
 /// The value after (or before) `now` in `all`, round; from the one at
 /// `fallback` when `now` is not among them.
 fn cycle<T: Copy + PartialEq>(all: &[T], now: T, forward: bool, fallback: usize) -> T {
@@ -605,6 +688,40 @@ mod tests {
         assert_eq!(Row::WorkDays.value(&p), "Monday to Saturday");
         Row::WorkShown.change(&mut p, true);
         assert_eq!(Row::WorkShown.value(&p), "Not shown");
+    }
+
+    #[test]
+    fn every_row_is_a_place_a_search_finds() {
+        let all = Place::all();
+        let rows: usize = Section::ALL.iter().map(|s| s.rows().len()).sum();
+        assert_eq!(all.len(), rows + Section::ALL.len());
+        assert_eq!(all[0], Place::Section(Section::General));
+        assert_eq!(all[1], Place::Row(Section::General, Row::WeekStart));
+        let items: Vec<(String, String)> = all
+            .iter()
+            .map(|p| (p.title().to_owned(), p.keywords()))
+            .collect();
+        let items: Vec<(&str, &str)> = items
+            .iter()
+            .map(|(t, k)| (t.as_str(), k.as_str()))
+            .collect();
+        let first = |q: &str| all[crate::view::commands::rank(q, &items)[0]];
+        assert_eq!(first("browser"), Place::Row(Section::General, Row::Browser));
+        assert_eq!(first("links"), Place::Row(Section::General, Row::Browser));
+        assert_eq!(first("dark"), Place::Row(Section::General, Row::Theme));
+        assert_eq!(
+            first("teams"),
+            Place::Row(Section::Conferencing, Row::CallProvider)
+        );
+        assert_eq!(
+            first("snooze"),
+            Place::Row(Section::Notifications, Row::Snooze)
+        );
+        assert_eq!(first("out of office"), Place::Section(Section::Away));
+        assert_eq!(
+            Place::Row(Section::Away, Row::AwayNew).section(),
+            Section::Away
+        );
     }
 
     #[test]

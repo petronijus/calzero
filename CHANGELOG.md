@@ -42,6 +42,13 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
   bar's `calzero --join`), the event in Google Calendar, a place, a Drive
   file and signing in all go there; mail goes to the mail app.
 
+- Searching the settings: `/` or `Ctrl+F` in them opens a field that finds
+  every section, row and calendar by its name, its value, what it is for
+  or another name for it ("browser", "dark", "Teams", a calendar's name);
+  `↑↓` choose, `Enter` goes there, `Esc` lets the search go. The command
+  menu (`Ctrl+K`) lists each setting too, "Settings: Links open in", and
+  opens the settings at it.
+
 ### Fixed
 
 - Settings scroll to the row the keyboard chooses: a row below the fold

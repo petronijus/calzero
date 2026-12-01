@@ -2113,6 +2113,9 @@ impl CalendarView {
             .on_action(cx.listener(|v, _: &SettingsBack, w, cx| v.settings_change(false, w, cx)))
             .on_action(cx.listener(|v, _: &SettingsForward, w, cx| v.settings_change(true, w, cx)))
             .on_action(cx.listener(|v, _: &CloseSettings, w, cx| v.close_settings(w, cx)))
+            .on_action(cx.listener(|v, _: &SettingsFind, w, cx| v.settings_find(w, cx)))
+            .on_action(cx.listener(|v, _: &SettingsFindUp, _, cx| v.settings_find_step(-1, cx)))
+            .on_action(cx.listener(|v, _: &SettingsFindDown, _, cx| v.settings_find_step(1, cx)))
             .on_action(
                 cx.listener(|v, _: &SettingsNextSection, _, cx| v.settings_section(true, cx)),
             )

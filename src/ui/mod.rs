@@ -251,6 +251,9 @@ actions!(
         SettingsRemove,
         SettingsForward,
         CloseSettings,
+        SettingsFind,
+        SettingsFindUp,
+        SettingsFindDown,
         SettingsNextSection,
         SettingsPreviousSection,
         SettingsGeneral,
@@ -610,6 +613,14 @@ fn key_bindings() -> Vec<KeyBinding> {
         // A text field has its own Ctrl+F (find in the text): the event
         // search wins, the way Ctrl+F works everywhere else in calzero.
         KeyBinding::new("ctrl-f", SearchEvents, Some("Input")),
+        // Searching the settings: `/` as in the calendar, Ctrl+F as
+        // everywhere (after the calendar's own Ctrl+F, so that this one
+        // wins in the settings); its field's ↑↓ choose among what it found.
+        KeyBinding::new("/", SettingsFind, settings_keys),
+        KeyBinding::new("ctrl-f", SettingsFind, settings_keys),
+        KeyBinding::new("ctrl-f", SettingsFind, Some("SettingsFind > Input")),
+        KeyBinding::new("up", SettingsFindUp, Some("SettingsFind > Input")),
+        KeyBinding::new("down", SettingsFindDown, Some("SettingsFind > Input")),
         KeyBinding::new("up", SearchUp, search_field),
         KeyBinding::new("down", SearchDown, search_field),
         KeyBinding::new("escape", SearchEscape, search_field),

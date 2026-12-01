@@ -22,9 +22,10 @@ use std::rc::Rc;
 
 use calzero::store::CalendarKey;
 use calzero::view::color::next_in_palette;
+use calzero::view::commands::rank;
 use calzero::view::panel::default_reminders_text;
 use calzero::view::prefs::CallProvider;
-use calzero::view::settings::{Effect, Link, Row, Section};
+use calzero::view::settings::{Effect, Link, Place, Row, Section};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -140,21 +141,124 @@ pub struct SettingsDialog {
     /// The page's scroll, and the row last brought into view: a row the
     /// keyboard chooses below or above what shows scrolls in.
     scroll: ScrollHandle,
-    revealed: Rc<Cell<Option<Place>>>,
+    revealed: Rc<Cell<Option<Spot>>>,
+    /// The search of the settings (`/`, `Ctrl+F`), while it is open.
+    pub find: Option<Find>,
     _subscriptions: Vec<Subscription>,
 }
 
-/// Which row is chosen: the section, whether a calendar's own settings
-/// are open, the row.
-type Place = (Section, bool, usize);
+/// The search of the settings: its field, what it found, the chosen one.
+pub struct Find {
+    pub input: Entity<InputState>,
+    hits: Vec<Hit>,
+    at: usize,
+    _subscription: Subscription,
+}
+
+/// A setting the search found.
+struct Hit {
+    target: Target,
+    title: String,
+    detail: String,
+}
+
+/// Where a found setting is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Place(Place),
+    /// A calendar, by its row in the calendar list.
+    Calendar(usize),
+}
+
+/// Which row is chosen: the section, the page (0 the section's, 1 a
+/// calendar's own, 2 the search), the row.
+type Spot = (Section, u8, usize);
 
 impl SettingsDialog {
-    fn place(&self) -> Place {
+    fn place(&self) -> Spot {
+        if let Some(f) = &self.find {
+            return (self.section, 2, f.at);
+        }
         match self.calendar {
-            Some(_) => (self.section, true, self.calendar_at),
-            None => (self.section, false, self.at),
+            Some(_) => (self.section, 1, self.calendar_at),
+            None => (self.section, 0, self.at),
         }
     }
+}
+
+/// Where `row` of `section` is on its page: the Conferencing and Out of
+/// office pages have rows of their own among the preferences.
+fn page_index(view: &CalendarView, section: Section, row: Row) -> Option<usize> {
+    match section {
+        Section::Conferencing => call_rows(view)
+            .iter()
+            .position(|r| matches!(r, CallRow::Pref(x) if *x == row)),
+        Section::Away => away_rows(view)
+            .iter()
+            .position(|r| matches!(r, AwayRow::Pref(x) if *x == row)),
+        _ => section.rows().iter().position(|r| *r == row),
+    }
+}
+
+/// The label of the row at `at` of `section`'s page, for the tests.
+#[cfg(test)]
+pub(super) fn row_label_at(view: &CalendarView, section: Section, at: usize) -> Option<String> {
+    match section {
+        Section::Away => match away_rows(view).get(at)? {
+            AwayRow::Pref(r) => Some(r.label().to_owned()),
+            _ => None,
+        },
+        Section::Conferencing => match call_rows(view).get(at)? {
+            CallRow::Pref(r) => Some(r.label().to_owned()),
+            _ => None,
+        },
+        _ => section.rows().get(at).map(|r| r.label().to_owned()),
+    }
+}
+
+/// What the search finds for `query`, best first: sections and rows by
+/// their names, values, explanations and other names; calendars by name.
+fn find_hits(view: &CalendarView, query: &str, cx: &App) -> Vec<Hit> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut all: Vec<(Hit, String)> = Place::all()
+        .into_iter()
+        .map(|place| {
+            let (detail, value) = match place {
+                Place::Section(s) => (s.description().to_owned(), String::new()),
+                Place::Row(s, r) => {
+                    let value = row_value(view, r, cx);
+                    (format!("{} · {value}", s.title()), value)
+                }
+            };
+            let hit = Hit {
+                target: Target::Place(place),
+                title: place.title().to_owned(),
+                detail,
+            };
+            (hit, format!("{value} {}", place.keywords()))
+        })
+        .collect();
+    all.extend(view.snapshot.rows.iter().enumerate().map(|(i, row)| {
+        let hit = Hit {
+            target: Target::Calendar(i),
+            title: row.name.clone(),
+            detail: format!("Calendars · {}", row.account),
+        };
+        let words = format!(
+            "{} calendar colour color default reminders shown",
+            row.account
+        );
+        (hit, words)
+    }));
+    let items: Vec<(&str, &str)> = all
+        .iter()
+        .map(|(h, words)| (h.title.as_str(), words.as_str()))
+        .collect();
+    let order = rank(query, &items);
+    let mut all: Vec<Option<Hit>> = all.into_iter().map(|(h, _)| Some(h)).collect();
+    order.into_iter().filter_map(|i| all[i].take()).collect()
 }
 
 /// Over the chosen row: the first time it is drawn chosen, the page
@@ -222,6 +326,7 @@ impl CalendarView {
             s.link = None;
             s.typing = None;
             s.message = None;
+            s.find = None;
             window.focus(&s.focus.clone(), cx);
             cx.notify();
             return;
@@ -277,6 +382,7 @@ impl CalendarView {
             back,
             scroll: ScrollHandle::new(),
             revealed: Rc::default(),
+            find: None,
             _subscriptions: vec![sub, name_sub, url_sub, text_sub],
         });
         cx.notify();
@@ -304,10 +410,12 @@ impl CalendarView {
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(s) = &mut self.settings {
             if !s.focus.is_focused(window) {
-                // What was typed of a link or a text is let go.
+                // What was typed of a link or a text, or searched, is let
+                // go.
                 s.link = None;
                 s.typing = None;
                 s.message = None;
+                s.find = None;
                 window.focus(&s.focus.clone(), cx);
                 cx.notify();
                 return;
@@ -319,6 +427,112 @@ impl CalendarView {
             }
         }
         self.dismiss_settings(window, cx);
+    }
+
+    /// `/` or `Ctrl+F`: the search of the settings, its field focused; in
+    /// it, the text chosen to type over.
+    pub(super) fn settings_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = &mut self.settings else {
+            return;
+        };
+        if let Some(f) = &s.find {
+            let input = f.input.clone();
+            input.update(cx, |i, cx| {
+                i.focus(window, cx);
+                i.select_all(window, cx);
+            });
+            return;
+        }
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search the settings: browser, theme, Teams, a calendar…")
+        });
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |v, input, e: &InputEvent, window, cx| match e {
+                InputEvent::Change => {
+                    let text = input.read(cx).value().to_string();
+                    let hits = find_hits(v, &text, cx);
+                    if let Some(f) = v.settings.as_mut().and_then(|s| s.find.as_mut()) {
+                        f.hits = hits;
+                        f.at = 0;
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => v.settings_find_go(None, window, cx),
+                _ => {}
+            },
+        );
+        input.update(cx, |i, cx| i.focus(window, cx));
+        s.find = Some(Find {
+            input,
+            hits: Vec::new(),
+            at: 0,
+            _subscription: sub,
+        });
+        cx.notify();
+    }
+
+    /// `↑`/`↓` in the search's field.
+    pub(super) fn settings_find_step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(f) = self.settings.as_mut().and_then(|s| s.find.as_mut())
+            && !f.hits.is_empty()
+        {
+            let n = f.hits.len() as isize;
+            f.at = (f.at as isize + by).rem_euclid(n) as usize;
+            cx.notify();
+        }
+    }
+
+    /// `Enter` or a click on what the search found (`hit`, else the
+    /// chosen one): the settings at it, the search closed.
+    fn settings_find_go(
+        &mut self,
+        hit: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self
+            .settings
+            .as_ref()
+            .and_then(|s| s.find.as_ref())
+            .and_then(|f| f.hits.get(hit.unwrap_or(f.at)))
+            .map(|h| h.target)
+        else {
+            return;
+        };
+        if let Some(s) = &mut self.settings {
+            s.find = None;
+        }
+        match target {
+            Target::Place(place) => self.open_settings_place(place, window, cx),
+            Target::Calendar(i) => {
+                self.open_settings_at(Section::Calendars, window, cx);
+                if let Some(s) = &mut self.settings {
+                    s.at = i;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The settings at `place` (the command menu, the search): its
+    /// section, the row chosen.
+    pub(super) fn open_settings_place(
+        &mut self,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings_at(place.section(), window, cx);
+        if let Place::Row(section, row) = place
+            && let Some(at) = page_index(self, section, row)
+            && let Some(s) = &mut self.settings
+        {
+            s.at = at;
+        }
+        cx.notify();
     }
 
     /// Closed from wherever in them: what was typed and not saved is let go.
@@ -339,6 +553,7 @@ impl CalendarView {
             s.link = None;
             s.typing = None;
             s.message = None;
+            s.find = None;
             cx.notify();
         }
     }
@@ -940,13 +1155,16 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
         })
         .collect::<Vec<_>>();
     let body = match (s.section, s.calendar) {
+        _ if s.find.is_some() => find_page(s, &p, cx),
         (Section::Calendars, Some(key)) => calendar_page(view, s, key, &p, cx),
         (Section::Calendars, None) => calendar_list(view, s, &p, cx),
         (Section::Conferencing, _) => calls_page(view, s, &p, cx),
         (Section::Away, _) => away_page(view, s, &p, cx),
         (section, _) => rows_page(view, s, section, &p, cx),
     };
-    let keys = if s.link.is_some() {
+    let keys = if s.find.is_some() {
+        "Type to search · ↑↓ choose · Enter goes there · Esc back"
+    } else if s.link.is_some() {
         "Enter goes on and saves · Esc lets go"
     } else if s.typing.is_some() {
         "Enter saves · Esc lets go"
@@ -1304,6 +1522,68 @@ fn row_value(view: &CalendarView, row: Row, cx: &App) -> String {
         _ => row.value(&view.prefs),
     }
 }
+
+/// The search: its field, then what it found, best first.
+fn find_page(s: &SettingsDialog, p: &Palette, cx: &mut Context<CalendarView>) -> Div {
+    let Some(f) = &s.find else {
+        return div();
+    };
+    let typed = !f.input.read(cx).value().trim().is_empty();
+    let hits = f.hits.iter().enumerate().map(|(i, hit)| {
+        div()
+            .id(("settings-found", i))
+            .relative()
+            .flex()
+            .flex_col()
+            .px_2()
+            .py_1()
+            .rounded(px(style::RADIUS_PX))
+            .cursor_pointer()
+            .hover(|e| e.bg(p.hover))
+            .when(i == f.at, |e| e.bg(p.selection).child(reveal(s)))
+            .child(div().child(hit.title.clone()))
+            .child(
+                div()
+                    .text_color(p.muted)
+                    .text_size(px(style::TEXT_SMALL_PX))
+                    .child(hit.detail.clone()),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |v, _, w, cx| {
+                    cx.stop_propagation();
+                    v.settings_find_go(Some(i), w, cx);
+                }),
+            )
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(heading(
+            "Search",
+            "Every section, row and calendar, by name, value or what it is for.",
+            p,
+        ))
+        .child(
+            div()
+                .key_context(FIND_CONTEXT)
+                .pb_2()
+                .child(Input::new(&f.input)),
+        )
+        .children(hits)
+        .when(typed && f.hits.is_empty(), |e| {
+            e.child(
+                div()
+                    .px_2()
+                    .text_color(p.muted)
+                    .child("Nothing in the settings is called that."),
+            )
+        })
+}
+
+/// The key context around the search's field.
+const FIND_CONTEXT: &str = "SettingsFind";
 
 /// Calendars: every account's calendars, by account.
 fn calendar_list(

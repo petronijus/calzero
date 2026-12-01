@@ -7841,6 +7841,79 @@ fn description_focused(h: &mut Harness) -> bool {
 }
 
 #[gpui::test]
+fn slash_searches_the_settings_and_enter_goes_to_the_row(cx: &mut TestAppContext) {
+    use calzero::view::settings::Section;
+    let mut h = open(cx);
+    let at = |h: &mut Harness| {
+        h.read(|v| {
+            v.settings
+                .as_ref()
+                .map(|s| (s.section, s.at, s.find.is_some()))
+        })
+    };
+    h.keys("ctrl-, /");
+    assert_eq!(at(&mut h), Some((Section::General, 0, true)));
+    // Letters are the search's, not the dialog's keys (`l` would change
+    // a row).
+    h.cx.simulate_input("links");
+    h.keys("enter");
+    assert_eq!(at(&mut h), Some((Section::General, 14, false)));
+    assert_eq!(h.read(|v| v.prefs), Prefs::default(), "nothing changed");
+    // By another name, the second of what it found.
+    h.keys("ctrl-f");
+    h.cx.simulate_input("trim");
+    h.keys("down enter");
+    assert_eq!(
+        at(&mut h),
+        Some((Section::General, 8, false)),
+        "Meetings end"
+    );
+    // A row of the Out of office page, after its own rows.
+    h.keys("/");
+    h.cx.simulate_input("new invitations");
+    h.keys("enter");
+    let row = h.read(|v| {
+        let s = v.settings.as_ref().unwrap();
+        super::settings::row_label_at(v, s.section, s.at)
+    });
+    assert_eq!(row.as_deref(), Some("New invitations"));
+    // A calendar by its name.
+    let name = h.read(|v| v.snapshot.rows[1].name.clone());
+    h.keys("/");
+    h.cx.simulate_input(&name);
+    h.keys("enter");
+    assert_eq!(at(&mut h), Some((Section::Calendars, 1, false)));
+    // Esc lets the search go, the settings stay.
+    h.keys("/");
+    h.cx.simulate_input("zzzz");
+    h.keys("escape");
+    assert_eq!(at(&mut h), Some((Section::Calendars, 1, false)));
+    h.keys("escape");
+    assert!(h.read(|v| v.settings.is_none()));
+}
+
+#[gpui::test]
+fn the_command_menu_opens_the_settings_at_a_row(cx: &mut TestAppContext) {
+    use calzero::view::settings::Section;
+    let mut h = open(cx);
+    h.keys("ctrl-k");
+    h.cx.simulate_input("links open");
+    h.keys("enter");
+    assert_eq!(
+        h.read(|v| v.settings.as_ref().map(|s| (s.section, s.at))),
+        Some((Section::General, 14))
+    );
+    h.keys("escape ctrl-k");
+    h.cx.simulate_input("snooze");
+    h.keys("enter");
+    assert_eq!(
+        h.read(|v| v.settings.as_ref().map(|s| (s.section, s.at))),
+        Some((Section::Notifications, 3)),
+        "Snooze for"
+    );
+}
+
+#[gpui::test]
 fn links_open_in_the_browser_chosen_in_the_settings(cx: &mut TestAppContext) {
     let mut h = open(cx);
     let fake = calzero::browsers::parse_entry(
