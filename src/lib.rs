@@ -5,6 +5,7 @@
 pub mod account;
 pub mod auth;
 pub mod avatars;
+pub mod browsers;
 pub mod calendar;
 pub mod control;
 pub mod event;

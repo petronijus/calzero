@@ -20,6 +20,7 @@ mod drag;
 mod edit;
 mod export;
 mod inbox;
+mod links;
 mod menu;
 mod month;
 mod motion;

@@ -373,12 +373,25 @@ fn meetings() -> Result<
     ),
     String,
 > {
+    meetings_in().map(|(list, zone, prefs, _)| (list, zone, prefs))
+}
+
+/// [`meetings`], and the library they came from.
+fn meetings_in() -> Result<
+    (
+        Vec<Meeting>,
+        jiff::tz::TimeZone,
+        calzero::view::prefs::Prefs,
+        data::Library,
+    ),
+    String,
+> {
     let (library, prefs, zones) =
         data::open_read_only().map_err(|e| format!("cannot read the local store: {e}"))?;
     let system = jiff::tz::TimeZone::system();
     let zone = resolve(zones.primary(), &system).unwrap_or(system);
     let list = ahead(&library, &zone, Timestamp::now())?;
-    Ok((list, zone, prefs))
+    Ok((list, zone, prefs, library))
 }
 
 /// The meetings from `now` on, as far as the bar looks. Blocking.
@@ -457,8 +470,8 @@ pub fn print_next() -> i32 {
 /// `calzero --join`: opens the call of the meeting on now (or starting
 /// within a quarter of an hour) in the browser.
 pub fn join() -> i32 {
-    match meetings() {
-        Ok((list, _, _)) => {
+    match meetings_in() {
+        Ok((list, _, _, library)) => {
             match upcoming::to_join(
                 &list,
                 Timestamp::now(),
@@ -468,13 +481,34 @@ pub fn join() -> i32 {
             // A link from an event anyone can send: only the web.
             .filter(|u| u.starts_with("https://"))
             {
-                Some(url) => match std::process::Command::new("xdg-open").arg(&url).status() {
-                    Ok(s) if s.success() => 0,
-                    _ => {
-                        eprintln!("calzero: cannot open {url}");
-                        1
+                Some(url) => {
+                    // In the browser chosen in the settings, else the
+                    // system's default.
+                    let chosen = library.browser().and_then(|id| {
+                        calzero::browsers::installed()
+                            .into_iter()
+                            .find(|b| b.id == id)
+                            .and_then(|b| b.command(&url))
+                    });
+                    let started = match chosen.as_deref() {
+                        Some([program, args @ ..]) => std::process::Command::new(program)
+                            .args(args)
+                            .spawn()
+                            .is_ok(),
+                        _ => false,
+                    };
+                    if started {
+                        0
+                    } else {
+                        match std::process::Command::new("xdg-open").arg(&url).status() {
+                            Ok(s) if s.success() => 0,
+                            _ => {
+                                eprintln!("calzero: cannot open {url}");
+                                1
+                            }
+                        }
                     }
-                },
+                }
                 None => {
                     eprintln!(
                         "calzero: no meeting with a call now or within {JOIN_SOON_MINUTES} minutes"

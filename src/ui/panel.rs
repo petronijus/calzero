@@ -1274,19 +1274,19 @@ impl CalendarView {
                 let to = d.mail_to().join(",");
                 if !to.is_empty() {
                     let subject = d.title.replace(' ', "%20");
-                    cx.open_url(&format!("mailto:{to}?subject={subject}"));
+                    super::links::open(&format!("mailto:{to}?subject={subject}"), cx);
                 }
                 return;
             }
             PanelAction::Join => {
                 if let Some(url) = &d.join {
-                    cx.open_url(url);
+                    super::links::open(url, cx);
                 }
                 return;
             }
             PanelAction::OpenWeb => {
                 if let Some(url) = &d.web {
-                    cx.open_url(url);
+                    super::links::open(url, cx);
                 }
                 return;
             }
@@ -1294,7 +1294,7 @@ impl CalendarView {
                 // What the field says now: a place just typed opens too.
                 let typed = p.location.read(cx).value().to_string();
                 if let Some(url) = fields::location_link(&typed) {
-                    cx.open_url(&url);
+                    super::links::open(&url, cx);
                 }
                 return;
             }
@@ -2799,7 +2799,7 @@ pub fn render(
                 .items_center()
                 .gap_2()
                 .child(chip(&p, title.clone(), cx, move |_, _, cx| {
-                    cx.open_url(&url)
+                    super::links::open(&url, cx)
                 }))
                 .child(div().flex_1())
                 .child(icon_button(&p, "x", cx, move |v, w, cx| {

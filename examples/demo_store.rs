@@ -231,7 +231,8 @@ fn mine(m: Date) -> Vec<Value> {
             json!({"description": "<p dir=\"ltr\">Walk through the new <b>sign-up screens</b> \
                    and the <i>empty states</i>.</p><ul><li><p dir=\"ltr\">Prototype: \
                    <a href=\"https://example.com/prototype\">latest build</a></p></li>\
-                   <li><p dir=\"ltr\">Open questions from last week</p></li></ul>",
+                   <li><p dir=\"ltr\">Open questions from last week</p></li></ul>\
+                   <p dir=\"ltr\">Notes: https://example.com/notes</p>",
                    "location": "Studio, room Kepler"}),
         ),
         timed(

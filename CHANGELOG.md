@@ -22,9 +22,11 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
   such and are edited as they look. `Ctrl+B`, `Ctrl+I`, `Ctrl+U` and
   `Ctrl+Shift+X` switch a mark for the selection or for what is typed next,
   `Ctrl+K` links the selection (or changes the link at the cursor),
-  `Alt+Enter` or a `Ctrl`-click opens a link (web and mail addresses only:
-  an invitation's link to a file or a program is shown, not opened); a
-  toolbar under the field
+  a click opens a link while the description is only read, `Ctrl`+click
+  or `Alt+Enter` while it is edited, the pointer a hand over it (web and
+  mail addresses only: an invitation's link to a file or a program is
+  shown, not opened); a web address in the text is blue and underlined
+  like a link; a toolbar under the field
   does the same with the mouse and names the link at the cursor. Google's
   HTML is read with its paragraphs, lists and marks
   (`src/view/description.rs`) and written back as HTML that reads as the
@@ -34,9 +36,16 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
   Google got and follows what Google keeps, so it is never written again
   by itself. A letter composed with a dead key keeps the marks around it,
   and typing stays fast in long descriptions.
+- Settings, General, "Links open in": the browser web links open in, of
+  those installed (their desktop entries), or the system's default. A
+  description's links, Join (the card, the meeting notification, the
+  bar's `calzero --join`), the event in Google Calendar, a place, a Drive
+  file and signing in all go there; mail goes to the mail app.
 
 ### Fixed
 
+- Settings scroll to the row the keyboard chooses: a row below the fold
+  (General's last ones) was chosen out of sight.
 - An event description written in Google Calendar's own editor showed its
   HTML (`<p dir="ltr">…`) in the event card. The iCalendar export (`E X`)
   now gets its text too, and `E J` puts a call link into such a

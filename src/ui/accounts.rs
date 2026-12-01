@@ -158,7 +158,7 @@ impl CalendarView {
                 let (cancel, cancelled) = async_channel::bounded::<()>(1);
                 match self.account_ops.start_sign_in(kind, again, cancelled) {
                     Ok(pending) => {
-                        cx.open_url(&pending.url);
+                        super::links::open(&pending.url, cx);
                         self.sign_in_url = Some(pending.url.into());
                         self.sign_in_seq += 1;
                         let seq = self.sign_in_seq;

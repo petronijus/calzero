@@ -190,7 +190,7 @@ impl CalendarView {
         cx: &mut Context<Self>,
     ) {
         match pressed {
-            Pressed::Join(url) => cx.open_url(&url),
+            Pressed::Join(url) => super::links::open(&url, cx),
             Pressed::Snooze(mut r) => {
                 let at = Timestamp::now()
                     .checked_add(Span::new().minutes(self.prefs.snooze_minutes))

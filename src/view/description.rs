@@ -281,6 +281,28 @@ impl Rich {
         }
     }
 
+    /// Every link in the text with where it goes: the link marks, then the
+    /// web addresses outside them, which open as they read.
+    pub fn links(&self) -> Vec<(Range<usize>, String)> {
+        let mut links: Vec<(Range<usize>, String)> = self
+            .spans
+            .iter()
+            .filter_map(|s| match &s.mark {
+                Mark::Link(url) => Some((s.range.clone(), url.clone())),
+                _ => None,
+            })
+            .collect();
+        for r in web_addresses(&self.text) {
+            if !links
+                .iter()
+                .any(|(l, _)| l.start < r.end && r.start < l.end)
+            {
+                links.push((r.clone(), self.text[r].to_owned()));
+            }
+        }
+        links
+    }
+
     /// The link at `offset`: a link mark, or a web address in the text
     /// (which Google shows as a link). Its range and address.
     pub fn link_at(&self, offset: usize) -> Option<(Range<usize>, String)> {
@@ -1558,6 +1580,24 @@ mod tests {
         let r = Rich::plain("go to https://example.com/x, now");
         assert_eq!(r.link_at(10), Some((6..27, "https://example.com/x".into())));
         assert_eq!(r.link_at(2), None);
+        let r = Rich::new(
+            "doc https://a.example and https://b.example",
+            vec![span(0..3, link("https://doc.example"))],
+        );
+        assert_eq!(
+            r.links(),
+            [
+                (0..3, "https://doc.example".to_owned()),
+                (4..21, "https://a.example".to_owned()),
+                (26..43, "https://b.example".to_owned()),
+            ]
+        );
+        // An address under a link mark is that link, not a second one.
+        let r = Rich::new(
+            "https://a.example",
+            vec![span(0..17, link("https://b.example"))],
+        );
+        assert_eq!(r.links(), [(0..17, "https://b.example".to_owned())]);
     }
 
     #[test]

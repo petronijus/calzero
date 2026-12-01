@@ -17,6 +17,9 @@
 //! prefers and the user's own call links: `Enter` edits one (a name, then
 //! an address; `Enter` saves), `Delete` removes it.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use calzero::store::CalendarKey;
 use calzero::view::color::next_in_palette;
 use calzero::view::panel::default_reminders_text;
@@ -134,7 +137,58 @@ pub struct SettingsDialog {
     pub text: Entity<InputState>,
     pub focus: FocusHandle,
     back: FocusHandle,
+    /// The page's scroll, and the row last brought into view: a row the
+    /// keyboard chooses below or above what shows scrolls in.
+    scroll: ScrollHandle,
+    revealed: Rc<Cell<Option<Place>>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Which row is chosen: the section, whether a calendar's own settings
+/// are open, the row.
+type Place = (Section, bool, usize);
+
+impl SettingsDialog {
+    fn place(&self) -> Place {
+        match self.calendar {
+            Some(_) => (self.section, true, self.calendar_at),
+            None => (self.section, false, self.at),
+        }
+    }
+}
+
+/// Over the chosen row: the first time it is drawn chosen, the page
+/// scrolls the least that shows it whole. A wheel's scroll after that
+/// stays.
+fn reveal(s: &SettingsDialog) -> impl IntoElement {
+    let scroll = s.scroll.clone();
+    let revealed = s.revealed.clone();
+    let place = s.place();
+    canvas(
+        move |row, window, _| {
+            if revealed.replace(Some(place)) == Some(place) {
+                return;
+            }
+            let page = scroll.bounds();
+            let dy = if row.top() < page.top() {
+                page.top() - row.top()
+            } else if row.bottom() > page.bottom() {
+                page.bottom() - row.bottom()
+            } else {
+                return;
+            };
+            if page.size.height > px(0.0) {
+                let at = scroll.offset();
+                scroll.set_offset(point(at.x, at.y + dy));
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 impl super::motion::Leave for SettingsDialog {
@@ -221,6 +275,8 @@ impl CalendarView {
             text,
             focus,
             back,
+            scroll: ScrollHandle::new(),
+            revealed: Rc::default(),
             _subscriptions: vec![sub, name_sub, url_sub, text_sub],
         });
         cx.notify();
@@ -398,6 +454,7 @@ impl CalendarView {
                 self.set_period(p, cx);
             }
             Effect::Reload => self.reload(cx),
+            Effect::Browser { forward } => self.step_browser(forward, cx),
             Effect::Open(Link::Microsoft) => {
                 // Stays in the settings window; its message shows progress.
                 self.microsoft_link(cx);
@@ -419,6 +476,19 @@ impl CalendarView {
             }
         }
         self.prefs_changed(cx);
+    }
+
+    /// The next browser (or the one before) for links, stored off the UI
+    /// thread. Before the store is open nothing changes.
+    fn step_browser(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let links = cx.default_global::<super::links::Links>();
+        links.chosen = calzero::browsers::step(&links.browsers, links.chosen.as_deref(), forward);
+        library.want_browser(links.chosen.clone());
+        self.save_settings(cx);
+        cx.notify();
     }
 
     /// A change of a Conferencing row that is not only a preference; `false`
@@ -640,7 +710,7 @@ impl CalendarView {
         let (cancel, cancelled) = async_channel::bounded::<()>(1);
         match self.ms_ops.start_connect(None, cancelled) {
             Ok(pending) => {
-                cx.open_url(&pending.url);
+                super::links::open(&pending.url, cx);
                 self.ms_busy = true;
                 self.ms_connect_cancel = Some(cancel);
                 self.ms_connect_seq += 1;
@@ -927,6 +997,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                                 .flex_col()
                                 .gap_2()
                                 .overflow_y_scroll()
+                                .track_scroll(&s.scroll)
                                 .child(body),
                         ),
                 )
@@ -982,6 +1053,7 @@ fn row_line(
         .flex_col()
         .px_2()
         .py_1()
+        .relative()
         .rounded(px(style::RADIUS_PX))
         .cursor_pointer()
         .hover(|e| e.bg(p.hover))
@@ -1025,11 +1097,12 @@ fn rows_page(
         row_line(
             ("settings-row", i),
             row.label().to_owned(),
-            row_value(view, row),
+            row_value(view, row, cx),
             row.hint(),
             i == s.at,
             p,
         )
+        .when(i == s.at, |e| e.child(reveal(s)))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |v, _, w, cx| {
@@ -1077,7 +1150,7 @@ fn away_page(
                     .unwrap_or_default(),
                 Some("Enter or → turns it off; meetings it declined stay declined."),
             ),
-            AwayRow::Pref(row) => (row.label(), row_value(view, row), row.hint()),
+            AwayRow::Pref(row) => (row.label(), row_value(view, row, cx), row.hint()),
             AwayRow::Text(AwayText::Title) => ("Title", view.away_texts.title.clone(), None),
             AwayRow::Text(AwayText::Message) => (
                 "Message",
@@ -1097,6 +1170,7 @@ fn away_page(
             i == s.at,
             p,
         )
+        .when(i == s.at, |e| e.child(reveal(s)))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |v, _, w, cx| {
@@ -1141,7 +1215,11 @@ fn calls_page(
         .enumerate()
         .map(|(i, row)| {
             let (label, value, hint) = match &row {
-                CallRow::Pref(row) => (row.label().to_owned(), row_value(view, *row), row.hint()),
+                CallRow::Pref(row) => (
+                    row.label().to_owned(),
+                    row_value(view, *row, cx),
+                    row.hint(),
+                ),
                 CallRow::Account(account) => (
                     account.clone(),
                     match view.calls.of_account(account) {
@@ -1170,6 +1248,7 @@ fn calls_page(
                 _ => false,
             };
             let line = row_line(("settings-call", i), label, value, hint, i == s.at, p)
+                .when(i == s.at, |e| e.child(reveal(s)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |v, _, w, cx| {
@@ -1208,7 +1287,7 @@ fn calls_page(
 
 /// A row's value, with the live connection state filled in for the Microsoft
 /// account row (which the library-side [`Row::value`] cannot know).
-fn row_value(view: &CalendarView, row: Row) -> String {
+fn row_value(view: &CalendarView, row: Row, cx: &App) -> String {
     match row {
         Row::MicrosoftAccount => match &view.microsoft {
             Some(account) => format!("{account} · Enter to disconnect"),
@@ -1218,6 +1297,10 @@ fn row_value(view: &CalendarView, row: Row) -> String {
         Row::CallProvider => view
             .calls
             .name(view.calls.standing(view.prefs.call_provider)),
+        Row::Browser => match cx.try_global::<super::links::Links>() {
+            Some(links) => calzero::browsers::name(&links.browsers, links.chosen.as_deref()),
+            None => row.value(&view.prefs),
+        },
         _ => row.value(&view.prefs),
     }
 }
@@ -1261,9 +1344,10 @@ fn calendar_list(
                 .px_2()
                 .py_1()
                 .rounded(px(style::RADIUS_PX))
+                .relative()
                 .cursor_pointer()
                 .hover(|e| e.bg(p.hover))
-                .when(i == s.at, |e| e.bg(p.selection))
+                .when(i == s.at, |e| e.bg(p.selection).child(reveal(s)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |v, _, w, cx| {
@@ -1356,9 +1440,10 @@ fn calendar_page(
             .px_2()
             .py_1()
             .rounded(px(style::RADIUS_PX))
+            .relative()
             .cursor_pointer()
             .hover(|e| e.bg(p.hover))
-            .when(i == s.calendar_at, |e| e.bg(p.selection))
+            .when(i == s.calendar_at, |e| e.bg(p.selection).child(reveal(s)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |v, _, w, cx| {

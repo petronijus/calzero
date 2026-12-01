@@ -175,6 +175,9 @@ pub struct Library {
     wanted_calls: Arc<Mutex<Option<Calls>>>,
     /// The out of office's texts to store next, like `wanted`.
     wanted_away: Arc<Mutex<Option<calzero::view::away::Texts>>>,
+    /// The browser links open in to store next (`Some(None)`: the
+    /// system's default), like `wanted`.
+    wanted_browser: Arc<Mutex<Option<Option<String>>>>,
     /// Calendar changes to store, oldest first. Each save drains it under
     /// the store's lock, so quick changes land in the order they were made.
     changes: Arc<Mutex<VecDeque<CalendarChange>>>,
@@ -191,6 +194,10 @@ pub struct Opened {
     pub calls: Calls,
     /// What an out of office starts with.
     pub away_texts: calzero::view::away::Texts,
+    /// The browser links open in (a desktop file id), if one is chosen.
+    pub browser: Option<String>,
+    /// The browsers installed.
+    pub browsers: Vec<calzero::browsers::Browser>,
     pub poller_store: Store,
     pub accounts: Vec<String>,
     /// The client each account last signed in with, where known.
@@ -231,8 +238,15 @@ pub fn open() -> Result<Opened, store::Error> {
             .flatten()
             .as_deref(),
     );
+    let browser = views
+        .setting(calzero::browsers::KEY_BROWSER)
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty());
     Ok(Opened {
         away_texts,
+        browser,
+        browsers: calzero::browsers::installed(),
         prefs,
         zones,
         calls,
@@ -242,6 +256,7 @@ pub fn open() -> Result<Opened, store::Error> {
             wanted_zones: Arc::default(),
             wanted_calls: Arc::default(),
             wanted_away: Arc::default(),
+            wanted_browser: Arc::default(),
             changes: Arc::default(),
         },
         poller_store,
@@ -274,6 +289,7 @@ impl Library {
             wanted_zones: Arc::default(),
             wanted_calls: Arc::default(),
             wanted_away: Arc::default(),
+            wanted_browser: Arc::default(),
             changes: Arc::default(),
         }
     }
@@ -641,6 +657,22 @@ impl Library {
         }
     }
 
+    /// Marks the browser links open in, as [`Library::want_zones`].
+    pub fn want_browser(&self, browser: Option<String>) {
+        if let Ok(mut wanted) = self.wanted_browser.lock() {
+            *wanted = Some(browser);
+        }
+    }
+
+    /// The browser links open in, as stored. Blocking.
+    pub fn browser(&self) -> Option<String> {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|s| s.setting(calzero::browsers::KEY_BROWSER).ok().flatten())
+            .filter(|s| !s.is_empty())
+    }
+
     /// The user's own call links as stored. Blocking.
     pub fn call_links(&self) -> Vec<CustomLink> {
         let setting = self
@@ -680,6 +712,14 @@ impl Library {
             .take();
         if let Some(texts) = away {
             settings.push((calzero::view::away::KEY_TEXTS, texts.to_setting()));
+        }
+        let browser = self
+            .wanted_browser
+            .lock()
+            .map_err(|_| LoadError::Poisoned)?
+            .take();
+        if let Some(browser) = browser {
+            settings.push((calzero::browsers::KEY_BROWSER, browser.unwrap_or_default()));
         }
         if settings.is_empty() {
             return Ok(());

@@ -5868,9 +5868,9 @@ fn a_new_meeting_starts_late_and_ends_early_as_set(cx: &mut TestAppContext) {
     let mut h = open(cx);
     let _asks = lookups(&mut h);
     // Ctrl+, : rows 3 and 4 are the meeting trims.
-    // Above General's working hours and illustrations: meetings end early,
-    // start late.
-    h.keys("ctrl-, up up up up up up right up right escape");
+    // Above General's working hours, illustrations and the browser:
+    // meetings end early, start late.
+    h.keys("ctrl-, up up up up up up up right up right escape");
     assert_eq!(h.read(|v| (v.prefs.start_late, v.prefs.end_early)), (5, 5));
     let span = |h: &mut Harness| {
         h.read(|v| {
@@ -7810,6 +7810,134 @@ fn ctrl_k_links_the_selection(cx: &mut TestAppContext) {
     assert_eq!(
         written_description(&mut h),
         "<a href=\"https://example.com/d\">the doc</a>"
+    );
+}
+
+/// The middle of `range` of the card's description, in the window.
+fn description_point(h: &mut Harness, range: std::ops::Range<usize>) -> gpui::Point<gpui::Pixels> {
+    h.cx.update(|_, cx| {
+        let v = h.view.read(cx);
+        v.panel
+            .as_ref()
+            .expect("the panel")
+            .description
+            .read(cx)
+            .bounds_of(range, cx)
+            .expect("drawn")
+            .center()
+    })
+}
+
+fn description_focused(h: &mut Harness) -> bool {
+    h.cx.update(|window, cx| {
+        let v = h.view.read(cx);
+        v.panel
+            .as_ref()
+            .expect("the panel")
+            .description
+            .read(cx)
+            .is_focused(window, cx)
+    })
+}
+
+#[gpui::test]
+fn links_open_in_the_browser_chosen_in_the_settings(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let fake = calzero::browsers::parse_entry(
+        "fake.desktop",
+        "[Desktop Entry]\nType=Application\nName=Fake Browser\nExec=true %u\n\
+         Categories=Network;WebBrowser;\n",
+        std::path::Path::new("/usr/share/applications/fake.desktop"),
+    )
+    .expect("a browser");
+    h.cx.update(|_, cx| {
+        cx.set_global(super::links::Links {
+            browsers: vec![fake],
+            chosen: None,
+        })
+    });
+    let open = |h: &mut Harness, url: &str| h.cx.update(|_, cx| super::links::open(url, cx));
+    open(&mut h, "https://example.com/a");
+    assert_eq!(h.cx.opened_url().as_deref(), Some("https://example.com/a"));
+    // General's last row.
+    h.keys("ctrl-,");
+    for _ in 0..14 {
+        h.keys("down");
+    }
+    h.keys("right");
+    let chosen =
+        h.cx.update(|_, cx| cx.global::<super::links::Links>().chosen.clone());
+    assert_eq!(chosen.as_deref(), Some("fake.desktop"));
+    h.keys("escape");
+    h.cx.run_until_parked();
+    assert_eq!(h.setting("browser").as_deref(), Some("fake.desktop"));
+    // The web goes to it (the system's handler sees nothing); mail does not.
+    open(&mut h, "https://example.com/b");
+    assert_eq!(h.cx.opened_url().as_deref(), Some("https://example.com/a"));
+    open(&mut h, "mailto:a@example.com");
+    assert_eq!(h.cx.opened_url().as_deref(), Some("mailto:a@example.com"));
+    // Round, back to the system's default, stored as none.
+    h.keys("ctrl-,");
+    for _ in 0..14 {
+        h.keys("down");
+    }
+    h.keys("right escape");
+    h.cx.run_until_parked();
+    assert_eq!(h.setting("browser").as_deref(), Some(""));
+    open(&mut h, "https://example.com/c");
+    assert_eq!(h.cx.opened_url().as_deref(), Some("https://example.com/c"));
+}
+
+#[gpui::test]
+fn a_click_opens_a_link_of_a_description_that_is_read(cx: &mut TestAppContext) {
+    let mut h = open_html_description(
+        cx,
+        "<p>see <a href=\"https://example.com/d\">the doc</a> or https://example.com/e</p>",
+    );
+    h.cx.run_until_parked();
+    // Plain text is the editor's: a click there edits, opens nothing.
+    let text = description_point(&mut h, 1..2);
+    h.cx.simulate_click(text, gpui::Modifiers::none());
+    assert_eq!(h.cx.opened_url(), None);
+    h.keys("escape");
+    assert!(!description_focused(&mut h));
+    // Read, a link shows a hand, plain text does not.
+    let doc = description_point(&mut h, 5..6);
+    let hand = |h: &mut Harness| {
+        h.cx.update(|_, cx| {
+            let v = h.view.read(cx);
+            v.panel
+                .as_ref()
+                .expect("the panel")
+                .description
+                .read(cx)
+                .hand()
+        })
+    };
+    h.cx.simulate_mouse_move(text, None, gpui::Modifiers::none());
+    assert!(!hand(&mut h));
+    h.cx.simulate_mouse_move(doc, None, gpui::Modifiers::none());
+    assert!(hand(&mut h));
+    // ... and opens on a click, leaving the field alone.
+    h.cx.simulate_click(doc, gpui::Modifiers::none());
+    assert_eq!(h.cx.opened_url().as_deref(), Some("https://example.com/d"));
+    assert!(!description_focused(&mut h));
+    // Edited, a click puts the cursor on a link; Ctrl+click opens it.
+    h.keys("e w");
+    let address = description_point(&mut h, 20..21);
+    h.cx.simulate_mouse_move(address, None, gpui::Modifiers::none());
+    assert!(!hand(&mut h), "a click would edit");
+    h.cx.simulate_mouse_move(address, None, gpui::Modifiers::control());
+    assert!(hand(&mut h), "Ctrl+click opens");
+    h.cx.simulate_click(address, gpui::Modifiers::none());
+    assert_eq!(h.cx.opened_url().as_deref(), Some("https://example.com/d"));
+    assert!(description_focused(&mut h));
+    h.cx.simulate_click(address, gpui::Modifiers::control());
+    assert_eq!(h.cx.opened_url().as_deref(), Some("https://example.com/e"));
+    h.keys("escape");
+    assert!(
+        h.writes().is_empty(),
+        "nothing was edited, nothing is written"
     );
 }
 

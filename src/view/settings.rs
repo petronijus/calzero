@@ -103,6 +103,7 @@ impl Section {
                 Row::WorkEnd,
                 Row::WorkDays,
                 Row::Art,
+                Row::Browser,
             ],
             Section::Calendars => &[],
             Section::Notifications => &[
@@ -140,6 +141,7 @@ pub enum Row {
     WorkEnd,
     WorkDays,
     Art,
+    Browser,
     Motion,
     DefaultLength,
     StartLate,
@@ -177,6 +179,9 @@ pub enum Effect {
     Reload,
     /// Opens another dialog.
     Open(Link),
+    /// The browser links open in steps to the next installed one (or
+    /// back): the window knows which are installed.
+    Browser { forward: bool },
 }
 
 /// A dialog a row opens.
@@ -203,6 +208,7 @@ impl Row {
             Row::WorkEnd => "Work ends at",
             Row::WorkDays => "Working days",
             Row::Art => "Illustrations",
+            Row::Browser => "Links open in",
             Row::Motion => "Animations",
             Row::DefaultLength => "New events last",
             Row::StartLate => "Meetings start",
@@ -257,6 +263,8 @@ impl Row {
                 .time((p.work_end / 60) as i8, (p.work_end % 60) as i8),
             Row::WorkDays => p.work_days.label().into(),
             Row::Art => on_off(p.art, "Over events of a known kind", "Off"),
+            // The chosen browser's name is the window's to fill in.
+            Row::Browser => "The system's default".into(),
             Row::Motion => on_off(p.motion, "On", "Off"),
             Row::DefaultLength => format!("{} minutes", p.default_minutes),
             Row::StartLate => match p.start_late {
@@ -324,6 +332,10 @@ impl Row {
                  E-mail reminders are Google's to send.",
             ),
             Row::WorkDays => Some("Times suggested by Meet with keep to the working hours too."),
+            Row::Browser => Some(
+                "Web links: a description's, Join, the event in Google Calendar, a place, \
+                 signing in. Mail goes to the system's mail app.",
+            ),
             Row::MeetingAlert => Some("Only meetings with a video call get it."),
             Row::BarAhead => Some(
                 "Beside the calendar icon in the Omarchy bar; its panel lists the meetings \
@@ -407,6 +419,7 @@ impl Row {
                 p.art = !p.art;
                 Effect::Stored
             }
+            Row::Browser => Effect::Browser { forward },
             Row::Motion => {
                 p.motion = !p.motion;
                 Effect::Stored
@@ -547,6 +560,12 @@ mod tests {
         assert_eq!(Row::Weekends.value(&p), "Hidden");
         assert_eq!(Row::Declined.change(&mut p, true), Effect::Reload);
         assert_eq!(Row::WeekStart.change(&mut p, true), Effect::WeekStart);
+        let before = p;
+        assert_eq!(
+            Row::Browser.change(&mut p, false),
+            Effect::Browser { forward: false }
+        );
+        assert_eq!(p, before, "the window steps the browser");
         assert_eq!(p.week_start, Weekday::Sunday);
         let before = p;
         assert_eq!(

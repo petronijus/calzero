@@ -83,6 +83,7 @@ src/lib.rs     library: everything testable without a window
 src/account.rs signing accounts in and out: keyring token, revoke, in order
 src/auth.rs    Google sign-in: PKCE + loopback redirect, refresh, revoke
 src/avatars.rs guests' photos fetched from Google's photo hosts into ~/.cache/calzero
+src/browsers.rs installed browsers (XDG desktop entries), the command that opens a link in one
 src/calendar.rs calendar list entries (calendarList) parsed from Google
 src/event.rs   events parsed from Google: instants + zones, all-day dates
 src/google/    Calendar API: authorized reads with retries and backoff; writes
@@ -140,7 +141,7 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                wheel.rs (the mouse wheel glides), art.rs (the event card's
                illustrations, `assets/events/`; which one: view/art.rs),
                away.rs (out of office, `Shift+O`), rich.rs (the description's
-               formatted text editor), about.rs (About dialog, `Ctrl+Shift+I`), places.rs (address
+               formatted text editor), links.rs (links open in the chosen browser), about.rs (About dialog, `Ctrl+Shift+I`), places.rs (address
                suggestions under the location field), quickadd.rs, search.rs, settings.rs (`Ctrl+,`), motion.rs
                (overlays fade and slide in and out), export.rs
                (`E X`, iCalendar file);

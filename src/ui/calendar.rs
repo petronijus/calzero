@@ -636,6 +636,10 @@ impl CalendarView {
                 // opened (then `microsoft` or `ms_busy` is set, and wins).
                 v.calls = opened.calls;
                 v.away_texts = opened.away_texts;
+                cx.set_global(super::links::Links {
+                    browsers: opened.browsers,
+                    chosen: opened.browser,
+                });
                 if v.microsoft.is_none() && !v.ms_busy {
                     v.microsoft = opened.microsoft;
                 }

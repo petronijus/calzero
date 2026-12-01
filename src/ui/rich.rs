@@ -2,14 +2,15 @@
 //! italic, underline, strikethrough and links show as such; `Ctrl+B`,
 //! `Ctrl+I`, `Ctrl+U` and `Ctrl+Shift+X` switch one on or off for the
 //! selection (or for what is typed next), `Ctrl+K` gives the selection a
-//! link (or edits the one at the cursor), `Alt+Enter` or a `Ctrl`-click
-//! opens the link at the cursor. The text and its marks are a
+//! link (or edits the one at the cursor), `Alt+Enter` opens the link at
+//! the cursor. A click on a link opens it while the field is only read
+//! (not focused), a `Ctrl`-click while it is edited. The text and its marks are a
 //! [`Rich`] (`calzero::view::description`), kept in step with every edit
 //! the editor makes; the editor only shows them.
 
 use std::ops::Range;
 
-use calzero::view::description::{Mark, Rich};
+use calzero::view::description::{Mark, Rich, Span};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{
     Editor, EditorState, Input, InputEditsEvent, InputEvent, InputState, TextDecoration,
@@ -85,6 +86,11 @@ pub struct RichField {
     /// The link line under the text (`Ctrl+K`): the range it links.
     linking: Option<Range<usize>>,
     link: Entity<InputState>,
+    /// The link a press landed on, opened when the button comes up on it.
+    pressed: Option<(Range<usize>, String)>,
+    /// The link under the mouse that a click would open: the pointer is a
+    /// hand over it.
+    hovered: Option<Range<usize>>,
     /// Its height in lines, as its text grows.
     rows: (usize, usize),
     _subscriptions: Vec<Subscription>,
@@ -144,6 +150,8 @@ impl RichField {
             decorations,
             pending: None,
             linking: None,
+            pressed: None,
+            hovered: None,
             link,
             rows: (style::DESCRIPTION_ROWS_MIN, style::DESCRIPTION_ROWS_MAX),
             _subscriptions: subscriptions,
@@ -360,7 +368,92 @@ impl RichField {
     pub fn open_link(&mut self, cx: &mut Context<Self>) {
         let at = self.editor.read(cx).cursor();
         if let Some((_, url)) = self.rich.link_at(at).filter(|(_, u)| opens(u)) {
-            cx.open_url(&url);
+            super::links::open(&url, cx);
+        }
+    }
+
+    /// The link drawn under `position` (window coordinates): its range
+    /// and address. Character by character, so a link wrapped over two
+    /// rows is hit only where its text is.
+    fn link_under(&self, position: Point<Pixels>, cx: &App) -> Option<(Range<usize>, String)> {
+        let editor = self.editor.read(cx);
+        let text = self.rich.text();
+        self.rich.links().into_iter().find(|(range, _)| {
+            text[range.clone()].char_indices().any(|(i, c)| {
+                let at = range.start + i;
+                editor
+                    .range_to_bounds(&(at..at + c.len_utf8()))
+                    .is_some_and(|b| b.contains(&position))
+            })
+        })
+    }
+
+    /// Whether the pointer shows a hand (over a link a click opens).
+    #[cfg(test)]
+    pub fn hand(&self) -> bool {
+        self.hovered.is_some()
+    }
+
+    /// Where `range` of the text is drawn, for tests to click on.
+    #[cfg(test)]
+    pub fn bounds_of(&self, range: Range<usize>, cx: &App) -> Option<Bounds<Pixels>> {
+        self.editor.read(cx).range_to_bounds(&range)
+    }
+
+    /// The link under `position` that a click opens: while the field is
+    /// only read, or with `Ctrl`; a web or mail address.
+    fn opening_link(
+        &self,
+        position: Point<Pixels>,
+        control: bool,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(Range<usize>, String)> {
+        if !control && self.is_focused(window, cx) {
+            return None;
+        }
+        self.link_under(position, cx).filter(|(_, u)| opens(u))
+    }
+
+    /// The pointer moved or `Ctrl` changed: the hand over a link that
+    /// would open.
+    fn hover(
+        &mut self,
+        position: Point<Pixels>,
+        control: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hovered = self
+            .opening_link(position, control, window, cx)
+            .map(|(range, _)| range);
+        if hovered != self.hovered {
+            self.hovered = hovered;
+            cx.notify();
+        }
+    }
+
+    /// A press on a link that opens. The editor leaves it alone (no
+    /// cursor, no focus), as a link does.
+    fn press(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.pressed = None;
+        if e.button != MouseButton::Left || e.click_count != 1 {
+            return;
+        }
+        if let Some(link) = self.opening_link(e.position, e.modifiers.control, window, cx) {
+            window.prevent_default();
+            self.pressed = Some(link);
+        }
+    }
+
+    /// The button up on the link it went down on opens it.
+    fn release(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
+        if let Some((range, url)) = self.pressed.take()
+            && self
+                .link_under(e.position, cx)
+                .is_some_and(|(r, _)| r == range)
+        {
+            super::links::open(&url, cx);
         }
     }
 
@@ -382,8 +475,19 @@ fn opens(url: &str) -> bool {
 /// The marks as the editor's text styles: one style a stretch, the marks
 /// over it combined.
 fn decorations(rich: &Rich, p: &Palette) -> Vec<TextDecoration> {
-    let mut cuts: Vec<usize> = rich
+    // The marks, with every link as it opens: a web address in the text
+    // looks like the link it is.
+    let spans: Vec<Span> = rich
         .spans()
+        .iter()
+        .filter(|s| !matches!(s.mark, Mark::Link(_)))
+        .cloned()
+        .chain(rich.links().into_iter().map(|(range, url)| Span {
+            range,
+            mark: Mark::Link(url),
+        }))
+        .collect();
+    let mut cuts: Vec<usize> = spans
         .iter()
         .flat_map(|s| [s.range.start, s.range.end])
         .collect();
@@ -394,8 +498,7 @@ fn decorations(rich: &Rich, p: &Palette) -> Vec<TextDecoration> {
             let range = w[0]..w[1];
             let mut style = HighlightStyle::default();
             let mut any = false;
-            for s in rich
-                .spans()
+            for s in spans
                 .iter()
                 .filter(|s| s.range.start <= range.start && s.range.end >= range.end)
             {
@@ -463,20 +566,32 @@ impl Render for RichField {
             .on_action(cx.listener(|this, _: &CancelLink, window, cx| this.cancel_link(window, cx)))
             .child(
                 div()
+                    .id("description-field")
                     .debug_selector(|| "description-field".to_owned())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, e: &MouseDownEvent, _, cx| {
-                            // A Ctrl-click opens a link; the click has put
-                            // the cursor on it by the time this runs.
-                            if e.modifiers.control {
-                                let this = cx.entity().downgrade();
-                                cx.defer(move |cx| {
-                                    let _ = this.update(cx, |this, cx| this.open_link(cx));
-                                });
-                            }
-                        }),
+                    // Before the editor sees the press: a link's press is
+                    // not a cursor's.
+                    .capture_any_mouse_down(
+                        cx.listener(|this, e, window, cx| this.press(e, window, cx)),
                     )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, e, _, cx| this.release(e, cx)),
+                    )
+                    .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
+                        this.hover(e.position, e.modifiers.control, window, cx)
+                    }))
+                    .on_modifiers_changed(cx.listener(
+                        |this, e: &ModifiersChangedEvent, window, cx| {
+                            let at = window.mouse_position();
+                            this.hover(at, e.modifiers.control, window, cx)
+                        },
+                    ))
+                    .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                        if !over && this.hovered.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
+                    .relative()
                     .key_context(RICH_TEXT_CONTEXT)
                     .child(
                         Editor::new(&self.editor)
@@ -485,7 +600,26 @@ impl Render for RichField {
                             .text_sm()
                             .line_height(rems(style::DESCRIPTION_LEADING_REMS))
                             .h(height),
-                    ),
+                    )
+                    // Over the editor, which shows a text cursor: a hand
+                    // over a link a click opens.
+                    .child({
+                        let hand = self.hovered.is_some();
+                        canvas(
+                            |bounds, window, _| {
+                                window.insert_hitbox(bounds, HitboxBehavior::Normal)
+                            },
+                            move |_, hitbox, window, _| {
+                                if hand {
+                                    window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+                                }
+                            },
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                    }),
             )
             .when(focused || self.linking.is_some(), |e| {
                 e.child(self.toolbar(
@@ -567,10 +701,50 @@ impl RichField {
                     .text_size(px(style::TEXT_HINT_PX))
                     .text_color(p.faint)
                     .child(match link {
-                        Some(url) if opens(url) => format!("{url}  ·  Alt+Enter opens"),
+                        Some(url) if opens(url) => {
+                            format!("{url}  ·  Ctrl+click or Alt+Enter opens")
+                        }
                         Some(url) => format!("{url}  ·  not a web address, not opened"),
                         None => "Ctrl+B · I · U · Shift+X · K link".to_owned(),
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Range;
+
+    use super::{Mark, Rich, Span, decorations, palette};
+    use gpui_kit::Hsla;
+
+    #[test]
+    fn a_web_address_in_the_text_looks_like_a_link() {
+        let p = palette();
+        let rich = Rich::new(
+            "see https://example.com and the doc",
+            vec![
+                Span {
+                    range: 0..3,
+                    mark: Mark::Bold,
+                },
+                Span {
+                    range: 32..35,
+                    mark: Mark::Link("https://example.com/doc".into()),
+                },
+            ],
+        );
+        let drawn: Vec<(Range<usize>, Option<Hsla>, bool)> = decorations(&rich, &p)
+            .into_iter()
+            .map(|d| (d.range, d.style.color, d.style.font_weight.is_some()))
+            .collect();
+        assert_eq!(
+            drawn,
+            [
+                (0..3, None, true),
+                (4..23, Some(p.link), false),
+                (32..35, Some(p.link), false),
+            ]
+        );
     }
 }
