@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-01
+
 ### Added
 
 - Screenshots in the README (week, event card, month, command menu), made
