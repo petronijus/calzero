@@ -17,7 +17,7 @@ edited from the keyboard in seconds, guests and their availability, for
 several Google accounts at once. It stays open all day in **about a quarter
 of the memory** of the Electron calendar it replaces.
 
-[**Install**](#-install) · [**Keys**](#️-keys) · [**What works**](#-what-works) · [**Changelog**](CHANGELOG.md) · [**Privacy**](https://petronijus.github.io/calzero/privacy.html)
+[**Install**](#-install) · [**Why**](#-why-calzero) · [**Features**](#-features) · [**Keys**](#️-keys) · [**Changelog**](CHANGELOG.md) · [**Privacy**](https://petronijus.github.io/calzero/privacy.html)
 
 <img src="docs/screenshots/week.png" alt="calzero's week view: a design studio's week with overlapping meetings, a daily stand-up, all-day events and the red now line">
 
@@ -25,13 +25,26 @@ of the memory** of the Electron calendar it replaces.
 
 ---
 
-## ✨ Why
+## ✨ Why calzero
 
 Calendar apps on the Linux desktop are web pages in a box: a gigabyte of
-memory to show a week, and a mouse for every edit. calzero is a native Rust
-app on [GPUI](https://www.gpui.rs), the GPU-accelerated framework behind
-the Zed editor. Every view renders from a local copy of your calendars, so
-the window never waits on the network, and every action has a key.
+memory to show a week, and a mouse for every edit. calzero is the other way
+round.
+
+- ⚡ **Native and light.** Rust on [GPUI](https://www.gpui.rs), the
+  GPU-rendered framework behind the Zed editor. Every view renders from a
+  local copy of your calendars, so the window never waits on the network.
+- ⌨️ **Every action has a key.** Create an event in one line with `Q`, change
+  any field with an `E` chord, find everything else by name with `Ctrl+K`.
+- 🛡 **It never surprises you.** Nothing is written to Google without an
+  action of yours, guests get no e-mail you did not confirm, and a change
+  made elsewhere in the meantime is shown, never overwritten.
+- 👥 **All your accounts in one week.** Personal and Workspace accounts side
+  by side, with your guests' availability and suggested times to meet.
+- 🔐 **Yours alone.** No server and no analytics: calendars in a local
+  database only you can read, sign-in tokens in the system keyring.
+- 🐧 **At home on the desktop.** Wayland, desktop notifications you can
+  answer, the next meeting in the Omarchy bar.
 
 > Press `Q`, type `Lunch with Alex tomorrow 12`, press `Enter`. It is in
 > Google Calendar before you could have found the mouse.
@@ -44,33 +57,34 @@ the window never waits on the network, and every action has a key.
 
 ---
 
-## 🎯 What works
+## 🎯 Features
 
 One line per area. The full story (decisions, measurements, live runs) is
 in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/PLAN.md`](docs/PLAN.md).
 
-| Area | | Notes |
-|---|:---:|---|
-| 🗓 **Views** | ✅ | day, 2–9 days, week, month and an agenda list; hour zoom, hidden weekends and declined events |
-| 👥 **Accounts** | ✅ | several Google accounts side by side, personal and Workspace, added and removed in the app (`A`) |
-| 🔄 **Sync** | ✅ | incremental per calendar (`syncToken`), again at once on wake and when the network returns |
-| ✍️ **Create and edit** | ✅ | click, drag or `C`; every field from the keyboard (`E` chords); drag to move and resize with snapping |
-| 🔁 **Recurring events** | ✅ | expanded locally from `RRULE`, `RDATE` and `EXDATE`; an edit asks: this, this and following, or all |
-| 🛡 **Safe writes** | ✅ | optimistic with visible rollback; each change carries the event's `etag`, a conflict is shown, never overwritten |
-| ✉️ **No surprise e-mail** | ✅ | guests are notified only when you confirm it in that action |
-| 🙋 **Guests** | ✅ | suggestions from people you met, contacts and the Workspace directory; optional or required; RSVP with a note |
-| 🔍 **Availability** | ✅ | guests' free/busy over the grid (`E F`); Meet with (`F`): their calendars side by side and suggested times |
-| 🌍 **Time zones** | ✅ | up to four zone columns, travel to a zone (`Z`), a prompt when the system's zone changes |
-| 📹 **Video calls** | ✅ | Google Meet or your own link, Microsoft Teams as a build option; join with `Ctrl+J` |
-| 🏝 **Out of office** | ✅ | Google's own out-of-office events, declining the invitations they cover (`Shift+O`) |
-| 🧭 **Command menu and search** | ✅ | every action by name with its key (`Ctrl+K`); event search (`/`); one-line quick add (`Q`) |
-| 📥 **Invitations** | ✅ | an inbox of pending invitations (`I`) and desktop notifications with Yes, No and Maybe |
-| 🔔 **Reminders** | ✅ | desktop notifications with snooze; a meeting alert with Join a minute before |
-| 🧩 **Omarchy bar** | ✅ | the next meeting in the bar with join and RSVP (`calzero --next`) |
-| 📤 **Export** | ✅ | selected events as an iCalendar file (`E X`); any event opens in Google Calendar (`O`) |
-| ⚙️ **Settings** | ✅ | week start, clock, durations, theme, notifications, each calendar's defaults, conferencing (`Ctrl+,`) |
-| ⚡ **Push updates** | ⏳ | new meetings within seconds instead of at the next poll need a small relay; planned |
-| 📦 **Binary releases** | ⏳ | built from source today; `just package` makes the Arch package |
+| Area | What you get |
+|---|---|
+| 🗓 **Views** | day, 2–9 days, week, month and an agenda list; hour zoom, hidden weekends and declined events |
+| 👥 **Accounts** | several Google accounts side by side, personal and Workspace, added and removed in the app (`A`) |
+| 🔄 **Sync** | incremental per calendar (`syncToken`), again at once on wake and when the network returns |
+| ✍️ **Create and edit** | click, drag or `C`; every field from the keyboard (`E` chords); drag to move and resize with snapping |
+| 🔁 **Recurring events** | expanded locally from `RRULE`, `RDATE` and `EXDATE`; an edit asks: this, this and following, or all |
+| 🛡 **Safe writes** | optimistic with visible rollback; each change carries the event's `etag`, a conflict is shown, never overwritten |
+| ✉️ **No surprise e-mail** | guests are notified only when you confirm it in that action |
+| 🙋 **Guests** | suggestions from people you met, contacts and the Workspace directory; optional or required; RSVP with a note |
+| 🔍 **Availability** | guests' free/busy over the grid (`E F`); Meet with (`F`): their calendars side by side and suggested times |
+| 🌍 **Time zones** | up to four zone columns, travel to a zone (`Z`), a prompt when the system's zone changes |
+| 📹 **Video calls** | Google Meet or your own link, Microsoft Teams as a build option; join with `Ctrl+J` |
+| 🏝 **Out of office** | Google's own out-of-office events, declining the invitations they cover (`Shift+O`) |
+| 🧭 **Command menu and search** | every action by name with its key (`Ctrl+K`); event search (`/`); one-line quick add (`Q`) |
+| 📥 **Invitations** | an inbox of pending invitations (`I`) and desktop notifications with Yes, No and Maybe |
+| 🔔 **Reminders** | desktop notifications with snooze; a meeting alert with Join a minute before |
+| 🧩 **Omarchy bar** | the next meeting in the bar with join and RSVP (`calzero --next`) |
+| 📤 **Export** | selected events as an iCalendar file (`E X`); any event opens in Google Calendar (`O`) |
+| ⚙️ **Settings** | week start, clock, durations, theme, notifications, each calendar's defaults, conferencing (`Ctrl+,`) |
+
+**On the way:** push updates (new meetings within seconds instead of at the
+next poll, through a small relay) and a macOS build.
 
 ---
 

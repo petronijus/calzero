@@ -182,7 +182,7 @@ private/       the owner's private overlay: its own git repo, gitignored
 - Formatting is automatic (pre-commit hook): rustfmt (`rustfmt.toml`) and,
   for the Python dev tooling, ruff (`ruff.toml`).
 - `README.md` is the shop window: a user-visible change updates its
-  "What works" or "Keys" row in the same commit, one line each, and
+  "Features" or "Keys" row in the same commit, one line each, and
   `CHANGELOG.md` keeps the story (`docs/development.md`, "The README").
 - The repo is public on GitHub. What is private to the owner (account
   specifics, build secrets, research notes) lives in the `private/` overlay,

@@ -4,10 +4,11 @@
 docs-check.py (the harness's) proves links, paths and recipes in every doc.
 This adds what only the README promises:
 
-1. Every key it names in its "Keys" and "What works" tables exists in the
+1. Every key it names in its "Why calzero" list and its "Features" and
+   "Keys" tables exists in the
    app's keymap (`key_bindings` in src/ui/mod.rs), so a renamed or removed
    shortcut cannot stay advertised.
-2. Each "What works" row is one short line (Notes at most NOTES_MAX
+2. Each "Features" row is one short line (Notes at most NOTES_MAX
    characters): the README condenses, CHANGELOG.md and docs/PLAN.md tell
    the story.
 
@@ -23,8 +24,8 @@ from pathlib import Path
 
 NOTES_MAX = 160
 KEYMAP = "src/ui/mod.rs"
-# Sections whose tables are checked, by the words in their heading.
-KEY_SECTIONS = ("keys", "what works")
+# Sections whose keys are checked, by the words in their heading.
+KEY_SECTIONS = ("keys", "features", "why calzero")
 
 BINDING = re.compile(r'KeyBinding::new\(\s*"([^"]+)"')
 SPAN = re.compile(r"`([^`]+)`")
@@ -101,16 +102,17 @@ def main() -> int:
         if not any(words in title for words in KEY_SECTIONS):
             continue
         for number, line in body:
-            if not line.lstrip().startswith("|") or set(line.strip()) <= set("|-: "):
+            table = line.lstrip().startswith("|")
+            if (not table and not line.lstrip().startswith("- ")) or set(line.strip()) <= set("|-: "):
                 continue
-            row = cells(line)
             for span in SPAN.findall(line):
                 # A range such as `2` to `9` names each end separately.
                 if is_key(span) and not known(binding_of(span), bound):
                     problems.append(
                         f"README.md:{number}: `{span}` ({binding_of(span)}) is not in {KEYMAP}'s key_bindings"
                     )
-            if "what works" in title and len(row) >= 3 and row[0] != "Area":
+            row = cells(line) if table else []
+            if "features" in title and len(row) >= 2 and row[0] != "Area":
                 notes = row[-1]
                 if len(notes) > NOTES_MAX:
                     problems.append(

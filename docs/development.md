@@ -163,7 +163,7 @@ and do not publish the binary if the secret is yours alone to spend.
 | Recipe | Runs | When |
 |---|---|---|
 | `just check` | `just fmt-check`, `just lint` (clippy, warnings are errors), `just lint-docs`, `just test` | pre-push hook; Claude Code Stop hook |
-| `just lint-docs` | `tools/dev/docs-check.py`: every `just` recipe, relative link, heading anchor, repo path in inline code and `@import` the docs name exists; AGENTS.md and CLAUDE.md within 200 lines. `tools/dev/readme-check.py`: every key the README's "Keys" and "What works" tables name is in the keymap, and each "What works" row stays one short line | pre-commit hook, `just check` |
+| `just lint-docs` | `tools/dev/docs-check.py`: every `just` recipe, relative link, heading anchor, repo path in inline code and `@import` the docs name exists; AGENTS.md and CLAUDE.md within 200 lines. `tools/dev/readme-check.py`: every key the README's "Why calzero" list and "Features" and "Keys" tables name is in the keymap, and each "Features" row stays one short line | pre-commit hook, `just check` |
 | `just test` | `cargo test --locked`, including the headless UI tests (`src/ui/tests.rs`: GPUI's test platform, an in-memory store, no window on the desktop) | in `just check` |
 | `just build` | `tools/dev/with-oauth.sh cargo build --locked --release` | in `just ci` |
 | `just ci` | all of the above | before a commit that is meant to be pushed |
@@ -181,7 +181,7 @@ git tag `vX.Y.Z` and a `CHANGELOG.md` section. Write the notes under
    than `Cargo.toml`'s version, you are on `main`, the tree is clean and the
    Unreleased notes are not empty. When the notes have an `### Added` and
    `README.md` is the same as at the last tag, it stops: update the
-   README's "What works" and "Keys" first (see [The README](#the-readme)),
+   README's "Features" and "Keys" first (see [The README](#the-readme)),
    or pass `--readme-reviewed` (`just release X.Y.Z --readme-reviewed`) when
    it rightly stays as it is.
 2. It bumps `Cargo.toml` and `Cargo.lock`, turns Unreleased into
@@ -221,20 +221,21 @@ Settings (`Ctrl+,`).
 
 ## The README
 
-`README.md` is the shop window: what calzero is, what works, the keys that
-matter, how to install it. It is not the record; the record is
-`CHANGELOG.md` and `docs/PLAN.md`. It stays current like this:
+`README.md` is the shop window: what calzero is, why (its "Why calzero"
+points), its features, the keys that matter, how to install it. It is not
+the record; the record is `CHANGELOG.md` and `docs/PLAN.md`. It stays current like this:
 
 - **A user-visible change updates it in the same commit**: a new or
-  changed capability its "What works" row, a new or moved key its "Keys"
+  changed capability its "Features" row, a new or moved key its "Keys"
   row, a new install step "Install". A change that does not alter what a
   user sees leaves it alone.
-- **Condense, never accumulate.** One line per "What works" row (Notes
+- **Condense, never accumulate.** One line per "Features" row (Notes
   within 160 characters): the current state, no history, no root causes.
   A second sentence belongs in `CHANGELOG.md`. "Keys" lists the essentials
   only; `?` in the app and `key_bindings` list every key.
-- **Statuses are honest**: ✅ works today, ⏳ planned or partial. A row
-  never promises what the code does not do.
+- **Honest**: "Features" lists only what works today; planned work goes
+  in its "On the way" line. The "Why calzero" points promise nothing the
+  code does not do.
 - **Checked by machine** where it can be: `tools/dev/readme-check.py`
   (keys exist, rows stay short) in `just lint-docs` and the pre-commit
   hook; `just release` refuses a release that adds features while the

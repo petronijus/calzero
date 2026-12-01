@@ -16,7 +16,7 @@ disagrees with the code is a bug.
 |---|---|
 | Rules every agent follows, commands, layout, pins | `AGENTS.md` |
 | Claude Code specifics (hooks, agents, skills) | `CLAUDE.md` (imports AGENTS.md) |
-| What the project is, what works, the essential keys, install, doc index | `README.md` (the shop window, see below) |
+| What the project is, why calzero, its features, the essential keys, install, doc index | `README.md` (the shop window, see below) |
 | Toolchain, setup per OS, checks, hooks, troubleshooting | `docs/development.md` |
 | Plan, phases, status, decisions | `docs/PLAN.md` |
 | Analyses of other apps (input, not specs) | `docs/research/` (public ones; the owner's own are in the gitignored `private/research/`) |
@@ -43,11 +43,12 @@ Review it on **every** run; on any change to what a user sees, update it.
 Never skip it silently: if a real review finds nothing to change, say so
 in the report with the reason.
 
-- "What works": one row per area, **one line** (Notes within 160
+- "Features": one row per area, **one line** (Notes within 160
   characters): the current state, never history, root causes or
   measurements. If you are writing a second sentence into a cell, it is a
-  `CHANGELOG.md` bullet in the wrong file: move it. ✅ only for what the
-  code does today, ⏳ for planned or partial.
+  `CHANGELOG.md` bullet in the wrong file: move it. Only what the code
+  does today; planned work goes in its "On the way" line. "Why calzero":
+  a handful of selling points, each one true of today's code.
 - "Keys": the essentials only, each verified in `key_bindings`
   (`src/ui/mod.rs`); `tools/dev/readme-check.py` fails on a key that is not
   bound. A new everyday key may earn a row; most keys live in `?` only.

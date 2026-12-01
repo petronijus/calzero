@@ -109,7 +109,7 @@ def main() -> None:
     if "### Added" in notes and not readme_reviewed and readme_untouched(root):
         fail(
             "the notes add features but README.md has not changed since the last release:"
-            ' update its "What works" and "Keys" (one line each), or pass --readme-reviewed'
+            ' update its "Features" and "Keys" (one line each), or pass --readme-reviewed'
         )
 
     today = datetime.datetime.now(zoneinfo.ZoneInfo("Europe/Prague")).date()
