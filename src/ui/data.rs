@@ -199,6 +199,14 @@ pub struct Opened {
     pub microsoft: Option<String>,
 }
 
+/// A demo run (`CALZERO_DEMO=1`, for screenshots; `just demo`): the views
+/// draw the store, its accounts are never handed to the poller, so nothing
+/// reaches Google, the keyring or the desktop. `examples/demo_store.rs`
+/// fills such a store with fictional data.
+pub fn demo() -> bool {
+    std::env::var_os("CALZERO_DEMO").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
 /// Opens the store twice (views, poller) and lists its accounts. Blocking:
 /// call on the background executor.
 pub fn open() -> Result<Opened, store::Error> {

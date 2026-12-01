@@ -284,3 +284,23 @@ nothing is written to Google. Run it where its window does not take your
 desk (a second Hyprland output, `hyprctl output create headless`): a
 window nobody sees is paced by the compositor, so read the CPU per frame,
 not the frame rate. `examples/load_spike.rs` times the event loads.
+
+## Screenshots and the demo store
+
+The README's screenshots (`docs/screenshots/`) come from fictional
+calendars, never from a real account. `just demo` runs
+`examples/demo_store.rs`, which writes a throwaway store (a made-up design
+lead, Alex Rivera, and the current week of a studio: a daily stand-up,
+overlapping meetings, guests and their answers, Google Meet links,
+all-day events, a declined meeting, a family calendar) in Google's shapes
+through the same `apply` a sync uses, then opens calzero on it with
+`CALZERO_DEMO=1`. In a demo run the accounts are never handed to the
+poller, so nothing reaches Google, the keyring or the desktop, and its own
+runtime directory lets it run beside your calzero. The week is the
+current one, so the now line and today land where they would.
+
+To retake them without the window on your desk, put it on a headless
+Hyprland output (`hyprctl output create headless`), float it at
+1600×1000, drive it with `hl.dsp.send_shortcut` (`n`/`b` select events,
+`Enter` opens the card, `m` the month, `Ctrl+K` the command menu) and crop
+`grim -o <output>` to the window.

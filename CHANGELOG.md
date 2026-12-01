@@ -10,6 +10,14 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Added
+
+- Screenshots in the README (week, event card, month, command menu), made
+  from fictional calendars: `just demo` fills a throwaway store
+  (`examples/demo_store.rs`) and opens calzero on it with `CALZERO_DEMO=1`,
+  which never hands its accounts to the poller, so nothing reaches Google,
+  the keyring or the desktop.
+
 ## [0.15.0] - 2026-12-01
 
 ### Changed

@@ -58,6 +58,7 @@ input for the design, not a spec to copy.
 | `just fmt` | format everything (`tools/dev/format.sh`) |
 | `just test` | unit tests only |
 | `just run` | run the app (debug build, OAuth clients from the build environment); accounts are added in the app (`A`) |
+| `just demo` | open calzero on a throwaway store of fictional calendars (`examples/demo_store.rs`, `CALZERO_DEMO=1`), for screenshots |
 | `just sign-in-spike [google\|workspace]` | sign a real Google account in (phase 0 spike; default `google`) |
 | `just sync-spike [e-mail…]` | sync signed-in accounts into the local store (phase 1 spike) |
 | `just poll-spike [seconds]` | run the poller against the signed-in accounts (phase 1 spike) |
@@ -141,7 +142,8 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                (overlays fade and slide in and out), export.rs
                (`E X`, iCalendar file);
                headless UI tests in src/ui/tests.rs
-examples/      spikes (week grid benchmark, keyring round trip, sign-in, sync, poll,
+examples/      the demo store (fictional calendars for screenshots,
+               `just demo`), spikes (week grid benchmark, keyring round trip, sign-in, sync, poll,
                writes, who a guest is in the People sources, how long the views'
                event loads take)
 tools/dev/     formatter, docs check, README check, commit-msg check, toolchain doctor,

@@ -71,6 +71,21 @@ prune-release:
 run *args:
     tools/dev/with-oauth.sh cargo run --locked -- {{args}}
 
+# Open calzero on a throwaway store of fictional calendars (examples/demo_store.rs), for screenshots; nothing reaches Google
+demo:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(mktemp -d -t calzero-demo.XXXXXX)
+    mkdir -m 700 "$dir/runtime"
+    cargo run --locked -q --example demo_store -- "$dir/data/calzero/calzero.sqlite3"
+    # Its own runtime directory, so it runs beside your calzero (one
+    # instance per runtime directory) instead of showing that one.
+    wayland=${WAYLAND_DISPLAY:-wayland-0}
+    [[ $wayland == /* ]] || wayland="${XDG_RUNTIME_DIR:?}/$wayland"
+    CALZERO_DEMO=1 XDG_RUNTIME_DIR="$dir/runtime" WAYLAND_DISPLAY="$wayland" \
+        XDG_DATA_HOME="$dir/data" XDG_CONFIG_HOME="$dir/config" XDG_CACHE_HOME="$dir/cache" \
+        cargo run --locked -q
+
 # Sign a real Google account in (phase 0 spike); kind: google or workspace
 sign-in-spike kind="google":
     tools/dev/with-oauth.sh cargo run --locked --example sign_in_spike -- {{kind}}

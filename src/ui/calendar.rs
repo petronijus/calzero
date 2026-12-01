@@ -327,8 +327,8 @@ fn titlebar_drag(e: &MouseDownEvent, window: &mut Window) {
 impl CalendarView {
     pub fn new(zone: TimeZone, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self::build(zone, None, window, cx);
-        // A benchmark run shows nothing on the desktop.
-        this.reminders.quiet |= this.bench.is_some();
+        // A benchmark or a demo run shows nothing on the desktop.
+        this.reminders.quiet |= this.bench.is_some() || data::demo();
         let start = Self::start(window.is_window_active(), cx);
         this._tasks.push(start);
         // Reminders: looked for every half minute; a notification's button
@@ -618,11 +618,16 @@ impl CalendarView {
             let waking = cx
                 .background_executor()
                 .spawn(calzero::sync::wake::watch(commands.clone()));
-            let adding = cx.background_executor().spawn(data::add_accounts(
-                opened.accounts.clone(),
-                opened.account_clients.clone(),
-                commands.clone(),
-            ));
+            // A demo run draws its fictional accounts and polls none.
+            let adding = if data::demo() {
+                Task::ready((Vec::new(), Vec::new()))
+            } else {
+                cx.background_executor().spawn(data::add_accounts(
+                    opened.accounts.clone(),
+                    opened.account_clients.clone(),
+                    commands.clone(),
+                ))
+            };
             let accounts = opened.accounts;
             let ok = this.update(cx, |v, cx| {
                 v.library = Some(opened.library);

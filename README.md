@@ -19,6 +19,8 @@ of the memory** of the Electron calendar it replaces.
 
 [**Install**](#-install) · [**Keys**](#️-keys) · [**What works**](#-what-works) · [**Changelog**](CHANGELOG.md) · [**Privacy**](https://petronijus.github.io/calzero/privacy.html)
 
+<img src="docs/screenshots/week.png" alt="calzero's week view: a design studio's week with overlapping meetings, a daily stand-up, all-day events and the red now line">
+
 </div>
 
 ---
@@ -33,6 +35,12 @@ the window never waits on the network, and every action has a key.
 
 > Press `Q`, type `Lunch with Alex tomorrow 12`, press `Enter`. It is in
 > Google Calendar before you could have found the mouse.
+
+| The event card | The month | The command menu |
+|:---:|:---:|:---:|
+| [<img src="docs/screenshots/card.png" alt="An event card: times, zone, guests and their answers, Google Meet, description and place, every field with its key">](docs/screenshots/card.png) | [<img src="docs/screenshots/month.png" alt="The month view with timed events and all-day bars">](docs/screenshots/month.png) | [<img src="docs/screenshots/commands.png" alt="The command menu (Ctrl+K) listing actions with their keys">](docs/screenshots/commands.png) |
+
+<sub>Fictional calendars from `just demo`; no real data.</sub>
 
 ---
 
