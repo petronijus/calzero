@@ -59,6 +59,14 @@ pub const RADIUS_RAISED_PX: f32 = 8.0;
 
 /// The height of a button, and an icon button's side.
 pub const CONTROL_PX: f32 = 22.0;
+/// The description field's height in lines: it grows with its text
+/// between these.
+pub const DESCRIPTION_ROWS_MIN: usize = 3;
+pub const DESCRIPTION_ROWS_MAX: usize = 10;
+/// The description's line height, as the card's other fields have it.
+pub const DESCRIPTION_LEADING_REMS: f32 = 1.25;
+/// The description field's padding above and below its text.
+pub const DESCRIPTION_PAD_PX: f32 = 6.0;
 /// A calendar's or an event's colour in a list.
 pub const DOT_PX: f32 = 10.0;
 /// The app's own icon where calzero names itself (About).
@@ -130,6 +138,8 @@ pub struct Palette {
     pub shadow_near: Hsla,
     /// The wide, soft shadow that lifts it off the days.
     pub shadow_far: Hsla,
+    /// A link in text (the description's).
+    pub link: Hsla,
 }
 
 pub fn palette() -> Palette {
@@ -152,6 +162,7 @@ pub fn palette() -> Palette {
             edge: hsla(0.0, 0.0, 0.0, 0.14),
             shadow_near: hsla(0.0, 0.0, 0.0, 0.12),
             shadow_far: hsla(0.0, 0.0, 0.0, 0.18),
+            link: hsla(0.6, 0.75, 0.42, 1.0),
         };
     }
     Palette {
@@ -172,6 +183,7 @@ pub fn palette() -> Palette {
         edge: hsla(0.0, 0.0, 1.0, 0.17),
         shadow_near: hsla(0.0, 0.0, 0.0, 0.5),
         shadow_far: hsla(0.0, 0.0, 0.0, 0.6),
+        link: hsla(0.6, 0.85, 0.7, 1.0),
     }
 }
 

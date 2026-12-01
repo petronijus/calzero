@@ -29,6 +29,7 @@ mod people;
 mod pin;
 mod places;
 mod quickadd;
+mod rich;
 mod search;
 mod select;
 mod settings;
@@ -333,7 +334,7 @@ fn key_bindings() -> Vec<KeyBinding> {
     let inbox = Some(inbox::INBOX_CONTEXT);
     let commands_field = Some("CommandMenu > Input");
     let search_field = Some("EventSearch > Input");
-    vec![
+    let mut bindings = vec![
         KeyBinding::new("1", ShowDay, grid),
         KeyBinding::new("d", ShowDay, grid),
         KeyBinding::new("2", ShowDays2, grid),
@@ -729,7 +730,10 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("j", PanelDown, card_list),
         KeyBinding::new("k", PanelUp, card_list),
         KeyBinding::new("ctrl-q", Quit, None),
-    ]
+    ];
+    // The description's marks, in its own context.
+    bindings.extend(rich::key_bindings());
+    bindings
 }
 
 pub use control::{join, print_next};

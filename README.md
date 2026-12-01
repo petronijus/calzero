@@ -68,6 +68,7 @@ in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/PLAN.md`](docs/PLAN.md).
 | 👥 **Accounts** | several Google accounts side by side, personal and Workspace, added and removed in the app (`A`) |
 | 🔄 **Sync** | incremental per calendar (`syncToken`), again at once on wake and when the network returns |
 | ✍️ **Create and edit** | click, drag or `C`; every field from the keyboard (`E` chords); drag to move and resize with snapping |
+| 📝 **Descriptions** | formatted as in Google: bold, italic, underline, links and lists, edited as they look (`Ctrl+B`, `Ctrl+I`, `Ctrl+U`) |
 | 🔁 **Recurring events** | expanded locally from `RRULE`, `RDATE` and `EXDATE`; an edit asks: this, this and following, or all |
 | 🛡 **Safe writes** | optimistic with visible rollback; each change carries the event's `etag`, a conflict is shown, never overwritten |
 | ✉️ **No surprise e-mail** | guests are notified only when you confirm it in that action |

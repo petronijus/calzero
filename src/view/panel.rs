@@ -93,7 +93,12 @@ pub enum Reminders {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Details {
     pub title: String,
-    pub description: String,
+    /// The description as the card edits it: text and marks, Google's
+    /// HTML read ([`super::description::parse`]).
+    pub description: super::description::Rich,
+    /// The description as Google keeps it, HTML or text: what a change of
+    /// the call edits ([`super::calls::change`]), so its markup stays.
+    pub description_raw: String,
     pub location: String,
     pub guests: Vec<Guest>,
     /// The video call's join link: the event's call, else a call link in
@@ -234,7 +239,8 @@ impl Details {
             .unwrap_or_default();
         Details {
             title: text("summary"),
-            description: text("description"),
+            description: super::description::parse(&text("description")),
+            description_raw: text("description"),
             location: text("location"),
             guests,
             join,
@@ -1010,11 +1016,7 @@ mod tests {
     fn every_field_is_read() {
         let d = Details::of(&meeting());
         assert_eq!(
-            (
-                d.title.as_str(),
-                d.description.as_str(),
-                d.location.as_str()
-            ),
+            (d.title.as_str(), d.description.text(), d.location.as_str()),
             ("Review", "notes", "Room")
         );
         assert_eq!(d.guests.len(), 3);

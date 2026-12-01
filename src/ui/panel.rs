@@ -19,6 +19,7 @@ use calzero::event::EventTime;
 use calzero::google::write::{SendUpdates, new_event_id};
 use calzero::sync::poller::WriteOp;
 use calzero::view::calls::{self, CallChoice, Intent};
+use calzero::view::description::{self, Rich};
 use calzero::view::edit::{self, Target};
 use calzero::view::occurrence::Occurrence;
 use calzero::view::panel::{
@@ -26,13 +27,14 @@ use calzero::view::panel::{
 };
 use calzero::view::prefs::CallProvider;
 use calzero::view::selection::EventKey;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
 use super::calendar::CalendarView;
 use super::edit::{FieldEdit, Planned, Shown, title_of};
+use super::rich::{RichField, RichFieldEvent};
 use super::style::{self, Palette, palette};
 use super::widgets;
 use super::{
@@ -101,13 +103,13 @@ pub struct EventPanel {
     /// The guest `↑`/`↓` in the guest field chose, for `Alt+O`
     /// (optional) and `Alt+X` (remove).
     pub guest_at: Option<usize>,
-    pub description: Entity<TextareaState>,
+    pub description: Entity<RichField>,
     pub picker: Option<PanelList>,
     /// The window its fields are in.
     window: AnyWindowHandle,
     /// Texts a change other than typing put into the location and the
     /// description: what the field shows as long as it is not typed over.
-    put: [Option<String>; 2],
+    put: Put,
     /// The calls the open list shows.
     offered: Vec<CallChoice>,
     /// The call the event had when they were offered.
@@ -147,17 +149,28 @@ impl super::motion::Leave for EventPanel {
     }
 }
 
+/// What the location and the description fields were given by other than
+/// typing.
+#[derive(Clone, Default)]
+struct Put {
+    location: Option<String>,
+    description: Option<Rich>,
+}
+
 impl EventPanel {
     /// The location and the description fields that still show `shown`
     /// show what the event has now; one typed in keeps its text.
-    fn put_texts(&mut self, shown: [Option<String>; 2], cx: &mut Context<CalendarView>) {
-        let [was_location, was_description] = shown;
+    fn put_texts(&mut self, shown: Put, cx: &mut Context<CalendarView>) {
+        let Put {
+            location: was_location,
+            description: was_description,
+        } = shown;
         let now = &self.details;
         if was_location.is_some_and(|w| w.trim() == self.location.read(cx).value().trim())
             && now.location.trim() != self.location.read(cx).value().trim()
         {
             let (field, text) = (self.location.clone(), now.location.clone());
-            self.put[0] = Some(text.clone());
+            self.put.location = Some(text.clone());
             let window = self.window;
             cx.defer(move |cx| {
                 let _ = window.update(cx, |_, window, cx| {
@@ -165,15 +178,14 @@ impl EventPanel {
                 });
             });
         }
-        if was_description.is_some_and(|w| w.trim() == self.description.read(cx).value().trim())
-            && now.description.trim() != self.description.read(cx).value().trim()
-        {
-            let (field, text) = (self.description.clone(), now.description.clone());
-            self.put[1] = Some(text.clone());
+        let shows = self.description.read(cx).rich().clone();
+        if was_description.is_some_and(|w| w.same_as(&shows)) && !now.description.same_as(&shows) {
+            let (field, rich) = (self.description.clone(), now.description.clone());
+            self.put.description = Some(rich.clone());
             let window = self.window;
             cx.defer(move |cx| {
                 let _ = window.update(cx, |_, window, cx| {
-                    field.update(cx, |s, cx| s.set_value(text, window, cx));
+                    field.update(cx, |s, cx| s.set(rich, window, cx));
                 });
             });
         }
@@ -448,7 +460,7 @@ impl CalendarView {
             "Custom rule: FREQ=WEEKLY;INTERVAL=2",
         );
         let note = input(cx, window, String::new(), "A note with your answer, Enter");
-        let description = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 10));
+        let description = cx.new(|cx| RichField::new("Add a description", window, cx));
         let mut subs = Vec::new();
         for (state, field) in [
             (&title, Field::Title),
@@ -521,13 +533,15 @@ impl CalendarView {
                 }
             }),
         );
-        subs.push(
-            cx.subscribe_in(&description, window, |v, _, e: &InputEvent, window, cx| {
-                if let InputEvent::Blur = e {
+        subs.push(cx.subscribe_in(
+            &description,
+            window,
+            |v, _, e: &RichFieldEvent, window, cx| {
+                if let RichFieldEvent::Left = e {
                     v.commit_field(Field::Description, window, cx);
                 }
-            }),
-        );
+            },
+        ));
         let focus = cx.focus_handle();
         let library = self.library.clone();
         let (cal, id, master) = (o.cal, o.id.clone(), o.master_id.clone());
@@ -567,7 +581,7 @@ impl CalendarView {
             description,
             picker: None,
             window: window.window_handle(),
-            put: [None, None],
+            put: Put::default(),
             offered: Vec::new(),
             offered_on: None,
             waiting: None,
@@ -610,11 +624,33 @@ impl CalendarView {
                 raw.remove("hangoutLink");
             }
         }
+        // A description sent: the field shows what Google got (what HTML
+        // could not keep as typed, a tab, as it went) and follows what
+        // Google keeps of it when the event is read again, so leaving it
+        // later never writes the same change again.
+        if let Some(sent) = changes.get("description").and_then(Value::as_str) {
+            let sent = description::parse(sent);
+            p.put.description = Some(sent.clone());
+            if !p.description.read(cx).rich().same_as(&sent) {
+                let (field, window) = (p.description.clone(), p.window);
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        field.update(cx, |f, cx| f.set(sent, window, cx));
+                    });
+                });
+            }
+        }
         if let Some(raw) = &p.raw {
             let before =
                 std::mem::replace(&mut p.details, Details::with_links(raw, &self.calls.links));
             // Not typed in: a call put in, swapped or taken out.
-            p.put_texts([Some(before.location), Some(before.description)], cx);
+            p.put_texts(
+                Put {
+                    location: Some(before.location),
+                    description: Some(before.description),
+                },
+                cx,
+            );
         }
     }
 
@@ -704,7 +740,7 @@ impl CalendarView {
         let description = details.description.clone();
         panel
             .description
-            .update(cx, |s, cx| s.set_value(description, window, cx));
+            .update(cx, |s, cx| s.set(description, window, cx));
         panel.details = details;
         panel.raw = Some(raw);
         if let Some(action) = panel.waiting.take() {
@@ -781,8 +817,10 @@ impl CalendarView {
         .find(|(s, _)| on(s))
         .map(|(_, f)| f)
         .or_else(|| {
-            let d = p.description.focus_handle(cx);
-            d.is_focused(window).then_some(Field::Description)
+            p.description
+                .read(cx)
+                .is_focused(window, cx)
+                .then_some(Field::Description)
         });
         if let Some(field) = field {
             self.commit_field(field, window, cx);
@@ -876,12 +914,19 @@ impl CalendarView {
                 plain(fields::text_change("location", &t), undo_of("location"))
             }
             Field::Description => {
-                let t = p.description.read(cx).value().trim().to_owned();
-                if t == d.description.trim() {
+                let now = p.description.read(cx).rich().clone();
+                // Plain stays plain until it gets a mark (one plain line of
+                // an HTML description goes as plain text too).
+                // What reads back the same as the event has is no change
+                // (what HTML cannot keep), so a visit never writes.
+                let written = description::written(&d.description_raw, &now);
+                if now.same_as(&d.description)
+                    || description::parse(&written).same_as(&d.description)
+                {
                     return true;
                 }
                 plain(
-                    fields::text_change("description", &t),
+                    fields::text_change("description", &written),
                     undo_of("description"),
                 )
             }
@@ -1483,10 +1528,10 @@ impl CalendarView {
     /// untouched fields follow what is read when Google has answered.
     pub(super) fn panel_call_sent(&mut self, key: &EventKey) {
         if let Some(p) = self.panel.as_mut().filter(|p| &p.key == key) {
-            p.put = [
-                Some(p.details.location.clone()),
-                Some(p.details.description.clone()),
-            ];
+            p.put = Put {
+                location: Some(p.details.location.clone()),
+                description: Some(p.details.description.clone()),
+            };
         }
     }
 
@@ -1611,7 +1656,11 @@ impl CalendarView {
         };
         // A text half typed would drop the link when it is left.
         let typed = p.location.read(cx).value().trim() != p.details.location.trim()
-            || p.description.read(cx).value().trim() != p.details.description.trim();
+            || !p
+                .description
+                .read(cx)
+                .rich()
+                .same_as(&p.details.description);
         let Some(raw) = self.call_raw(&key, raw, cx) else {
             return;
         };
@@ -2037,7 +2086,7 @@ fn is_event(raw: Option<&Value>) -> bool {
 fn place_of(d: &Details) -> calls::Place<'_> {
     calls::Place {
         location: &d.location,
-        description: &d.description,
+        description: &d.description_raw,
         conference: d.conference || d.conference_pending,
     }
 }
@@ -2706,12 +2755,7 @@ pub fn render(
     // The agenda (the description), then where and the links.
     col = col.child(
         section(&p)
-            .child(line(
-                &p,
-                "text-align-start",
-                "W",
-                Textarea::new(&panel.description),
-            ))
+            .child(line(&p, "text-align-start", "W", panel.description.clone()))
             .child(line(
                 &p,
                 "map-pin",

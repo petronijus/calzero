@@ -1512,6 +1512,8 @@ fn the_form_of_a_new_event_sends_everything_filled_in(cx: &mut TestAppContext) {
     h.cx.simulate_input("Agenda m");
     h.keys("enter");
     h.cx.simulate_input("second line");
+    // Its marks too: the second line bold.
+    h.keys("shift-home ctrl-b");
     // A file: only Drive's; what is typed and not added goes too.
     h.keys("tab");
     h.cx.simulate_input("https://example.com/");
@@ -1521,7 +1523,7 @@ fn the_form_of_a_new_event_sends_everything_filled_in(cx: &mut TestAppContext) {
             let d = h.view.read(cx).draft.as_ref().unwrap();
             (
                 d.link.read(cx).value().to_string(),
-                d.description.read(cx).value().to_string(),
+                d.description.read(cx).rich().text().to_owned(),
                 d.reminders.read(cx).value().to_string(),
                 d.location.read(cx).value().to_string(),
             )
@@ -1549,7 +1551,8 @@ fn the_form_of_a_new_event_sends_everything_filled_in(cx: &mut TestAppContext) {
     assert_eq!(b["start"]["dateTime"], "2026-11-20T14:30:00");
     assert_eq!(b["end"]["dateTime"], "2026-11-20T16:00:00");
     assert_eq!(b["location"], "Rudolfinum");
-    assert_eq!(b["description"], "Agenda m\nsecond line");
+    // With a mark it goes as HTML.
+    assert_eq!(b["description"], "Agenda m<br><b>second line</b>");
     assert_eq!(
         b["reminders"],
         json!({"useDefault": false, "overrides": [{"method": "popup", "minutes": 10}]})
@@ -7698,4 +7701,158 @@ fn about_shows_the_app_icon(cx: &mut TestAppContext) {
     h.keys("ctrl-shift-i");
     let icon = h.cx.debug_bounds("about-icon").expect("the icon in About");
     assert_eq!(f32::from(icon.size.width), super::style::APP_ICON_PX);
+}
+
+/// An event with Google's HTML description, its card open.
+fn open_html_description<'a>(cx: &'a mut TestAppContext, html: &str) -> Harness<'a> {
+    let mut h = open(cx);
+    h.activate();
+    let cal = h.keys[0];
+    let mut e = timed(
+        "html",
+        "2026-11-18T10:00:00+01:00",
+        "2026-11-18T11:00:00+01:00",
+    );
+    e["description"] = json!(html);
+    h.library
+        .with_store_mut(|s| s.put_written(cal, e).expect("put"));
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-18", 10.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("enter");
+    h
+}
+
+fn panel_rich(h: &mut Harness) -> calzero::view::description::Rich {
+    h.cx.update(|_, cx| {
+        let v = h.view.read(cx);
+        v.panel
+            .as_ref()
+            .expect("the panel")
+            .description
+            .read(cx)
+            .rich()
+            .clone()
+    })
+}
+
+fn written_description(h: &mut Harness) -> String {
+    let w = h.only_write();
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch")
+    };
+    changes["description"]
+        .as_str()
+        .expect("the description")
+        .to_owned()
+}
+
+#[gpui::test]
+fn an_html_description_shows_its_marks_and_a_visit_writes_nothing(cx: &mut TestAppContext) {
+    use calzero::view::description::{Mark, parse};
+    let html = "<p dir=\"ltr\">Hi <b>everyone</b>,</p><p dir=\"ltr\">see \
+        <a href=\"https://example.com/a\">the doc</a>.</p>";
+    let mut h = open_html_description(cx, html);
+    let rich = panel_rich(&mut h);
+    assert_eq!(rich, parse(html));
+    assert_eq!(panel_description(&mut h), "Hi everyone,\nsee the doc.");
+    assert!(rich.spans().iter().any(|s| s.mark == Mark::Bold));
+    // A visit writes nothing: the marks are not "changed".
+    h.keys("e w escape");
+    assert!(
+        h.writes().is_empty(),
+        "an unchanged description is not written"
+    );
+    // Typed text goes back as HTML, the marks kept.
+    h.keys("e w ctrl-end");
+    h.cx.simulate_input(" Bye");
+    h.keys("escape");
+    let written = written_description(&mut h);
+    let back = parse(&written);
+    assert_eq!(back.text(), "Hi everyone,\nsee the doc. Bye");
+    assert!(written.contains("<b>everyone</b>"), "{written}");
+    assert!(
+        written.contains("<a href=\"https://example.com/a\">the doc</a>"),
+        "{written}"
+    );
+}
+
+#[gpui::test]
+fn ctrl_b_bolds_the_selection_and_what_is_typed_next(cx: &mut TestAppContext) {
+    use calzero::view::description::Mark;
+    let mut h = open_html_description(cx, "<p>one two</p>");
+    // The selection: all of it.
+    h.keys("e w ctrl-a ctrl-b");
+    assert_eq!(panel_rich(&mut h).spans().len(), 1);
+    // Nothing selected: what is typed next. Off again for it.
+    h.keys("ctrl-end ctrl-b");
+    h.cx.simulate_input(" three");
+    let rich = panel_rich(&mut h);
+    assert_eq!(rich.text(), "one two three");
+    assert_eq!(rich.spans()[0].range, 0..7, "{rich:?}");
+    assert_eq!(rich.spans()[0].mark, Mark::Bold);
+    h.keys("escape");
+    assert_eq!(written_description(&mut h), "<b>one two</b> three");
+}
+
+#[gpui::test]
+fn ctrl_k_links_the_selection(cx: &mut TestAppContext) {
+    let mut h = open_html_description(cx, "<p>the doc</p>");
+    h.keys("e w ctrl-a ctrl-k");
+    h.cx.simulate_input("https://example.com");
+    // The text's keys stay out of the link line: a half-typed address is
+    // kept.
+    h.keys("ctrl-k ctrl-b");
+    h.cx.simulate_input("/d");
+    h.keys("enter");
+    // The keyboard is back in the text; leaving it writes the link.
+    h.keys("escape");
+    assert_eq!(
+        written_description(&mut h),
+        "<a href=\"https://example.com/d\">the doc</a>"
+    );
+}
+
+#[gpui::test]
+fn a_plain_description_stays_plain_until_it_gets_a_mark(cx: &mut TestAppContext) {
+    let mut h = open_html_description(cx, "plain");
+    h.keys("e w ctrl-end");
+    h.cx.simulate_input(" text");
+    h.keys("escape");
+    assert_eq!(written_description(&mut h), "plain text");
+    h.keys("e w ctrl-a ctrl-i escape");
+    assert_eq!(written_description(&mut h), "<i>plain text</i>");
+}
+
+#[gpui::test]
+fn a_call_link_keeps_an_html_description_html(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    add_room(&mut h);
+    let cal = h.keys[0];
+    let mut e = timed(
+        "html",
+        "2026-11-18T10:00:00+01:00",
+        "2026-11-18T11:00:00+01:00",
+    );
+    e["location"] = json!("Hall");
+    e["description"] = json!("<p dir=\"ltr\"><b>Agenda</b></p>");
+    h.library
+        .with_store_mut(|s| s.put_written(cal, e).expect("put"));
+    h.reload();
+    let at = at_hour(&mut h, "2026-11-18", 10.5);
+    h.cx.simulate_click(at, gpui::Modifiers::none());
+    h.keys("e j down enter");
+    let w = next_write(&mut h);
+    assert_eq!(
+        patch_changes(&w),
+        &json!({"description": format!("<p dir=\"ltr\"><b>Agenda</b></p><br>{}", ROOM.replace('&', "&amp;"))})
+    );
+}
+
+fn panel_description(h: &mut Harness) -> String {
+    h.cx.update(|_, cx| {
+        let v = h.view.read(cx);
+        let p = v.panel.as_ref().expect("the panel");
+        p.description.read(cx).rich().text().to_owned()
+    })
 }

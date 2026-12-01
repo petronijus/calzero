@@ -13,6 +13,7 @@ pub mod color;
 pub mod commands;
 pub mod create;
 pub mod density;
+pub mod description;
 pub mod edit;
 pub mod glide;
 pub mod goto;

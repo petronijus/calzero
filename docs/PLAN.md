@@ -147,6 +147,19 @@ in the private overlay (`private/research/`, see [`research/`](research/README.m
   removed); the original is the private `calzero-history` repo and a
   bundle in the overlay.
 
+- 2026-12-01 — The description is formatted text, edited as it looks
+  (`RichField` on gpui-component's editor, its text decorations drawing
+  the marks). Google keeps a description edited in its own editor as
+  HTML; showing it raw was the bug, and showing it as plain text lost what
+  people put in it. The model (`src/view/description.rs`) is text plus
+  marks, read from Google's HTML and written back so it reads as the same;
+  a plain description stays plain until it gets a mark. Only what Google's
+  editor offers: bold, italic, underline, strikethrough, links, lists.
+  Live run, `just description-spike` on "calzero test" (personal account,
+  no guests): each mark, nested marks, nested and numbered lists (a list
+  from 8, Czech dates), spaces, an empty line, a web address and a plain
+  line with `&` read back from Google as sent, on insert and on a patch.
+
 ## Phase 0 — feasibility (next)
 
 The two things that can sink the project are checked before anything else.

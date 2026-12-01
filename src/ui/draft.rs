@@ -16,11 +16,12 @@ use calzero::people::Found;
 use calzero::store::CalendarKey;
 use calzero::view::clock::Clock;
 use calzero::view::create::{self, Call, DraftTime, Extras, TimeField};
+use calzero::view::description;
 use calzero::view::panel::{
     EVENT_COLORS, Repeat, Visibility, duration_label, event_color, is_drive_link,
 };
 use calzero::view::prefs::CallProvider;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::civil::Date;
@@ -30,6 +31,7 @@ use super::NEW_EVENT_CONTEXT;
 use super::calendar::CalendarView;
 use super::panel::{chip, icon, line, section};
 use super::people::SearchFor;
+use super::rich::{RichField, RichFieldEvent};
 use super::style::{self, palette};
 use super::widgets;
 
@@ -105,7 +107,7 @@ pub struct Draft {
     times: [Entity<InputState>; 4],
     pub guest: Entity<InputState>,
     pub location: Entity<InputState>,
-    pub description: Entity<TextareaState>,
+    pub description: Entity<RichField>,
     pub reminders: Entity<InputState>,
     /// Whom it is with; creating it then asks whether to e-mail them.
     pub guests: Vec<Found>,
@@ -179,7 +181,7 @@ impl Draft {
             || text(&self.guest)
             || text(&self.location)
             || text(&self.reminders)
-            || !self.description.read(cx).value().trim().is_empty()
+            || !self.description.read(cx).rich().text().trim().is_empty()
     }
 
     /// The complaint about a text that is still in its field.
@@ -230,7 +232,8 @@ impl Draft {
     pub fn extras(&self, cx: &App) -> Extras {
         Extras {
             location: self.location.read(cx).value().to_string(),
-            description: self.description.read(cx).value().to_string(),
+            // Plain while it has no marks, else HTML.
+            description: description::written("", self.description.read(cx).rich()),
             reminders: self.reminders.read(cx).value().to_string(),
             repeat: self.repeat,
             busy: self.busy,
@@ -266,11 +269,7 @@ impl CalendarView {
         let location = input("Add a location", window, cx);
         let link = input("Attach a Google Drive link, Enter", window, cx);
         let reminders = input("default · none · 10m, 1h email", window, cx);
-        let description = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(2, 8)
-                .placeholder("Add a description")
-        });
+        let description = cx.new(|cx| RichField::new("Add a description", window, cx).rows(2, 8));
         let mut subscriptions = Vec::new();
         for (state, field) in [
             (&title, DraftField::Title),
@@ -292,13 +291,15 @@ impl CalendarView {
         let focus = cx.focus_handle();
         let back = self.current_focus(window);
         title.update(cx, |s, cx| s.focus(window, cx));
-        subscriptions.push(
-            cx.subscribe_in(&description, window, |v, _, e: &InputEvent, _, cx| {
-                if let InputEvent::Focus = e {
+        subscriptions.push(cx.subscribe_in(
+            &description,
+            window,
+            |v, _, e: &RichFieldEvent, _, cx| {
+                if let RichFieldEvent::Focused = e {
                     v.draft_list_close(cx);
                 }
-            }),
-        );
+            },
+        ));
         let trimmed = !guests.is_empty();
         Draft {
             time,
@@ -589,7 +590,7 @@ impl CalendarView {
             DraftField::Location => on(&d.location),
             DraftField::Link => on(&d.link),
             DraftField::Reminders => on(&d.reminders),
-            DraftField::Description => d.description.focus_handle(cx).is_focused(window),
+            DraftField::Description => d.description.read(cx).is_focused(window, cx),
             f => f.time().is_some_and(|t| on(&d.times[Draft::time_index(t)])),
         })
     }
@@ -749,7 +750,7 @@ impl CalendarView {
         self.draft.as_ref().map_or(Call::None, |d| {
             let (location, description) = (
                 d.location.read(cx).value().to_string(),
-                d.description.read(cx).value().to_string(),
+                d.description.read(cx).rich().text().to_owned(),
             );
             let has_call = self.call_typed(&[location.as_str(), description.as_str()]);
             self.call_for(d.calendar, d.call, !d.guests.is_empty(), has_call)
@@ -1154,12 +1155,7 @@ pub fn panel(
                 .child(Input::new(&d.location)),
         ))
         .children(super::places::list_of(&d.places, &p, cx))
-        .child(line(
-            &p,
-            "text-align-start",
-            "",
-            Textarea::new(&d.description),
-        ));
+        .child(line(&p, "text-align-start", "", d.description.clone()));
     if !d.links.is_empty() {
         what =
             what.child(line(

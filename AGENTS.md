@@ -63,6 +63,7 @@ input for the design, not a spec to copy.
 | `just sync-spike [e-mail…]` | sync signed-in accounts into the local store (phase 1 spike) |
 | `just poll-spike [seconds]` | run the poller against the signed-in accounts (phase 1 spike) |
 | `just write-spike <e-mail> <calendar> <second calendar>` | insert, patch, move, etag conflicts and delete on two test calendars (phase 2 spike) |
+| `just description-spike <e-mail> <calendar>` | formatted descriptions at Google: written as the card writes them, read back, compared, deleted (a test calendar) |
 | `just reminders-spike <e-mail> <calendar>` | a test calendar's default reminders at Google: set, stale-etag 412, none clears, put back (phase 6 spike) |
 | `just package` | build the Arch package (`tools/dev/package.sh`, OAuth clients from the build environment); version from the last release tag |
 | `just package-public` | build the official package for a GitHub release (`tools/dev/package-public.sh`): on a release tag, only calzero's own client from `private/release-env.sh` |
@@ -114,7 +115,8 @@ src/sync/      one account's sync: calendar list, a pass per calendar, 410 resyn
 src/version.rs  the running build's version, commit, date, dirty flag (`version::THIS`)
 src/view/      views' logic without a window: periods (hidden days), occurrences
                of a range (copies across calendars merged, declined), grid
-               geometry (blocks, all-day bars, month cells), density, view
+               geometry (blocks, all-day bars, month cells), density, descriptions
+               (Google's HTML as text and marks and back, description.rs), view
                preferences, go-to-date parsing, the calendar list, gesture pan,
                the accounts dialog, time zone columns and travel, new events
                (snapping, default calendar, the insert body), selection,
@@ -137,14 +139,15 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                draft.rs (the form of a new event),
                wheel.rs (the mouse wheel glides), art.rs (the event card's
                illustrations, `assets/events/`; which one: view/art.rs),
-               away.rs (out of office, `Shift+O`), about.rs (About dialog, `Ctrl+Shift+I`), places.rs (address
+               away.rs (out of office, `Shift+O`), rich.rs (the description's
+               formatted text editor), about.rs (About dialog, `Ctrl+Shift+I`), places.rs (address
                suggestions under the location field), quickadd.rs, search.rs, settings.rs (`Ctrl+,`), motion.rs
                (overlays fade and slide in and out), export.rs
                (`E X`, iCalendar file);
                headless UI tests in src/ui/tests.rs
 examples/      the demo store (fictional calendars for screenshots,
                `just demo`), spikes (week grid benchmark, keyring round trip, sign-in, sync, poll,
-               writes, who a guest is in the People sources, how long the views'
+               writes, descriptions at Google, who a guest is in the People sources, how long the views'
                event loads take)
 tools/dev/     formatter, docs check, README check, commit-msg check, toolchain doctor,
                with-oauth.sh (OAuth clients, the Workspace, the Mapy.com key

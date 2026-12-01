@@ -499,8 +499,8 @@ impl Call {
 }
 
 /// `body` with a call's link (Teams, the user's own): in its location when that is empty,
-/// else on a line of its own after the description. Nothing that was typed
-/// is replaced.
+/// else on a line of its own after the description (a `<br>` before it in
+/// one with marks). Nothing that was typed is replaced.
 pub fn with_call_link(body: &mut Value, join: &str) {
     let text = |name: &str| body[name].as_str().unwrap_or_default().trim().to_owned();
     if text("location").is_empty() {
@@ -510,6 +510,8 @@ pub fn with_call_link(body: &mut Value, join: &str) {
     let description = text("description");
     body["description"] = if description.is_empty() {
         json!(join)
+    } else if super::description::is_html(&description) {
+        json!(format!("{description}<br>{}", join.replace('&', "&amp;")))
     } else {
         json!(format!("{description}\n{join}"))
     };

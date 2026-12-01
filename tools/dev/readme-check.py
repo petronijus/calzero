@@ -5,9 +5,10 @@ docs-check.py (the harness's) proves links, paths and recipes in every doc.
 This adds what only the README promises:
 
 1. Every key it names in its "Why calzero" list and its "Features" and
-   "Keys" tables exists in the
-   app's keymap (`key_bindings` in src/ui/mod.rs), so a renamed or removed
-   shortcut cannot stay advertised.
+   "Keys" tables exists in the app's keymap (`key_bindings` in
+   src/ui/mod.rs, which takes in the bindings of src/ui/*.rs, such as the
+   description editor's), so a renamed or removed shortcut cannot stay
+   advertised.
 2. Each "Features" row is one short line (Notes at most NOTES_MAX
    characters): the README condenses, CHANGELOG.md and docs/PLAN.md tell
    the story.
@@ -23,7 +24,7 @@ import sys
 from pathlib import Path
 
 NOTES_MAX = 160
-KEYMAP = "src/ui/mod.rs"
+KEYMAP = "src/ui"
 # Sections whose keys are checked, by the words in their heading.
 KEY_SECTIONS = ("keys", "features", "why calzero")
 
@@ -92,9 +93,14 @@ def main() -> int:
         ).stdout.strip()
     )
     readme = (root / "README.md").read_text(encoding="utf-8").splitlines()
-    bound = set(BINDING.findall((root / KEYMAP).read_text(encoding="utf-8")))
+    bound = {
+        key
+        for source in sorted((root / KEYMAP).glob("*.rs"))
+        if source.name != "tests.rs"
+        for key in BINDING.findall(source.read_text(encoding="utf-8"))
+    }
     if not bound:
-        print(f"readme-check: no KeyBinding::new in {KEYMAP}; has the keymap moved?")
+        print(f"readme-check: no KeyBinding::new in {KEYMAP}/*.rs; has the keymap moved?")
         return 1
 
     problems: list[str] = []
@@ -108,9 +114,7 @@ def main() -> int:
             for span in SPAN.findall(line):
                 # A range such as `2` to `9` names each end separately.
                 if is_key(span) and not known(binding_of(span), bound):
-                    problems.append(
-                        f"README.md:{number}: `{span}` ({binding_of(span)}) is not in {KEYMAP}'s key_bindings"
-                    )
+                    problems.append(f"README.md:{number}: `{span}` ({binding_of(span)}) is not bound in {KEYMAP}/*.rs")
             row = cells(line) if table else []
             if "features" in title and len(row) >= 2 and row[0] != "Area":
                 notes = row[-1]

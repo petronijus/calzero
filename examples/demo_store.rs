@@ -226,7 +226,12 @@ fn mine(m: Date) -> Vec<Value> {
             None,
             &[&MAYA, &JORDAN, &PRIYA],
             true,
-            json!({"description": "Walk through the new sign-up screens and the empty states.",
+            // As Google Calendar's own editor writes it: paragraphs,
+            // marks, a list and a link.
+            json!({"description": "<p dir=\"ltr\">Walk through the new <b>sign-up screens</b> \
+                   and the <i>empty states</i>.</p><ul><li><p dir=\"ltr\">Prototype: \
+                   <a href=\"https://example.com/prototype\">latest build</a></p></li>\
+                   <li><p dir=\"ltr\">Open questions from last week</p></li></ul>",
                    "location": "Studio, room Kepler"}),
         ),
         timed(

@@ -397,7 +397,7 @@ pub fn change(place: Place, links: &[CustomLink], intent: &Intent) -> Value {
                 location = url.clone();
             } else if description.trim().is_empty() {
                 description = url.clone();
-            } else if description.contains('<') {
+            } else if super::description::is_html(&description) {
                 let url = url.replace('&', "&amp;");
                 description = format!("{}<br>{url}", description.trim_end());
             } else {

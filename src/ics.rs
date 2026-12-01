@@ -59,7 +59,7 @@ fn event(out: &mut String, e: &Value, now: Timestamp) {
     if !location.is_empty() {
         line(out, &format!("LOCATION:{}", escape(location)));
     }
-    let mut description = text("description").to_owned();
+    let mut description = crate::view::description::to_text(text("description"));
     if let Some(call) = e.get("hangoutLink").and_then(Value::as_str) {
         if !description.is_empty() {
             description.push_str("\n\n");

@@ -17,6 +17,30 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
   (`examples/demo_store.rs`) and opens calzero on it with `CALZERO_DEMO=1`,
   which never hands its accounts to the poller, so nothing reaches Google,
   the keyring or the desktop.
+- The description is formatted text, in the event card and in a new
+  event's form: bold, italic, underline, strikethrough and links show as
+  such and are edited as they look. `Ctrl+B`, `Ctrl+I`, `Ctrl+U` and
+  `Ctrl+Shift+X` switch a mark for the selection or for what is typed next,
+  `Ctrl+K` links the selection (or changes the link at the cursor),
+  `Alt+Enter` or a `Ctrl`-click opens a link (web and mail addresses only:
+  an invitation's link to a file or a program is shown, not opened); a
+  toolbar under the field
+  does the same with the mouse and names the link at the cursor. Google's
+  HTML is read with its paragraphs, lists and marks
+  (`src/view/description.rs`) and written back as HTML that reads as the
+  same text and marks (numbered lines such as `8. 12.` keep their numbers);
+  a plain description stays plain until it gets a mark, a description only
+  looked at is never written, and after a write the field shows what
+  Google got and follows what Google keeps, so it is never written again
+  by itself. A letter composed with a dead key keeps the marks around it,
+  and typing stays fast in long descriptions.
+
+### Fixed
+
+- An event description written in Google Calendar's own editor showed its
+  HTML (`<p dir="ltr">…`) in the event card. The iCalendar export (`E X`)
+  now gets its text too, and `E J` puts a call link into such a
+  description as HTML, its markup kept.
 
 ## [0.15.0] - 2026-12-01
 
