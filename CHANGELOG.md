@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-02
+
 ### Added
 
 - Updates. An official build asks GitHub once a day for the newest release
