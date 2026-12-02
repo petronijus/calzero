@@ -96,6 +96,14 @@ vm() { ssh -o BatchMode=yes -o ServerAliveInterval=30 "$VM_SSH" "$@"; }
 echo "package-macos: $tag on $VM_SSH"
 vm "set -e
     export PATH=\"\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH\"
+    # A freshly started Mac answers on ssh before its route out is up:
+    # up to two minutes for GitHub.
+    tries=0
+    until curl -sSfI -o /dev/null --max-time 5 https://github.com; do
+        tries=\$((tries + 1))
+        [ \$tries -lt 24 ] || { echo 'package-macos: the VM does not reach github.com' >&2; exit 1; }
+        sleep 5
+    done
     # Homebrew has no rustup bottle for Intel Macs: rustup's own installer.
     command -v rustup >/dev/null || curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal
     mkdir -p ~/build
