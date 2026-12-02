@@ -10,6 +10,9 @@
 //! - `calzero --answer <calendar> <event id> yes|no|maybe [--all]` —
 //!   answers an invitation through the running calzero (nobody is
 //!   e-mailed): this event, or with `--all` every event of its series.
+//! - `calzero --update` — looks for a newer release and, for an install
+//!   that updates itself (the macOS app, the tar.gz), installs it; for a
+//!   package, says the package manager's command (`calzero::update`).
 //! - `calzero --version` — which calzero this is (`version`).
 
 mod ui;
@@ -27,6 +30,7 @@ fn main() {
         ["--join"] => ui::join(),
         ["--answer", calendar, id, reply] => answer(calendar, id, reply, false),
         ["--answer", calendar, id, reply, "--all"] => answer(calendar, id, reply, true),
+        ["--update"] => update(),
         ["--version" | "-V"] => {
             println!("{}", calzero::version::THIS.line());
             0
@@ -43,7 +47,53 @@ fn main() {
     std::process::exit(code);
 }
 
-const HELP: &str = "usage: calzero [--next | --join | --answer <calendar> <event id> yes|no|maybe [--all] | --version]";
+const HELP: &str = "usage: calzero [--next | --join | --answer <calendar> <event id> yes|no|maybe [--all] | --update | --version]";
+
+fn update() -> i32 {
+    use calzero::update::{self, How};
+    if !update::enabled() {
+        eprintln!("calzero: this calzero is built from source; it updates with its checkout");
+        return 1;
+    }
+    let available = match update::check() {
+        Ok(Some(a)) => a,
+        Ok(None) => {
+            println!("calzero {} is the newest", calzero::version::THIS.version);
+            return 0;
+        }
+        Err(why) => {
+            eprintln!("calzero: could not look for updates: {why}");
+            return 1;
+        }
+    };
+    let version = available.release.version;
+    match available.how() {
+        How::Restart => {
+            println!("calzero {version} is out; installing it…");
+            let done = update::apply::stage(&available).and_then(update::apply::install);
+            match done {
+                Ok(_) => {
+                    println!(
+                        "calzero {version} is installed; a running calzero gets it when it restarts"
+                    );
+                    0
+                }
+                Err(why) => {
+                    eprintln!("calzero: calzero {version} could not be installed: {why}");
+                    1
+                }
+            }
+        }
+        How::Command(command) => {
+            println!("calzero {version} is out; your package manager installs it: {command}");
+            0
+        }
+        How::Help(url) => {
+            println!("calzero {version} is out: {url}");
+            0
+        }
+    }
+}
 
 fn answer(calendar: &str, id: &str, answer: &str, all: bool) -> i32 {
     let scope = if all { "all" } else { "this" };

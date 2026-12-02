@@ -67,7 +67,7 @@ input for the design, not a spec to copy.
 | `just reminders-spike <e-mail> <calendar>` | a test calendar's default reminders at Google: set, stale-etag 412, none clears, put back (phase 6 spike) |
 | `just package` | build the Arch package (`tools/dev/package.sh`, OAuth clients from the build environment); version from the last release tag |
 | `just package-public [--on <host>]` | the official Linux packages for a GitHub release (`tools/dev/package-public.sh`): deb, rpm, Arch, tar.gz for x86_64 and aarch64 in a Debian 12 container; on a release tag, only calzero's own client from `private/release-env.sh` |
-| `just package-macos`, `just publish-release <tag>` | a notarized universal `.dmg`, on a Mac or the macOS build VM it borrows and returns (`just build-vm down` after a broken run); then `packaging/release/<tag>/` onto the GitHub release with one `SHA256SUMS` |
+| `just package-macos`, `just publish-release <tag>` | a notarized universal `.dmg`, on a Mac or the macOS build VM it borrows and returns (`just build-vm down` after a broken run); then `packaging/release/<tag>/` onto the GitHub release with one signed `SHA256SUMS`, the apt and dnf repositories onto `calzero-packages`' Pages |
 | `just install` | `sudo pacman -U` the newest package built |
 | `just release <version>` | cut a release: bump, changelog, `just ci`, commit, tag, package; pushes nothing; refuses new features with an unchanged README (`--readme-reviewed`) |
 | `just build` | optimised build (`target/release/calzero`, OAuth clients from the build environment) |
@@ -114,6 +114,7 @@ src/store/     local SQLite store: schema migrations, sync passes, queries,
 src/sync/      one account's sync: calendar list, a pass per calendar, 410 resync
                poll schedule (focus, backoff, slow calendars) and the poller;
                wake.rs: the network back or the machine awake polls all
+src/update/    a newer release: the daily look at GitHub, how calzero is installed, signed checksums, self-update (app, tar.gz)
 src/version.rs  the running build's version, commit, date, dirty flag (`version::THIS`)
 src/view/      views' logic without a window: periods (hidden days), occurrences
                of a range (copies across calendars merged, declined), grid
@@ -144,8 +145,7 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                away.rs (out of office, `Shift+O`), rich.rs (the description's
                formatted text editor), links.rs (links open in the chosen browser), about.rs (About dialog, `Ctrl+Shift+I`), places.rs (address
                suggestions under the location field), quickadd.rs, search.rs, settings.rs (`Ctrl+,`), motion.rs
-               (overlays fade and slide in and out), export.rs
-               (`E X`, iCalendar file);
+               (overlays fade and slide in and out), export.rs (`E X`, iCalendar file), update.rs (`Ctrl+Shift+U`);
                headless UI tests in src/ui/tests.rs
 examples/      the demo store (fictional calendars for screenshots,
                `just demo`), spikes (week grid benchmark, keyring round trip, sign-in, sync, poll,
@@ -160,7 +160,7 @@ tools/dev/     formatter, docs check, README check, commit-msg check, toolchain 
                package.sh (the Arch package), stage.sh (every package's
                layout), package-public.sh + linux-build.sh (official Linux
                packages), package-macos.sh + macos-build.sh + vm-lease.sh
-               (the .dmg), publish-release.py, release.py (`just release`)
+               (the .dmg), publish-release.py + repo-build.sh (signed SHA256SUMS, apt and dnf repositories), release.py
 CHANGELOG.md   what changed in each release
 packaging/     arch/ PKGBUILD, linux/ build container + nfpm.yaml, release/ (ignored)
 docs/          PLAN.md (phases, status), development.md, research/

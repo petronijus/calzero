@@ -37,6 +37,7 @@ mod settings;
 mod sidebar;
 mod style;
 mod time_grid;
+mod update;
 mod wheel;
 mod widgets;
 mod zones;
@@ -280,6 +281,8 @@ actions!(
         AwayBackTab,
         OpenAbout,
         CloseAbout,
+        UpdateCalzero,
+        DismissUpdate,
         ToggleAgenda,
         ExportEvents,
         QuickAdd,
@@ -604,6 +607,8 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("backspace", SettingsRemove, settings_keys),
         KeyBinding::new("escape", CloseSettings, settings),
         KeyBinding::new("ctrl-shift-i", OpenAbout, None),
+        KeyBinding::new("ctrl-shift-u", UpdateCalzero, None),
+        KeyBinding::new("alt-u", DismissUpdate, None),
         KeyBinding::new("escape", CloseAbout, about),
         KeyBinding::new("e x", ExportEvents, grid),
         KeyBinding::new("e x", ExportEvents, panel_keys),

@@ -39,6 +39,7 @@ pub const KEY_BAR_AHEAD: &str = "notify.bar_ahead";
 pub const KEY_AWAY_OFFER: &str = "away.offer";
 pub const KEY_AWAY_NEW: &str = "away.decline_new";
 pub const KEY_AWAY_EXISTING: &str = "away.decline_existing";
+pub const KEY_UPDATE_CHECK: &str = "update.check";
 
 /// Which new meetings (events with guests) get a call by themselves:
 /// the one their calendar prefers.
@@ -445,6 +446,9 @@ pub struct Prefs {
     pub away_new: bool,
     /// ... and with the invitations already there ticked to decline.
     pub away_existing: bool,
+    /// An official build asks GitHub once a day for a newer calzero
+    /// (`calzero::update`).
+    pub update_check: bool,
 }
 
 impl Default for Prefs {
@@ -478,6 +482,7 @@ impl Default for Prefs {
             away_offer: true,
             away_new: true,
             away_existing: true,
+            update_check: true,
         }
     }
 }
@@ -545,6 +550,7 @@ impl Prefs {
             away_offer: get(KEY_AWAY_OFFER).as_deref() != Some("0"),
             away_new: get(KEY_AWAY_NEW).as_deref() != Some("0"),
             away_existing: get(KEY_AWAY_EXISTING).as_deref() != Some("0"),
+            update_check: get(KEY_UPDATE_CHECK).as_deref() != Some("0"),
         }
     }
 
@@ -609,6 +615,7 @@ impl Prefs {
                 before.away_existing,
                 stored.away_existing,
             ),
+            update_check: pick(now.update_check, before.update_check, stored.update_check),
         }
     }
 
@@ -699,6 +706,10 @@ impl Prefs {
             (
                 KEY_AWAY_EXISTING,
                 if self.away_existing { "1" } else { "0" }.to_owned(),
+            ),
+            (
+                KEY_UPDATE_CHECK,
+                if self.update_check { "1" } else { "0" }.to_owned(),
             ),
         ]
     }

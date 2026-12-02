@@ -247,6 +247,8 @@ pub struct CalendarView {
     pub(super) away_texts: calzero::view::away::Texts,
     /// About (`Ctrl+Shift+I`).
     pub(super) about: Option<super::about::AboutDialog>,
+    /// A newer calzero: looked for, offered, installed (`update`).
+    pub(super) updates: super::update::Updates,
     /// Overlays closed and still moving out (`motion`).
     pub(super) departures: super::motion::Departures,
     /// The sidebar opening or closing: since when, how much of it was out
@@ -445,6 +447,7 @@ impl CalendarView {
             away_offering: None,
             away_texts: Default::default(),
             about: None,
+            updates: Default::default(),
             departures: Default::default(),
             sidebar_move: None,
             sidebar_shown: 1.0,
@@ -586,6 +589,7 @@ impl CalendarView {
                 }
             }
         }));
+        this.start_update_looks(cx);
         this
     }
 
@@ -2162,6 +2166,8 @@ impl CalendarView {
             .on_action(cx.listener(|v, _: &AwayBackTab, w, cx| v.away_tab(-1, w, cx)))
             .on_action(cx.listener(|v, _: &OpenAbout, w, cx| v.open_about(w, cx)))
             .on_action(cx.listener(|v, _: &CloseAbout, w, cx| v.close_about(w, cx)))
+            .on_action(cx.listener(|v, _: &UpdateCalzero, _, cx| v.update_calzero(cx)))
+            .on_action(cx.listener(|v, _: &DismissUpdate, _, cx| v.dismiss_update(cx)))
             .on_action(cx.listener(|v, _: &ToggleAgenda, _, cx| {
                 v.lane_peek_end();
                 v.agenda = !v.agenda;
@@ -2318,6 +2324,7 @@ impl CalendarView {
             .text_size(px(style::TEXT_PX))
             .child(self.toolbar(cx))
             .children(super::zones::zone_offer(self, cx))
+            .children(super::update::bar(self, cx))
             .children(super::away::offer_bar(self, cx))
             .child(
                 div().flex().flex_1().min_h_0().children(sidebar).child(

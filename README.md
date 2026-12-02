@@ -82,10 +82,11 @@ in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/PLAN.md`](docs/PLAN.md).
 | 🔔 **Reminders** | desktop notifications with snooze; a meeting alert with Join a minute before |
 | 🧩 **Omarchy bar** | the next meeting in the bar with join and RSVP (`calzero --next`) |
 | 📤 **Export** | selected events as an iCalendar file (`E X`); any event opens in Google Calendar (`O`) |
+| ⬆️ **Updates** | a newer release offered under the toolbar; the macOS app and the tar.gz install it (`Ctrl+Shift+U`, signature checked) and restart into it when you say |
 | ⚙️ **Settings** | week start, clock, theme, the browser links open in, notifications, each calendar's defaults, conferencing (`Ctrl+,`); `/` searches them |
 
 **On the way:** push updates (new meetings within seconds instead of at the
-next poll, through a small relay) and a macOS build.
+next poll, through a small relay).
 
 ---
 
@@ -109,6 +110,7 @@ action by name, and the full keymap is `key_bindings` in
 | `Delete` · `Ctrl+Z` | delete · undo (the remote delete waits for the undo window) |
 | `Ctrl+K` · `/` · `?` | command menu · search · every shortcut |
 | `L` · `I` · `A` · `Ctrl+,` | agenda · invitations · accounts · settings |
+| `Ctrl+Shift+U` · `Alt+U` | update calzero (or look for one) · not now |
 
 ---
 
@@ -156,6 +158,36 @@ works out of the box, with no Google Cloud project of your own.
 Start calzero, press `A`, choose **Google account** and sign in in the
 browser. Until Google has verified the app, its consent page warns that it
 is unverified: **Advanced › Go to calzero**.
+
+### Updates
+
+calzero looks for a newer release once a day and offers it under the
+toolbar (Settings › About; `Ctrl+Shift+U` looks now). How it arrives
+depends on the package:
+
+- **macOS app, tar.gz in `~/.local`**: `Ctrl+Shift+U` downloads it, checks
+  its signature and checksum and installs it while you go on working;
+  `Ctrl+Shift+U` again restarts into it.
+- **Debian / Ubuntu**: calzero's apt repository, added once; then it
+  updates with the system:
+
+  ```sh
+  curl -fsSL https://petronijus.github.io/calzero-packages/calzero.gpg \
+    | sudo tee /usr/share/keyrings/calzero.gpg >/dev/null
+  echo "deb [signed-by=/usr/share/keyrings/calzero.gpg] https://petronijus.github.io/calzero-packages/apt stable main" \
+    | sudo tee /etc/apt/sources.list.d/calzero.list
+  sudo apt update && sudo apt install calzero
+  ```
+
+- **Fedora**: calzero's dnf repository, added once:
+
+  ```sh
+  sudo curl -fsSLo /etc/yum.repos.d/calzero.repo \
+    https://petronijus.github.io/calzero-packages/calzero.repo
+  sudo dnf install calzero
+  ```
+
+- **Arch / Omarchy**: `calzero-bin` from the AUR (`yay -S calzero-bin`).
 
 **From source** (any distribution): a build from source signs in with a
 Google OAuth client of your own, a free Desktop client in your Google Cloud

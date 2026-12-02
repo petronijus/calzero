@@ -10,6 +10,24 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Added
+
+- Updates. An official build asks GitHub once a day for the newest release
+  and offers it under the toolbar (`Ctrl+Shift+U`; `Alt+U` puts that release
+  off; Settings › About › Updates turns the daily look off). The macOS app
+  and the tar.gz in a folder you can write update themselves: the release's
+  `SHA256SUMS` must carry a valid signature of calzero's update key naming
+  that release (`SHA256SUMS.minisig`, minisign), the download must match
+  it, and on macOS the app must be signed by calzero's Developer ID team
+  and notarized, before anything is replaced; calzero restarts into it
+  when you say so (`Ctrl+Shift+U` again), never in the middle of a change. A
+  deb, rpm or Arch package is its package manager's: the bar shows and
+  copies the command.
+- calzero's own apt and dnf repositories
+  (`https://petronijus.github.io/calzero-packages/`, signed), so Debian,
+  Ubuntu and Fedora get updates with the system; the rpm packages are
+  signed too. README, "Updates", says how to add them.
+
 ## [0.16.1] - 2026-12-02
 
 ### Added

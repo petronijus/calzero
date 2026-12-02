@@ -759,16 +759,7 @@ impl CalendarView {
     /// `Ctrl+Q`: a new event waiting for its Teams meeting would be lost,
     /// so the first press says so.
     pub(super) fn quit(&mut self, cx: &mut Context<Self>) {
-        let teams = self.pending.iter().any(|p| p.waits);
-        let waits = match (self.away_waits(), teams) {
-            (false, false) => None,
-            (false, true) => Some("A new event waits for its Teams meeting"),
-            (true, false) => Some("Meetings are still being declined for your out of office"),
-            (true, true) => Some(
-                "A new event waits for its Teams meeting, and meetings are still being declined",
-            ),
-        };
-        if let Some(waits) = waits
+        if let Some(waits) = self.quit_waits()
             && !std::mem::replace(&mut self.quit_held, true)
         {
             self.status.notice = Some(format!("{waits}; Ctrl+Q again quits without it"));
@@ -776,6 +767,24 @@ impl CalendarView {
             return;
         }
         cx.quit();
+    }
+
+    /// What quitting now would leave undone or half done (an update's
+    /// restart waits for it too); `None` when nothing.
+    pub(super) fn quit_waits(&self) -> Option<&'static str> {
+        if matches!(self.updates.state, super::update::State::Installing(_)) {
+            // Cut off between its renames, it could leave no calzero.
+            return Some("An update is being installed");
+        }
+        let teams = self.pending.iter().any(|p| p.waits);
+        match (self.away_waits(), teams) {
+            (false, false) => None,
+            (false, true) => Some("A new event waits for its Teams meeting"),
+            (true, false) => Some("Meetings are still being declined for your out of office"),
+            (true, true) => Some(
+                "A new event waits for its Teams meeting, and meetings are still being declined",
+            ),
+        }
     }
 
     /// New event `request` was not created: it goes from the grid, the

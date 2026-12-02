@@ -754,6 +754,24 @@ impl Library {
         store.set_setting(calzero::view::inbox::Seen::KEY, &seen.to_setting())?;
         Ok(())
     }
+
+    /// The release the user said "Not now" to, if any. Blocking.
+    pub fn update_dismissed(&self) -> Result<Option<calzero::update::Version>, LoadError> {
+        let store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
+        Ok(store
+            .setting(calzero::update::KEY_DISMISSED)?
+            .and_then(|s| calzero::update::Version::parse(&s)))
+    }
+
+    /// Stores it. Blocking.
+    pub fn save_update_dismissed(
+        &self,
+        version: calzero::update::Version,
+    ) -> Result<(), LoadError> {
+        let mut store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
+        store.set_setting(calzero::update::KEY_DISMISSED, &version.to_string())?;
+        Ok(())
+    }
 }
 
 #[derive(Debug)]

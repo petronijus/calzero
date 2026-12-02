@@ -197,9 +197,17 @@ git tag `vX.Y.Z` and a `CHANGELOG.md` section. Write the notes under
    (gitignored). They drop every `CALZERO_*` variable of your shell and
    build with `private/release-env.sh` (`CALZERO_RELEASE_ENV` names another
    file), which exports only calzero's own client
-   (`CALZERO_GOOGLE_CLIENT_ID` and `_SECRET`, from the password manager),
-   so nothing of your own build (a Workspace, Mapy.com, Microsoft Entra)
-   ships, and each build fails when the binary carries no Google client.
+   (`CALZERO_GOOGLE_CLIENT_ID` and `_SECRET`, from the password manager)
+   and the public half of the update signing key (`CALZERO_UPDATE_PUBKEY`,
+   see [Updates](#updates)), so nothing of your own build (a Workspace,
+   Mapy.com, Microsoft Entra) ships, and each build fails when the binary
+   carries no Google client. The signing keys themselves are in
+   `private/signing-env.sh` (`CALZERO_SIGNING_ENV` names another file),
+   base64 on one line each: `CALZERO_REPO_GPG_KEY` (an RSA key without a
+   passphrase, 1Password "calzero package repository GPG key") signs the
+   rpm in the Linux build and the repositories; `CALZERO_UPDATE_SIGNING_KEY`
+   (minisign, 1Password "calzero update signing key (minisign)") signs
+   `SHA256SUMS` when it is published.
    - **Linux:** `just package-public` (`tools/dev/package-public.sh`)
      builds in a Debian 12 container (`packaging/linux/Containerfile`,
      podman or docker), so the binary asks for glibc 2.36 at most and runs
@@ -207,6 +215,7 @@ git tag `vX.Y.Z` and a `CHANGELOG.md` section. Write the notes under
      aarch64 (cross-compiled) it makes a deb, an rpm and an Arch package
      (nfpm, `packaging/linux/nfpm.yaml`) and a tar.gz, all from the tree
      `tools/dev/stage.sh` lays out (the PKGBUILD stages with it too). The
+     rpm is signed and its signature checked (`rpmkeys --checksig`). The
      x86_64 packages are installed and started (`calzero --version`) in
      Debian 12, Ubuntu 24.04, Fedora and Arch containers; aarch64 ones
      only where the machine runs arm64 containers. Away from the Linux
@@ -232,14 +241,54 @@ git tag `vX.Y.Z` and a `CHANGELOG.md` section. Write the notes under
      (`tools/dev/publish-release.py`) checks every package against its
      build's checksums and creates the release with them, one
      `SHA256SUMS`, and notes made of the summary, an install line per
-     system there is a package for, and the CHANGELOG section. Run again
-     after a later build (the macOS one), it uploads the new packages and
-     rewrites only the install lines.
+     system there is a package for, and the CHANGELOG section. In the
+     build container it signs `SHA256SUMS` (`SHA256SUMS.minisig`, its
+     trusted comment `calzero vX.Y.Z`; the key must be the builds'
+     `CALZERO_UPDATE_PUBKEY`) and builds the apt and dnf repositories from
+     the debs and rpms (`tools/dev/repo-build.sh`: `Release` and
+     `repomd.xml` signed), which replace the `gh-pages` branch of
+     `petronijus/calzero-packages` (created when missing; only the newest
+     packages are kept), served at
+     `https://petronijus.github.io/calzero-packages/`. A repository of its
+     own: calzero's homepage and privacy policy live under the user site's
+     `/calzero/`, which a Pages site of the calzero repository would take
+     over. Run again after a later build (the macOS one), it uploads the
+     new packages, signs the new `SHA256SUMS` and rewrites only the install
+     lines.
    - **AUR:** `just aur-update vX.Y.Z` (`tools/dev/aur-update.sh`) writes
      `calzero-bin` (the release's tar.gz for x86_64 and aarch64, checked
      against its `SHA256SUMS`) and its `.SRCINFO` into a clone of the AUR
      repository in `packaging/aur/calzero-bin` and commits there; `git -C
      packaging/aur/calzero-bin push` publishes it.
+
+### Updates
+
+An official build (one carrying `CALZERO_UPDATE_PUBKEY`, from a known
+commit) asks GitHub for the latest release a minute after it starts and
+then daily (`src/update/`, `src/ui/update.rs`; Settings › About › Updates
+turns it off, `Ctrl+Shift+U` looks by hand). A newer one is offered under
+the toolbar; `Alt+U` puts that release off. What `Ctrl+Shift+U` then does
+depends on how calzero is installed (`update::Install`):
+
+- **macOS app** in a folder the user can write: the release's
+  `SHA256SUMS` must carry a valid signature of the update key naming that
+  release, and the `.dmg` must match it; the app out of it must be signed
+  by the Developer ID team compiled in (`CALZERO_SIGN_TEAM`, from
+  `CALZERO_NOTARY_TEAM_ID` in `macos-build.sh`), accepted by Gatekeeper
+  and say its version (`--version`). Only then is `calzero.app` swapped by
+  rename. The bar then offers the restart (`Ctrl+Shift+U` again), which
+  waits for what `Ctrl+Q` waits for; `Ctrl+Q` itself waits while an
+  update is being installed.
+- **tar.gz** in a prefix the user can write (`~/.local/bin/calzero`): the
+  same checks, then each file of its `usr/` is written beside its
+  destination and renamed over it, `bin/calzero` last. The prefix must
+  hold the tar.gz's `share/calzero`, so a `~/bin/calzero` is no prefix.
+- **deb, rpm, Arch package**: the package manager's: the bar shows (and
+  copies) its command, or links to the README's "Updates" when the system
+  does not list calzero's repository.
+
+`calzero --update` does the same from a terminal (installs, or prints
+the package manager's command). A build from source never asks.
 
 `just package` (`tools/dev/package.sh`) runs `makepkg` on a copy of the
 PKGBUILD in `packaging/arch/build/` (gitignored), so the committed PKGBUILD <!-- docs-check: ignore -->

@@ -519,6 +519,18 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
         ),
         (
             "App",
+            "Update calzero",
+            "upgrade new version release check install",
+            Box::new(UpdateCalzero),
+        ),
+        (
+            "App",
+            "Not now for this update",
+            "dismiss update hide later",
+            Box::new(DismissUpdate),
+        ),
+        (
+            "App",
             "About calzero",
             "version build release info",
             Box::new(OpenAbout),

@@ -25,5 +25,6 @@ pub mod series;
 pub mod store;
 pub mod sync;
 pub mod upcoming;
+pub mod update;
 pub mod version;
 pub mod view;

@@ -123,7 +123,7 @@ impl Section {
             ],
             Section::Accounts => &[Row::OpenAccounts],
             Section::Shortcuts => &[Row::OpenShortcuts],
-            Section::About => &[Row::OpenAbout],
+            Section::About => &[Row::OpenAbout, Row::UpdateCheck],
         }
     }
 }
@@ -162,6 +162,7 @@ pub enum Row {
     AwayExisting,
     OpenShortcuts,
     OpenAbout,
+    UpdateCheck,
 }
 
 /// What a change needs from the window besides storing the preferences.
@@ -229,6 +230,7 @@ impl Row {
             Row::AwayExisting => "Meetings already there",
             Row::OpenShortcuts => "Keyboard shortcuts",
             Row::OpenAbout => "Version and build",
+            Row::UpdateCheck => "Updates",
         }
     }
 
@@ -321,6 +323,14 @@ impl Row {
             Row::AwayExisting => on_off(p.away_existing, "Ticked to decline", "Kept unless ticked"),
             Row::OpenShortcuts => "Every key, by what it does · Enter (?)".into(),
             Row::OpenAbout => "Enter (Ctrl+Shift+I)".into(),
+            Row::UpdateCheck if !crate::update::enabled() => {
+                "Come with the checkout (built from source)".into()
+            }
+            Row::UpdateCheck => on_off(
+                p.update_check,
+                "Looked for daily, offered under the toolbar",
+                "Not looked for",
+            ),
         }
     }
 
@@ -358,7 +368,8 @@ impl Row {
             Row::AwayNew => "decline invitations away",
             Row::AwayExisting => "decline meetings away",
             Row::OpenShortcuts => "keys keyboard bindings hotkeys",
-            Row::OpenAbout => "version build update",
+            Row::OpenAbout => "version build",
+            Row::UpdateCheck => "update upgrade new version release check github",
         }
     }
 
@@ -375,6 +386,10 @@ impl Row {
                  signing in. Mail goes to the system's mail app.",
             ),
             Row::MeetingAlert => Some("Only meetings with a video call get it."),
+            Row::UpdateCheck => Some(
+                "Asks GitHub once a day which calzero is newest. Ctrl+Shift+U looks now, \
+                 and installs one that is out.",
+            ),
             Row::BarAhead => Some(
                 "Beside the calendar icon in the Omarchy bar; its panel lists the meetings \
                  ahead either way.",
@@ -524,6 +539,10 @@ impl Row {
             Row::OpenAway => Effect::Open(Link::Away),
             Row::OpenShortcuts => Effect::Open(Link::Shortcuts),
             Row::OpenAbout => Effect::Open(Link::About),
+            Row::UpdateCheck => {
+                p.update_check = !p.update_check;
+                Effect::Stored
+            }
         }
     }
 }

@@ -8057,3 +8057,85 @@ fn panel_description(h: &mut Harness) -> String {
         p.description.read(cx).rich().text().to_owned()
     })
 }
+
+/// A newer release offered to a deb install with calzero's repository.
+fn offer_update(h: &mut Harness<'_>, package: calzero::update::Package) {
+    use calzero::update::{Available, Install, Release, Version};
+    let available = Available {
+        release: Release {
+            version: Version(9, 0, 0),
+            page: "https://github.com/petronijus/calzero/releases/tag/v9.0.0".into(),
+            assets: Vec::new(),
+        },
+        install: Install::Package(package),
+    };
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.updates.state = super::update::State::Available(available);
+            cx.notify();
+        })
+    });
+    h.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_newer_release_is_offered_under_the_toolbar_and_put_off_with_alt_u(cx: &mut TestAppContext) {
+    use calzero::update::Package;
+    let mut h = open(cx);
+    assert!(h.cx.debug_bounds("update-bar").is_none());
+    offer_update(&mut h, Package::Apt { repo: true });
+    assert!(h.cx.debug_bounds("update-bar").is_some());
+    // A package manager's update: the command, copied.
+    h.keys("ctrl-shift-u");
+    let notice = h.read(|v| v.status.notice.clone()).unwrap();
+    assert!(notice.contains("sudo apt update"), "{notice}");
+    let copied = h.cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(
+        copied.as_deref(),
+        Some("sudo apt update && sudo apt install --only-upgrade calzero")
+    );
+    assert!(h.commands.try_recv().is_err(), "nothing sent to Google");
+    // Not now: gone, for this release.
+    h.keys("alt-u");
+    assert!(h.cx.debug_bounds("update-bar").is_none());
+    assert_eq!(
+        h.read(|v| v.updates.dismissed),
+        Some(calzero::update::Version(9, 0, 0))
+    );
+}
+
+#[gpui::test]
+fn an_installed_update_waits_for_the_user_and_quit_waits_for_an_install(cx: &mut TestAppContext) {
+    use super::update::State;
+    use calzero::update::Version;
+    let mut h = open(cx);
+    let set = |h: &mut Harness<'_>, state: State| {
+        h.cx.update(|_, cx| {
+            h.view.update(cx, |v, cx| {
+                v.updates.state = state;
+                cx.notify();
+            })
+        });
+        h.cx.run_until_parked();
+    };
+    // Being installed: Ctrl+Q is held once, with why.
+    set(&mut h, State::Installing(Version(9, 0, 0)));
+    assert!(h.cx.debug_bounds("update-bar").is_some());
+    h.keys("ctrl-q");
+    let notice = h.read(|v| v.status.notice.clone()).unwrap();
+    assert!(notice.contains("An update is being installed"), "{notice}");
+    // Installed: nothing restarts by itself; the bar offers it.
+    set(
+        &mut h,
+        State::Installed {
+            version: Version(9, 0, 0),
+            program: "/nonexistent/calzero".into(),
+        },
+    );
+    assert!(h.cx.debug_bounds("update-yes").is_some());
+    // Put away: the bar goes, the state stays.
+    h.keys("alt-u");
+    assert!(h.cx.debug_bounds("update-bar").is_none());
+    assert!(h.read(|v| matches!(v.updates.state, State::Installed { .. })));
+    assert!(h.commands.try_recv().is_err(), "nothing sent to Google");
+}

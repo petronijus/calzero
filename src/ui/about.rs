@@ -121,6 +121,7 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                     .child(row("Version", build.version.to_owned()))
                     .child(row("Built from", build.origin()))
                     .child(row("Data", data))
+                    .child(row("Updates", view.update_line()))
                     .child(
                         div()
                             .pt_2()

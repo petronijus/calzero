@@ -95,6 +95,58 @@ pub(crate) async fn get_authorized(url: String, bearer: String) -> Result<Reply,
     .await
 }
 
+/// GETs `url` with an `Accept` header, blocking: for code that already runs
+/// off the UI thread (the update check, `update`).
+pub(crate) fn get_blocking(url: &str, accept: &str) -> Result<Reply, ureq::Error> {
+    Reply::read(agent().get(url).header("Accept", accept).call()?)
+}
+
+/// A download larger than this is not what calzero publishes.
+pub(crate) const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+
+/// GETs `url` (redirects followed) into the file `to`, blocking; the HTTP
+/// status when it is not a success. Without the overall request timeout:
+/// a package on a slow link takes longer than an API call, and a stalled
+/// transfer still fails after [`STALL_TIMEOUT`].
+pub(crate) fn download_blocking(url: &str, to: &std::path::Path) -> Result<u16, DownloadError> {
+    let mut response = agent()
+        .get(url)
+        .config()
+        .timeout_global(None)
+        .build()
+        .call()
+        .map_err(DownloadError::Http)?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Ok(status);
+    }
+    let mut file = std::fs::File::create(to).map_err(DownloadError::Io)?;
+    let mut body = response
+        .body_mut()
+        .with_config()
+        .limit(MAX_DOWNLOAD_BYTES)
+        .reader();
+    std::io::copy(&mut body, &mut file).map_err(DownloadError::Io)?;
+    file.sync_all().map_err(DownloadError::Io)?;
+    Ok(status)
+}
+
+/// Why a download did not land.
+#[derive(Debug)]
+pub(crate) enum DownloadError {
+    Http(ureq::Error),
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for DownloadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DownloadError::Http(e) => write!(f, "{e}"),
+            DownloadError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
 /// GETs `url` with one header `name: value` (an API key), off the calling
 /// thread. The key goes into the header only, never the URL, so it stays
 /// out of logs and error messages.
