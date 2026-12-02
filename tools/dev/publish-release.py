@@ -142,10 +142,17 @@ def publish_site(site: Path, version: str) -> None:
         # Only this repository's gh-pages is ever replaced (--force): it holds
         # nothing but the newest packages.
         subprocess.run([*git, "push", "-q", "--force", f"https://github.com/{PACKAGES}.git", "gh-pages"], check=True)
+    # GitHub may turn Pages on by itself for a first gh-pages push: a 409
+    # ("already enabled") from turning it on is that.
     pages = subprocess.run(["gh", "api", f"repos/{PACKAGES}/pages"], capture_output=True, check=False)
     if pages.returncode != 0:
-        gh("api", "-X", "POST", f"repos/{PACKAGES}/pages", "-f", "source[branch]=gh-pages", "-f", "source[path]=/",
-           capture=True)  # fmt: skip
+        enable = subprocess.run(
+            ["gh", "api", "-X", "POST", f"repos/{PACKAGES}/pages", "-f", "source[branch]=gh-pages",
+             "-f", "source[path]=/"],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        if enable.returncode != 0 and "HTTP 409" not in enable.stderr:
+            sys.exit(f"publish-release: GitHub Pages for {PACKAGES}: {enable.stderr.strip()}")
 
 
 def install_section(version: str, names: set[str]) -> str:
