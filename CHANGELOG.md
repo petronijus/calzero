@@ -22,6 +22,15 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
   command once `pacman.conf` lists the repository, and the README's way to
   add it otherwise (it pointed at an AUR package that does not exist yet).
 
+### Fixed
+
+- The event card's illustrations no longer pile up in memory: each is
+  decoded and put in the GPU's memory while a card shows it and dropped
+  when none does (it was kept until calzero quit, 4.7 MB of video memory
+  each), and they are 760 px wide, twice the card's size, so they share
+  texture pages (`tools/dev/event-art.sh`, originals in
+  `assets/events/source/`).
+
 ## [0.17.0] - 2026-12-02
 
 ### Added

@@ -160,7 +160,7 @@ tools/dev/     formatter, docs check, README check, commit-msg check, toolchain 
                package.sh (the Arch package), stage.sh (every package's
                layout), package-public.sh + linux-build.sh (official Linux
                packages), package-macos.sh + macos-build.sh + vm-lease.sh
-               (the .dmg), publish-release.py + repo-build.sh (signed SHA256SUMS, apt, dnf and pacman repositories), own-repo.sh, release.py
+               (the .dmg), publish-release.py + repo-build.sh (signed SHA256SUMS, apt, dnf and pacman repositories), own-repo.sh, event-art.sh (the card's pictures), release.py
 CHANGELOG.md   what changed in each release
 packaging/     arch/ PKGBUILD, linux/ build container + nfpm.yaml, release/ (ignored)
 docs/          PLAN.md (phases, status), development.md, research/

@@ -2197,6 +2197,9 @@ pub fn render(
         })
         .flatten()
         .and_then(super::art::picture);
+    if let Some(image) = &picture {
+        view.art_shown.drawn(image);
+    }
     let controls = div()
         .flex()
         .items_center()

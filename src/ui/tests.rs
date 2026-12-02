@@ -8139,3 +8139,54 @@ fn an_installed_update_waits_for_the_user_and_quit_waits_for_an_install(cx: &mut
     assert!(h.read(|v| matches!(v.updates.state, State::Installed { .. })));
     assert!(h.commands.try_recv().is_err(), "nothing sent to Google");
 }
+
+#[gpui::test]
+fn the_cards_illustration_is_in_memory_only_while_a_card_shows_it(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let cal = h.keys[0];
+    h.store_put(
+        cal,
+        timed(
+            "coffee",
+            "2026-11-19T13:00:00+01:00",
+            "2026-11-19T14:00:00+01:00",
+        ),
+    );
+    h.store_put(
+        cal,
+        timed(
+            "plain",
+            "2026-11-16T13:00:00+01:00",
+            "2026-11-16T14:00:00+01:00",
+        ),
+    );
+    h.reload();
+    h.read(|v| v.prefs.art)
+        .then_some(())
+        .expect("illustrations on");
+    let picture = super::art::picture(calzero::view::art::of("coffee", None).expect("coffee"))
+        .expect("a picture");
+    let cached = |h: &mut Harness| h.cx.update(|_, cx| picture.is_asset_cached(cx));
+    let coffee = at_hour(&mut h, "2026-11-19", 13.5);
+    h.cx.simulate_click(coffee, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert_eq!(h.read(|v| v.art_shown.held()), vec![picture.id()]);
+    assert!(cached(&mut h), "decoded while the card shows it");
+    // Another event's card, without a picture: the coffee one goes.
+    let plain = at_hour(&mut h, "2026-11-16", 13.5);
+    h.cx.simulate_click(plain, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.art_shown.held()).is_empty());
+    assert!(!cached(&mut h), "released with its card");
+    assert_eq!(card(&mut h).as_deref(), Some("plain"));
+    // Back, then closed: decoded again, released again.
+    h.cx.simulate_click(coffee, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+    assert_eq!(card(&mut h).as_deref(), Some("coffee"));
+    assert!(cached(&mut h));
+    h.keys("escape escape");
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.panel.is_none() && v.art_shown.held().is_empty()));
+    assert!(!cached(&mut h));
+}

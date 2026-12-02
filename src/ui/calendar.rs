@@ -261,6 +261,8 @@ pub struct CalendarView {
     pub(super) reminders: super::notify::Reminders,
     /// The rendering benchmark, when `CALZERO_BENCH` asks for one.
     pub(super) bench: Option<super::bench::Bench>,
+    /// The event card's illustrations in memory: only the drawn ones.
+    pub(super) art_shown: super::art::Shown,
     /// Writes the bar asked for (`control.rs`), whose failure is said on
     /// the desktop.
     pub(super) outside_writes: std::collections::HashSet<u64>,
@@ -453,6 +455,7 @@ impl CalendarView {
             sidebar_shown: 1.0,
             reminders: Default::default(),
             bench: super::bench::Bench::from_env(),
+            art_shown: Default::default(),
             outside_writes: Default::default(),
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle(),
@@ -1713,6 +1716,7 @@ impl Render for CalendarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let started = Instant::now();
         let element = self.render_view(window, cx).into_any_element();
+        self.art_shown.end_frame(window, cx);
         if self.bench.is_some() {
             self.bench_frame(started.elapsed(), window, cx);
         }
