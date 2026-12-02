@@ -106,10 +106,20 @@ vm "set -e
     done
     # Homebrew has no rustup bottle for Intel Macs: rustup's own installer.
     command -v rustup >/dev/null || curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal
+    # The route still flaps for a while after the first answer: each
+    # network step is tried again.
+    again() {
+        n=0
+        until \"\$@\"; do
+            n=\$((n + 1))
+            [ \$n -lt 6 ] || return 1
+            sleep 10
+        done
+    }
     mkdir -p ~/build
-    [ -d ~/build/calzero/.git ] || git clone --quiet '$url' ~/build/calzero
+    [ -d ~/build/calzero/.git ] || again git clone --quiet '$url' ~/build/calzero
     cd ~/build/calzero
-    git fetch --quiet --tags --force origin
+    again git fetch --quiet --tags --force origin
     git checkout --quiet --force '$tag'
     git clean --quiet -fdx -e /target/ -e /packaging/release/
     rm -rf packaging/release/'$tag' ~/calzero-build.done"
