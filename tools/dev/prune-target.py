@@ -47,6 +47,12 @@ ONE_BUILD_SECONDS = 3600
 MEMORY = ".prune-target.json"
 SPARED_SECONDS = 7 * 86400
 REMEMBERED_SECONDS = 30 * 86400
+# How far a crate's incremental session may end before its unit's fingerprint:
+# rustc finishes the session before it links, cargo writes the fingerprint
+# after; linking calzero's 450 MB binary takes tens of seconds. Deleting the
+# state of a kept unit by mistake costs one non-incremental compile of that
+# crate at the next edit, never a stale build (cargo decides by fingerprints).
+SESSION_SLACK = float(os.environ.get("PRUNE_TARGET_SESSION_SLACK", "600"))
 
 
 def listed(commands: list[str]) -> tuple[set[str], set[tuple[int, int]]] | None:
@@ -158,19 +164,36 @@ def stale(
             found = digest_of(profile, path)
             if found and found not in hashes and path.lstat().st_mtime < started:
                 yield path
-    # Incremental state has its own names: older than the oldest kept unit of
-    # its package, it belongs to an earlier build.
-    oldest: dict[str, float] = {}
+    # Incremental state has its own names (`<crate>-<id>/s-<session>/`), not
+    # the unit's hash. rustc writes a crate's session while cargo compiles that
+    # unit and keeps only the newest one, and cargo writes the unit's
+    # fingerprint right after; a fresh build touches neither. So a crate's state
+    # belongs to the kept build when its session ends within SESSION_SLACK of
+    # the last compile of a kept unit of its package. Until 2026-12-02 the rule
+    # was "older than the package's oldest kept unit", which kept every later
+    # variant's state while one kept unit was old (calzero: 39 GB).
+    compiled: dict[str, list[float]] = {}
     for package, digest, path in units(profile):
         if digest in hashes:
-            made = path.stat().st_mtime
-            oldest[package] = min(oldest.get(package, made), made)
+            compiled.setdefault(package, []).append(last_written(path))
     incremental = profile / "incremental"
     for path in incremental.iterdir() if incremental.is_dir() else ():
-        limit = oldest.get(own.get(path.name.rpartition("-")[0], ""))
-        used = max([path.stat().st_mtime, *(p.stat().st_mtime for p in path.iterdir())])
-        if limit is not None and used < limit - 60:
+        times = compiled.get(own.get(path.name.rpartition("-")[0], ""))
+        if times is None:
+            continue  # not one of the workspace's own crates: not ours to judge
+        session = last_written(path)
+        if session < started and all(abs(session - t) > SESSION_SLACK for t in times):
             yield path
+
+
+def last_written(path: Path) -> float:
+    """The newest mtime of `path` and what is directly in it (and one level below)."""
+    newest = path.lstat().st_mtime
+    for child in path.iterdir() if path.is_dir() else ():
+        newest = max(newest, child.lstat().st_mtime)
+        if child.is_dir() and not child.is_symlink():
+            newest = max([newest, *(g.lstat().st_mtime for g in child.iterdir())])
+    return newest
 
 
 def size(path: Path) -> int:
