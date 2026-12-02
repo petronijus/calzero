@@ -126,8 +126,9 @@ package-macos *args:
     tools/dev/package-macos.sh {{args}}
 
 # Put packaging/release/<tag>/ on the GitHub release with one SHA256SUMS (creates it with --summary when it does not exist)
+[positional-arguments]
 publish-release tag *args:
-    tools/dev/publish-release.py {{tag}} {{args}}
+    tools/dev/publish-release.py "$@"
 
 # Write the AUR package calzero-bin for a published release into packaging/aur/ and commit it there (pushing is yours)
 aur-update tag:
