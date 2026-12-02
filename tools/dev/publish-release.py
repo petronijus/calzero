@@ -12,6 +12,15 @@ CHANGELOG.md section of the version. On an existing release the packages
 are replaced (`--clobber`) and only the install section of its notes is
 rewritten, so a later macOS build adds itself to notes already written.
 
+SHA256SUMS is signed (SHA256SUMS.minisig, calzero's update key: an official
+calzero checks it before it updates itself), and the deb and rpm packages
+become calzero's apt and dnf repositories on GitHub Pages: the gh-pages
+branch of petronijus/calzero-packages, replaced each time, served at
+https://petronijus.github.io/calzero-packages/ (a repository of their own:
+calzero's homepage and privacy policy are the user site's /calzero/):
+tools/dev/repo-build.sh in the build container, with the keys of
+private/signing-env.sh.
+
 The tag must be on GitHub (`git push --follow-tags`): this only uploads.
 """
 
@@ -20,7 +29,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,6 +39,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BEGIN, END = "<!-- install -->", "<!-- /install -->"
+REPO = "petronijus/calzero"
+PACKAGES = "petronijus/calzero-packages"
 
 
 def fail(message: str) -> None:
@@ -60,6 +73,79 @@ def verified(folder: Path) -> list[Path]:
             fail(f"{name} does not match its checksum")
         packages.append(path)
     return packages
+
+
+def exported(path: Path) -> dict[str, str]:
+    """The CALZERO_* variables an environment file exports, read in a shell
+    without the caller's."""
+    if not path.is_file():
+        fail(f'no {path} (docs/development.md, "Releasing")')
+    script = (
+        'source "$1" >/dev/null || exit 1; '
+        'for n in $(compgen -e); do case $n in CALZERO_*) printf "%s=%s\\0" "$n" "${!n}";; esac; done'
+    )
+    result = subprocess.run(
+        ["env", "-i", f"HOME={Path.home()}", f"PATH={os.environ['PATH']}", "bash", "-c", script, "env", str(path)],
+        capture_output=True, check=False,
+    )  # fmt: skip
+    if result.returncode != 0:
+        fail(f"{path} failed: {result.stderr.decode().strip()}")
+    pairs = [entry.split("=", 1) for entry in result.stdout.decode().split("\0") if "=" in entry]
+    return dict(pairs)
+
+
+def sign_and_build_repositories(folder: Path, version: str) -> Path:
+    """SHA256SUMS.minisig in `folder`, and the repositories' site; its path."""
+    engine = shutil.which("podman") or shutil.which("docker")
+    if not engine:
+        fail("neither podman nor docker: signing runs in the build container")
+    containerfile = ROOT / "packaging" / "linux" / "Containerfile"
+    image = f"calzero-build:{hashlib.sha256(containerfile.read_bytes()).hexdigest()[:12]}"
+    if subprocess.run([engine, "image", "inspect", image], capture_output=True, check=False).returncode != 0:
+        subprocess.run([engine, "build", "-t", image, "-f", str(containerfile), str(containerfile.parent)], check=True)
+    env = exported(ROOT / "private" / "signing-env.sh")
+    env["CALZERO_UPDATE_PUBKEY"] = exported(ROOT / "private" / "release-env.sh").get("CALZERO_UPDATE_PUBKEY", "")
+    env["CALZERO_VERSION"] = version
+    as_me = ["--userns=keep-id"] if engine.endswith("podman") else ["--user", f"{os.getuid()}:{os.getgid()}"]
+    site = folder / "site"
+    rel = folder.relative_to(ROOT)
+    # The keys reach the container through its environment only.
+    result = subprocess.run(
+        [engine, "run", "--rm", *as_me, "-v", f"{ROOT}:/src", "-w", "/src",
+         *[arg for name in env for arg in ("--env", name)],
+         image, "tools/dev/repo-build.sh", f"/src/{rel}", f"/src/{rel}/site"],
+        env={**os.environ, **env}, check=False,
+    )  # fmt: skip
+    if result.returncode != 0:
+        fail("signing or building the repositories failed")
+    return site
+
+
+def publish_site(site: Path, version: str) -> None:
+    """The repositories onto GitHub Pages: the gh-pages branch, one commit
+    replacing the last (only the newest packages are kept)."""
+    if subprocess.run(["gh", "repo", "view", PACKAGES], capture_output=True, check=False).returncode != 0:
+        gh("repo", "create", PACKAGES, "--public", "--description",
+           "calzero's apt and dnf repositories (published by calzero's tools/dev/publish-release.py)",
+           "--homepage", "https://github.com/petronijus/calzero#updates", capture=True)  # fmt: skip
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp) / "site"
+        shutil.copytree(site, work)
+        git = ["git", "-C", str(work)]
+        subprocess.run([*git, "init", "-q", "-b", "gh-pages"], check=True)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run(
+            [*git, "-c", "user.name=calzero release", "-c", "user.email=petronijus@users.noreply.github.com",
+             "commit", "-q", "-m", f"calzero {version} packages"],
+            check=True,
+        )  # fmt: skip
+        # Only this repository's gh-pages is ever replaced (--force): it holds
+        # nothing but the newest packages.
+        subprocess.run([*git, "push", "-q", "--force", f"https://github.com/{PACKAGES}.git", "gh-pages"], check=True)
+    pages = subprocess.run(["gh", "api", f"repos/{PACKAGES}/pages"], capture_output=True, check=False)
+    if pages.returncode != 0:
+        gh("api", "-X", "POST", f"repos/{PACKAGES}/pages", "-f", "source[branch]=gh-pages", "-f", "source[path]=/",
+           capture=True)  # fmt: skip
 
 
 def install_section(version: str, names: set[str]) -> str:
@@ -100,7 +186,12 @@ def install_section(version: str, names: set[str]) -> str:
             "",
             *lines,
             "",
-            "`SHA256SUMS` lists every file's checksum. Start calzero, press `A` and sign in "
+            "**Updates**: Debian, Ubuntu and Fedora from calzero's repository "
+            "([set it up once](https://github.com/petronijus/calzero#updates)), Arch from the AUR "
+            "(`calzero-bin`); the macOS app and the tar.gz update themselves.",
+            "",
+            "`SHA256SUMS` lists every file's checksum (signed: `SHA256SUMS.minisig`). "
+            "Start calzero, press `A` and sign in "
             "with a Google account. Until Google has verified the app, its consent page warns "
             "that it is unverified: **Advanced \u203a Go to calzero**.",
             END,
@@ -128,9 +219,11 @@ def main() -> None:
     packages = verified(folder)
     names = {p.name for p in packages}
 
+    sums = folder / "SHA256SUMS"
+    sums.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in packages))
+    site = sign_and_build_repositories(folder, version)
+    signature = folder / "SHA256SUMS.minisig"
     with tempfile.TemporaryDirectory() as tmp:
-        sums = Path(tmp) / "SHA256SUMS"
-        sums.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in packages))
         exists = subprocess.run(["gh", "release", "view", args.tag], capture_output=True, check=False).returncode == 0
         install = install_section(version, names)
         if exists:
@@ -145,7 +238,7 @@ def main() -> None:
                 body = "\n\n".join([paragraphs[0], install, *kept])
             notes = Path(tmp) / "notes.md"
             notes.write_text(body)
-            gh("release", "upload", args.tag, *map(str, packages), str(sums), "--clobber")
+            gh("release", "upload", args.tag, *map(str, packages), str(sums), str(signature), "--clobber")
             gh("release", "edit", args.tag, "--notes-file", str(notes))
         else:
             if not args.summary:
@@ -153,10 +246,12 @@ def main() -> None:
             notes = Path(tmp) / "notes.md"
             notes.write_text(f"{args.summary}\n\n{install}\n\n{changelog_section(version)}\n")
             gh(
-                "release", "create", args.tag, *map(str, packages), str(sums),
+                "release", "create", args.tag, *map(str, packages), str(sums), str(signature),
                 "--title", f"calzero {version}", "--notes-file", str(notes), "--verify-tag",
             )  # fmt: skip
-    print(f"publish-release: {len(packages)} packages and SHA256SUMS on {args.tag}")
+    publish_site(site, version)
+    print(f"publish-release: {len(packages)} packages, SHA256SUMS and its signature on {args.tag}")
+    print("publish-release: the apt and dnf repositories on https://petronijus.github.io/calzero-packages/")
     for p in packages:
         print(f"  {p.name}")
 

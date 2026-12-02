@@ -9,7 +9,8 @@
 #
 # The environment carries the release: CALZERO_VERSION, CALZERO_COMMIT,
 # CALZERO_COMMIT_DATE and calzero's OAuth client (CALZERO_GOOGLE_CLIENT_*),
-# all set by package-public.sh. The checkout is /src; target/linux/ holds
+# all set by package-public.sh, and the repository's signing key
+# (CALZERO_REPO_GPG_KEY, armored, base64) the rpm is signed with. The checkout is /src; target/linux/ holds
 # the build, so a second release reuses what did not change.
 set -euo pipefail
 
@@ -28,7 +29,8 @@ case $arch in
         ;;
 esac
 : "${CALZERO_VERSION:?}" "${CALZERO_COMMIT:?}" "${CALZERO_COMMIT_DATE:?}"
-: "${CALZERO_GOOGLE_CLIENT_ID:?}" "${CALZERO_GOOGLE_CLIENT_SECRET:?}"
+: "${CALZERO_GOOGLE_CLIENT_ID:?}" "${CALZERO_GOOGLE_CLIENT_SECRET:?}" "${CALZERO_REPO_GPG_KEY:?}"
+: "${CALZERO_UPDATE_PUBKEY:?}"
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$repo"
@@ -54,14 +56,31 @@ rm -rf "$staged"
 tools/dev/stage.sh "$binary" "$staged"
 
 mkdir -p "$out"
+# The signing key in a file of the container's own, gone with it (and
+# removed before); its public half to check the rpm with.
+keys=$(mktemp -d)
+trap 'rm -rf "$keys"' EXIT
+printf '%s' "$CALZERO_REPO_GPG_KEY" | base64 -d >"$keys/key.asc"
+GNUPGHOME="$keys/gnupg" && export GNUPGHOME && mkdir -m 700 "$GNUPGHOME"
+gpg --batch --quiet --import "$keys/key.asc"
+gpg --batch --armor --export >"$keys/public.asc"
 # nfpm expands the environment in some fields only, not in a file's
 # source path: the configuration gets the values written in.
 config="$CARGO_TARGET_DIR/$triple/nfpm.yaml"
 sed -e "s|\${CALZERO_ARCH}|$nfpm_arch|g" -e "s|\${CALZERO_VERSION}|$CALZERO_VERSION|g" \
-    -e "s|\${CALZERO_STAGED}|$staged|g" packaging/linux/nfpm.yaml >"$config"
+    -e "s|\${CALZERO_STAGED}|$staged|g" -e "s|\${CALZERO_RPM_KEY_FILE}|$keys/key.asc|g" \
+    packaging/linux/nfpm.yaml >"$config"
 for packager in deb rpm archlinux; do
     nfpm package --config "$config" --packager "$packager" --target "$out/"
 done
+rm -f "$config"
+# The rpm's signature checks with the key's public half.
+rpmkeys --dbpath "$keys/rpmdb" --import "$keys/public.asc"
+rpm="$out/calzero-$CALZERO_VERSION-1.$arch.rpm"
+rpmkeys --dbpath "$keys/rpmdb" --checksig "$rpm" | grep -q 'signatures OK' || {
+    echo "linux-build: $rpm is not signed with the repository key" >&2
+    exit 1
+}
 
 # The tar.gz: the same tree in a directory of its own, for any other
 # distribution (unpack, copy usr/ to /usr or ~/.local).

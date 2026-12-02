@@ -10,12 +10,15 @@ FROM docker.io/library/debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae2
 
 # The libraries calzero links (xcb, xkbcommon) and the ones GPUI's crates
 # build against, for both architectures; the cross compiler; rsvg-convert
-# for the icons (tools/dev/stage.sh).
+# for the icons (tools/dev/stage.sh); gpg, rpm, apt-ftparchive, createrepo_c
+# and minisign to sign the rpms, the repositories and SHA256SUMS
+# (tools/dev/linux-build.sh, tools/dev/repo-build.sh).
 RUN dpkg --add-architecture arm64 \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates curl git pkg-config build-essential clang cmake file \
         librsvg2-bin binutils-aarch64-linux-gnu \
+        gnupg rpm apt-utils createrepo-c minisign \
         gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross \
         libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
         libfontconfig-dev libfreetype-dev libvulkan-dev libx11-xcb-dev \

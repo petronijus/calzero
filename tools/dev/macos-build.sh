@@ -7,7 +7,8 @@
 #   tools/dev/macos-build.sh <out dir> [--no-notarize]
 #
 # The environment carries the release: CALZERO_VERSION, CALZERO_COMMIT,
-# CALZERO_COMMIT_DATE, calzero's OAuth client (CALZERO_GOOGLE_CLIENT_*) and
+# CALZERO_COMMIT_DATE, calzero's OAuth client (CALZERO_GOOGLE_CLIENT_*), the
+# update key's public half (CALZERO_UPDATE_PUBKEY) and
 # the notarization account (CALZERO_NOTARY_APPLE_ID, CALZERO_NOTARY_TEAM_ID,
 # CALZERO_NOTARY_PASSWORD, an app-specific password). The signing identity
 # is the first "Developer ID Application" certificate in the keychain, or
@@ -26,9 +27,13 @@ out=$1
 notarize=yes
 [[ ${2:-} == --no-notarize ]] && notarize=no
 : "${CALZERO_VERSION:?}" "${CALZERO_COMMIT:?}" "${CALZERO_COMMIT_DATE:?}"
-: "${CALZERO_GOOGLE_CLIENT_ID:?}" "${CALZERO_GOOGLE_CLIENT_SECRET:?}"
+: "${CALZERO_GOOGLE_CLIENT_ID:?}" "${CALZERO_GOOGLE_CLIENT_SECRET:?}" "${CALZERO_UPDATE_PUBKEY:?}"
 if [[ $notarize == yes ]]; then
     : "${CALZERO_NOTARY_APPLE_ID:?}" "${CALZERO_NOTARY_TEAM_ID:?}" "${CALZERO_NOTARY_PASSWORD:?}"
+fi
+# The team the app updates only to (src/update/apply.rs): this one.
+if [[ -n ${CALZERO_NOTARY_TEAM_ID:-} ]]; then
+    export CALZERO_SIGN_TEAM=$CALZERO_NOTARY_TEAM_ID
 fi
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)

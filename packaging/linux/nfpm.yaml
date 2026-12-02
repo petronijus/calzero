@@ -71,5 +71,11 @@ overrides:
     replaces:
       - chronos
 
+# The rpm is signed with calzero's repository key (linux-build.sh writes
+# the key's file and its path in), so dnf checks it like the repository.
+rpm:
+  signature:
+    key_file: ${CALZERO_RPM_KEY_FILE}
+
 archlinux:
   packager: Petr Parkan Janda <petronijus@users.noreply.github.com>

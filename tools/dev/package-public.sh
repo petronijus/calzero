@@ -78,13 +78,25 @@ release_vars() {
         echo "  it exports CALZERO_GOOGLE_CLIENT_ID and _SECRET (docs/development.md, \"Releasing\")" >&2
         return 2
     fi
+    local signing=${CALZERO_SIGNING_ENV:-$repo/private/signing-env.sh}
+    if [[ ! -f $signing ]]; then
+        echo "package-public: no signing environment ($signing)" >&2
+        echo "  it exports CALZERO_REPO_GPG_KEY, which signs the rpm (docs/development.md, \"Releasing\")" >&2
+        return 2
+    fi
+    # From the signing environment only the repository key: the rpm is
+    # signed in the build; SHA256SUMS is signed when it is published.
     # shellcheck disable=SC2016 # the inner shell expands them, not this one
     env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" bash -c '
         source "$1" >/dev/null || exit 1
+        source "$2" >/dev/null || exit 1
         for name in $(compgen -e); do
-            case $name in CALZERO_*) printf "%s=%s\n" "$name" "${!name}" ;; esac
+            case $name in
+                CALZERO_UPDATE_SIGNING_KEY) ;;
+                CALZERO_*) printf "%s=%s\n" "$name" "${!name}" ;;
+            esac
         done
-    ' release-env "$file"
+    ' release-env "$file" "$signing"
 }
 
 if [[ -n $on ]]; then
