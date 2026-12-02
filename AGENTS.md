@@ -67,7 +67,7 @@ input for the design, not a spec to copy.
 | `just reminders-spike <e-mail> <calendar>` | a test calendar's default reminders at Google: set, stale-etag 412, none clears, put back (phase 6 spike) |
 | `just package` | build the Arch package (`tools/dev/package.sh`, OAuth clients from the build environment); version from the last release tag |
 | `just package-public [--on <host>]` | the official Linux packages for a GitHub release (`tools/dev/package-public.sh`): deb, rpm, Arch, tar.gz for x86_64 and aarch64 in a Debian 12 container; on a release tag, only calzero's own client from `private/release-env.sh` |
-| `just package-macos`, `just publish-release <tag>` | a notarized universal `.dmg`, on a Mac or the macOS build VM it borrows and returns (`just build-vm down` after a broken run); then `packaging/release/<tag>/` onto the GitHub release with one signed `SHA256SUMS`, the apt and dnf repositories onto `calzero-packages`' Pages |
+| `just package-macos`, `just publish-release <tag>` | a notarized universal `.dmg`, on a Mac or the macOS build VM it borrows and returns (`just build-vm down` after a broken run); then `packaging/release/<tag>/` onto the GitHub release with one signed `SHA256SUMS`, the apt, dnf and pacman repositories onto `calzero-packages`' Pages |
 | `just install` | `sudo pacman -U` the newest package built |
 | `just release <version>` | cut a release: bump, changelog, `just ci`, commit, tag, package; pushes nothing; refuses new features with an unchanged README (`--readme-reviewed`) |
 | `just build` | optimised build (`target/release/calzero`, OAuth clients from the build environment) |
@@ -160,7 +160,7 @@ tools/dev/     formatter, docs check, README check, commit-msg check, toolchain 
                package.sh (the Arch package), stage.sh (every package's
                layout), package-public.sh + linux-build.sh (official Linux
                packages), package-macos.sh + macos-build.sh + vm-lease.sh
-               (the .dmg), publish-release.py + repo-build.sh (signed SHA256SUMS, apt and dnf repositories), release.py
+               (the .dmg), publish-release.py + repo-build.sh (signed SHA256SUMS, apt, dnf and pacman repositories), release.py
 CHANGELOG.md   what changed in each release
 packaging/     arch/ PKGBUILD, linux/ build container + nfpm.yaml, release/ (ignored)
 docs/          PLAN.md (phases, status), development.md, research/

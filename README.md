@@ -187,7 +187,17 @@ depends on the package:
   sudo dnf install calzero
   ```
 
-- **Arch / Omarchy**: `calzero-bin` from the AUR (`yay -S calzero-bin`).
+- **Arch / Omarchy**: calzero's pacman repository, added once; then
+  `sudo pacman -Syu` updates it with the system:
+
+  ```sh
+  curl -fsSLo /tmp/calzero.asc https://petronijus.github.io/calzero-packages/calzero.asc
+  sudo pacman-key --add /tmp/calzero.asc
+  sudo pacman-key --lsign-key 164E227E18104D1D4DAC4F9693E42D03170D871E
+  printf '\n[calzero]\nSigLevel = Required\nServer = https://petronijus.github.io/calzero-packages/arch/$arch\n' \
+    | sudo tee -a /etc/pacman.conf
+  sudo pacman -Sy calzero
+  ```
 
 **From source** (any distribution): a build from source signs in with a
 Google OAuth client of your own, a free Desktop client in your Google Cloud

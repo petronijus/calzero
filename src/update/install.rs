@@ -31,9 +31,9 @@ pub enum Package {
     Apt { repo: bool },
     /// An rpm; `repo`: the system lists calzero's dnf repository.
     Dnf { repo: bool },
-    /// An Arch package; `aur`: calzero-bin from the AUR, else the release's
-    /// package installed by hand.
-    Pacman { aur: bool },
+    /// An Arch package; `aur`: calzero-bin from the AUR, else calzero
+    /// itself, and `repo`: pacman.conf lists calzero's pacman repository.
+    Pacman { aur: bool, repo: bool },
 }
 
 impl Package {
@@ -45,10 +45,11 @@ impl Package {
                 Some("sudo apt update && sudo apt install --only-upgrade calzero")
             }
             Package::Dnf { repo: true } => Some("sudo dnf upgrade --refresh calzero"),
-            Package::Pacman { aur: true } => Some("yay -Syu calzero-bin"),
-            // The release's package by hand: the AUR one replaces it.
-            Package::Pacman { aur: false } => Some("yay -S calzero-bin"),
-            Package::Apt { repo: false } | Package::Dnf { repo: false } => None,
+            Package::Pacman { aur: true, .. } => Some("yay -Syu calzero-bin"),
+            Package::Pacman { repo: true, .. } => Some("sudo pacman -Syu"),
+            Package::Apt { repo: false }
+            | Package::Dnf { repo: false }
+            | Package::Pacman { repo: false, .. } => None,
         }
     }
 }
@@ -176,7 +177,13 @@ impl Probe for System {
             });
         }
         if let Some(aur) = pacman_owner(Path::new("/var/lib/pacman/local"), &exe) {
-            return Some(Package::Pacman { aur });
+            return Some(Package::Pacman {
+                aur,
+                repo: lists_repository(
+                    Path::new("/etc/pacman.d"),
+                    Some(Path::new("/etc/pacman.conf")),
+                ),
+            });
         }
         if rpm_owns(&exe) {
             return Some(Package::Dnf {

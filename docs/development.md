@@ -245,8 +245,9 @@ git tag `vX.Y.Z` and a `CHANGELOG.md` section. Write the notes under
      build container it signs `SHA256SUMS` (`SHA256SUMS.minisig`, its
      trusted comment `calzero vX.Y.Z`; the key must be the builds'
      `CALZERO_UPDATE_PUBKEY`) and builds the apt and dnf repositories from
-     the debs and rpms (`tools/dev/repo-build.sh`: `Release` and
-     `repomd.xml` signed), which replace the `gh-pages` branch of
+     the debs and rpms, and the pacman one from the Arch packages
+     (`tools/dev/repo-build.sh`: `Release`, `repomd.xml`, every Arch
+     package and `calzero.db` signed), which replace the `gh-pages` branch of
      `petronijus/calzero-packages` (created when missing; only the newest
      packages are kept), served at
      `https://petronijus.github.io/calzero-packages/`. A repository of its
@@ -259,7 +260,9 @@ git tag `vX.Y.Z` and a `CHANGELOG.md` section. Write the notes under
      `calzero-bin` (the release's tar.gz for x86_64 and aarch64, checked
      against its `SHA256SUMS`) and its `.SRCINFO` into a clone of the AUR
      repository in `packaging/aur/calzero-bin` and commits there; `git -C
-     packaging/aur/calzero-bin push` publishes it.
+     packaging/aur/calzero-bin push` publishes it. Not published yet: the
+     AUR closed new accounts (2026-12-02); Arch gets calzero's pacman
+     repository meanwhile.
 
 ### Updates
 

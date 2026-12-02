@@ -10,6 +10,14 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Added
+
+- calzero's own pacman repository, signed, next to the apt and dnf ones
+  (`https://petronijus.github.io/calzero-packages/arch/`), so Arch and
+  Omarchy get updates with `sudo pacman -Syu`; the update bar shows that
+  command once `pacman.conf` lists the repository, and the README's way to
+  add it otherwise (it pointed at an AUR package that does not exist yet).
+
 ## [0.17.0] - 2026-12-02
 
 ### Added

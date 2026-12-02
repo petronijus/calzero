@@ -20,6 +20,8 @@
 #   rpm/{x86_64,aarch64}/      the rpms (signed by linux-build.sh) and
 #                              repodata, repomd.xml signed (repomd.xml.asc)
 #   calzero.repo               the dnf repository file
+#   arch/{x86_64,aarch64}/     the Arch packages, each with its signature,
+#                              and the database (calzero.db, signed)
 #
 # The environment: CALZERO_VERSION, CALZERO_REPO_GPG_KEY and
 # CALZERO_UPDATE_SIGNING_KEY (base64, private/signing-env.sh), and
@@ -102,6 +104,25 @@ gpgcheck=1
 repo_gpgcheck=1
 gpgkey=$base/calzero.asc
 REPO
+
+# pacman: one repository per architecture; packages and database signed,
+# repo-add puts each package's signature into the database too.
+for arch in x86_64 aarch64; do
+    dir=$site/arch/$arch
+    pkg=calzero-$version-1-$arch.pkg.tar.zst
+    mkdir -p "$dir"
+    cp "$release/$pkg" "$dir/"
+    gpg --batch --yes --detach-sign -o "$dir/$pkg.sig" "$dir/$pkg"
+    (cd "$dir" && repo-add --quiet calzero.db.tar.gz "$pkg")
+    # Pages serves no symlinks: the names pacman asks for are copies.
+    for db in calzero.db calzero.files; do
+        rm "$dir/$db"
+        cp "$dir/$db.tar.gz" "$dir/$db"
+        gpg --batch --yes --detach-sign -o "$dir/$db.sig" "$dir/$db"
+        gpg --batch --verify "$dir/$db.sig" "$dir/$db" 2>/dev/null
+    done
+    rm "$dir"/calzero.*.tar.gz*
+done
 
 cat >"$site/index.html" <<HTML
 <!doctype html>

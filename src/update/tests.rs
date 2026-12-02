@@ -248,14 +248,29 @@ fn a_repository_counts_only_when_a_line_names_it() {
 }
 
 #[test]
-fn package_commands_need_the_repository_except_on_arch() {
+fn package_commands_need_the_repository_except_from_the_aur() {
     assert_eq!(Package::Apt { repo: false }.command(), None);
     assert_eq!(Package::Dnf { repo: false }.command(), None);
     assert!(Package::Apt { repo: true }.command().is_some());
-    assert_eq!(
-        Package::Pacman { aur: false }.command(),
-        Some("yay -S calzero-bin")
-    );
+    let pacman = |aur, repo| Package::Pacman { aur, repo }.command();
+    assert_eq!(pacman(false, false), None);
+    assert_eq!(pacman(false, true), Some("sudo pacman -Syu"));
+    assert_eq!(pacman(true, false), Some("yay -Syu calzero-bin"));
+}
+
+#[test]
+fn pacman_conf_lists_the_repository_in_its_own_section() {
+    let dir = temp("pacman-d");
+    let conf = dir.join("pacman.conf");
+    std::fs::write(&conf, "[core]\nInclude = /etc/pacman.d/mirrorlist\n").unwrap();
+    assert!(!lists_repository(&dir, Some(&conf)));
+    std::fs::write(
+        &conf,
+        "[calzero]\nSigLevel = Required\nServer = https://petronijus.github.io/calzero-packages/arch/$arch\n",
+    )
+    .unwrap();
+    assert!(lists_repository(&dir, Some(&conf)));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn temp(name: &str) -> PathBuf {

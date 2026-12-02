@@ -14,7 +14,7 @@ rewritten, so a later macOS build adds itself to notes already written.
 
 SHA256SUMS is signed (SHA256SUMS.minisig, calzero's update key: an official
 calzero checks it before it updates itself), and the deb and rpm packages
-become calzero's apt and dnf repositories on GitHub Pages: the gh-pages
+become calzero's apt, dnf and pacman repositories on GitHub Pages: the gh-pages
 branch of petronijus/calzero-packages, replaced each time, served at
 https://petronijus.github.io/calzero-packages/ (a repository of their own:
 calzero's homepage and privacy policy are the user site's /calzero/):
@@ -126,7 +126,7 @@ def publish_site(site: Path, version: str) -> None:
     replacing the last (only the newest packages are kept)."""
     if subprocess.run(["gh", "repo", "view", PACKAGES], capture_output=True, check=False).returncode != 0:
         gh("repo", "create", PACKAGES, "--public", "--description",
-           "calzero's apt and dnf repositories (published by calzero's tools/dev/publish-release.py)",
+           "calzero's apt, dnf and pacman repositories (published by calzero's tools/dev/publish-release.py)",
            "--homepage", "https://github.com/petronijus/calzero#updates", capture=True)  # fmt: skip
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp) / "site"
@@ -193,9 +193,9 @@ def install_section(version: str, names: set[str]) -> str:
             "",
             *lines,
             "",
-            "**Updates**: Debian, Ubuntu and Fedora from calzero's repository "
-            "([set it up once](https://github.com/petronijus/calzero#updates)), Arch from the AUR "
-            "(`calzero-bin`); the macOS app and the tar.gz update themselves.",
+            "**Updates**: Debian, Ubuntu, Fedora and Arch from calzero's repository "
+            "([set it up once](https://github.com/petronijus/calzero#updates)); "
+            "the macOS app and the tar.gz update themselves.",
             "",
             "`SHA256SUMS` lists every file's checksum (signed: `SHA256SUMS.minisig`). "
             "Start calzero, press `A` and sign in "
@@ -258,7 +258,7 @@ def main() -> None:
             )  # fmt: skip
     publish_site(site, version)
     print(f"publish-release: {len(packages)} packages, SHA256SUMS and its signature on {args.tag}")
-    print("publish-release: the apt and dnf repositories on https://petronijus.github.io/calzero-packages/")
+    print("publish-release: the apt, dnf and pacman repositories on https://petronijus.github.io/calzero-packages/")
     for p in packages:
         print(f"  {p.name}")
 
