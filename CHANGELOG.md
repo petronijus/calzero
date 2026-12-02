@@ -10,6 +10,17 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Added
+
+- Packages for more systems on every release, x86_64 and aarch64: a deb
+  (Debian 12+, Ubuntu 24.04+), an rpm (Fedora 37+), the Arch package and a
+  tar.gz for any distribution with glibc 2.36 or newer, built in a Debian
+  12 container (`just package-public`) and each installed and started in
+  its distribution before it ships. For macOS a universal `.dmg` (Apple
+  silicon and Intel, macOS 12+), signed with a Developer ID and notarized
+  by Apple (`just package-macos`). `SHA256SUMS` lists every file
+  (`just publish-release`).
+
 ## [0.16.0] - 2026-12-01
 
 ### Added

@@ -140,10 +140,18 @@ flowchart LR
 
 ## 🚀 Install
 
-**Arch / Omarchy (x86_64):** download the `.pkg.tar.zst` of the
-[latest release](https://github.com/petronijus/calzero/releases/latest),
-then `sudo pacman -U calzero-*.pkg.tar.zst`. Google sign-in works out of
-the box, with no Google Cloud project of your own.
+Download the package for your system from the
+[latest release](https://github.com/petronijus/calzero/releases/latest)
+(x86_64 and aarch64; `SHA256SUMS` has their checksums). Google sign-in
+works out of the box, with no Google Cloud project of your own.
+
+| System | Package | Install |
+|---|---|---|
+| Arch / Omarchy | `.pkg.tar.zst` | `sudo pacman -U calzero-*.pkg.tar.zst` |
+| Debian 12+ / Ubuntu 24.04+ | `.deb` | `sudo apt install ./calzero_*.deb` |
+| Fedora 37+ | `.rpm` | `sudo dnf install ./calzero-*.rpm` |
+| Other Linux (glibc 2.36+) | `.tar.gz` | unpack, copy its `usr/` to `~/.local` |
+| macOS 12+ | `.dmg` (universal) | open it, drag calzero to Applications |
 
 Start calzero, press `A`, choose **Google account** and sign in in the
 browser. Until Google has verified the app, its consent page warns that it

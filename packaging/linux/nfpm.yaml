@@ -1,0 +1,75 @@
+# nfpm (https://nfpm.goreleaser.com): the official deb, rpm and Arch
+# package, made from the tree tools/dev/stage.sh lays out.
+# tools/dev/linux-build.sh writes in CALZERO_VERSION, CALZERO_ARCH (amd64
+# or arm64; nfpm names it per format) and CALZERO_STAGED.
+name: calzero
+arch: ${CALZERO_ARCH}
+platform: linux
+version: ${CALZERO_VERSION}
+release: 1
+section: utils
+priority: optional
+maintainer: Petr Parkan Janda <petronijus@users.noreply.github.com>
+description: |-
+  Keyboard-first Google Calendar client for the Linux desktop.
+  Dense week and day views, fast event creation and editing from the
+  keyboard, guests and availability, for several Google accounts.
+vendor: calzero
+homepage: https://github.com/petronijus/calzero
+license: MIT OR Apache-2.0
+
+contents:
+  - src: ${CALZERO_STAGED}/usr
+    dst: /usr
+    type: tree
+
+# The libraries calzero links (xcb, xkbcommon) and opens at run time
+# (Vulkan, Wayland, fontconfig, freetype); notify-send for reminders,
+# xdg-open for links; a Secret Service (GNOME Keyring, KWallet, KeePassXC)
+# keeps the sign-ins.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.36)
+      - libxcb1
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libvulkan1
+      - libwayland-client0
+      - libfontconfig1
+      - libfreetype6
+      - libnotify-bin
+      - xdg-utils
+    recommends:
+      - gnome-keyring | kwalletmanager | keepassxc
+  rpm:
+    depends:
+      - glibc >= 2.36
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+      - vulkan-loader
+      - libwayland-client
+      - fontconfig
+      - freetype
+      - libnotify
+      - xdg-utils
+  archlinux:
+    depends:
+      - glibc
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+      - vulkan-icd-loader
+      - wayland
+      - fontconfig
+      - freetype2
+      - libnotify
+      - xdg-utils
+    conflicts:
+      - chronos
+    replaces:
+      - chronos
+
+archlinux:
+  packager: Petr Parkan Janda <petronijus@users.noreply.github.com>

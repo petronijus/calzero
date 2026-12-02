@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Publish a release's packages on GitHub (`just publish-release`).
+
+    tools/dev/publish-release.py vX.Y.Z [--summary "One sentence."]
+
+Takes what `just package-public` and `just package-macos` left in
+packaging/release/vX.Y.Z/, checks each against the checksums its build
+wrote, and puts them on the GitHub release vX.Y.Z with one SHA256SUMS for
+all of them. A release that does not exist yet is created, its notes being
+the summary, an install section for the packages there are, and the
+CHANGELOG.md section of the version. On an existing release the packages
+are replaced (`--clobber`) and only the install section of its notes is
+rewritten, so a later macOS build adds itself to notes already written.
+
+The tag must be on GitHub (`git push --follow-tags`): this only uploads.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BEGIN, END = "<!-- install -->", "<!-- /install -->"
+
+
+def fail(message: str) -> None:
+    print(f"publish-release: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def gh(*args: str, capture: bool = False) -> str:
+    result = subprocess.run(["gh", *args], check=False, text=True, capture_output=capture)
+    if result.returncode != 0:
+        fail(f"gh {' '.join(args[:2])} failed" + (f": {result.stderr.strip()}" if capture else ""))
+    return result.stdout if capture else ""
+
+
+def verified(folder: Path) -> list[Path]:
+    """The packages in `folder`, each matching its build's checksum."""
+    sums: dict[str, str] = {}
+    for listing in sorted(folder.glob("SHA256SUMS-*")):
+        for line in listing.read_text().splitlines():
+            digest, name = line.split(maxsplit=1)
+            sums[name.lstrip("*")] = digest
+    if not sums:
+        fail(f"no packages in {folder} (just package-public, just package-macos)")
+    packages = []
+    for name, digest in sorted(sums.items()):
+        path = folder / name
+        if not path.is_file():
+            fail(f"{name} is in a checksum list but not in {folder}")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            fail(f"{name} does not match its checksum")
+        packages.append(path)
+    return packages
+
+
+def install_section(version: str, names: set[str]) -> str:
+    """How to install each package there is, one line per system."""
+    lines = []
+
+    def have(name: str) -> bool:
+        return name in names
+
+    arch = [a for a in ("x86_64", "aarch64") if have(f"calzero-{version}-1-{a}.pkg.tar.zst")]
+    if arch:
+        lines.append(
+            f"- **Arch / Omarchy** ({', '.join(arch)}): `sudo pacman -U calzero-{version}-1-<arch>.pkg.tar.zst`"
+        )
+    deb = [a for a in ("amd64", "arm64") if have(f"calzero_{version}-1_{a}.deb")]
+    if deb:
+        lines.append(
+            f"- **Debian 12+ / Ubuntu 24.04+** ({', '.join(deb)}): `sudo apt install ./calzero_{version}-1_<arch>.deb`"
+        )
+    rpm = [a for a in ("x86_64", "aarch64") if have(f"calzero-{version}-1.{a}.rpm")]
+    if rpm:
+        lines.append(f"- **Fedora 37+** ({', '.join(rpm)}): `sudo dnf install ./calzero-{version}-1.<arch>.rpm`")
+    tar = [a for a in ("x86_64", "aarch64") if have(f"calzero-{version}-linux-{a}.tar.gz")]
+    if tar:
+        lines.append(
+            f"- **Other Linux** ({', '.join(tar)}, glibc 2.36+): unpack "
+            f"`calzero-{version}-linux-<arch>.tar.gz` and copy its `usr/` to `~/.local` or `/usr`"
+        )
+    if have(f"calzero-{version}-macos-universal.dmg"):
+        lines.append(
+            f"- **macOS 12+** (Apple silicon and Intel): open "
+            f"`calzero-{version}-macos-universal.dmg` and drag calzero to Applications"
+        )
+    return "\n".join(
+        [
+            BEGIN,
+            "**Install**",
+            "",
+            *lines,
+            "",
+            "`SHA256SUMS` lists every file's checksum. Start calzero, press `A` and sign in "
+            "with a Google account. Until Google has verified the app, its consent page warns "
+            "that it is unverified: **Advanced \u203a Go to calzero**.",
+            END,
+        ]
+    )
+
+
+def changelog_section(version: str) -> str:
+    text = (ROOT / "CHANGELOG.md").read_text()
+    match = re.search(rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+    if not match:
+        fail(f"CHANGELOG.md has no section for {version}")
+    return match.group(1).strip()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("tag", help="the release tag, vX.Y.Z")
+    parser.add_argument("--summary", help="the notes' first sentence, for a new release")
+    args = parser.parse_args()
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", args.tag):
+        fail(f"{args.tag} is not vX.Y.Z")
+    version = args.tag[1:]
+    folder = ROOT / "packaging" / "release" / args.tag
+    packages = verified(folder)
+    names = {p.name for p in packages}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        sums = Path(tmp) / "SHA256SUMS"
+        sums.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in packages))
+        exists = subprocess.run(["gh", "release", "view", args.tag], capture_output=True, check=False).returncode == 0
+        install = install_section(version, names)
+        if exists:
+            body = json.loads(gh("release", "view", args.tag, "--json", "body", capture=True))["body"]
+            if BEGIN in body and END in body:
+                body = body[: body.index(BEGIN)] + install + body[body.index(END) + len(END) :]
+            else:
+                # A release from before the install section had markers: its
+                # first paragraph is the summary, the old install line goes.
+                paragraphs = body.split("\n\n")
+                kept = [p for p in paragraphs[1:] if not p.startswith("**Install")]
+                body = "\n\n".join([paragraphs[0], install, *kept])
+            notes = Path(tmp) / "notes.md"
+            notes.write_text(body)
+            gh("release", "upload", args.tag, *map(str, packages), str(sums), "--clobber")
+            gh("release", "edit", args.tag, "--notes-file", str(notes))
+        else:
+            if not args.summary:
+                fail("a new release needs --summary (its notes' first sentence)")
+            notes = Path(tmp) / "notes.md"
+            notes.write_text(f"{args.summary}\n\n{install}\n\n{changelog_section(version)}\n")
+            gh(
+                "release", "create", args.tag, *map(str, packages), str(sums),
+                "--title", f"calzero {version}", "--notes-file", str(notes), "--verify-tag",
+            )  # fmt: skip
+    print(f"publish-release: {len(packages)} packages and SHA256SUMS on {args.tag}")
+    for p in packages:
+        print(f"  {p.name}")
+
+
+if __name__ == "__main__":
+    main()

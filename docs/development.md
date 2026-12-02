@@ -192,17 +192,54 @@ git tag `vX.Y.Z` and a `CHANGELOG.md` section. Write the notes under
 4. Nothing is pushed. Install with `just install` (`sudo pacman -U` of the
    newest package) and publish with `git push --follow-tags`, each on your
    word.
-5. The package for the GitHub release is a second one: `just
-   package-public` (`tools/dev/package-public.sh`) on the release tag, with
-   a clean tree. It drops every `CALZERO_*` variable of your shell and
-   builds with `private/release-env.sh` (`CALZERO_RELEASE_ENV` names
-   another file), which exports only calzero's own client
+5. The packages for the GitHub release are built apart from yours, on the
+   release tag with a clean tree, into `packaging/release/vX.Y.Z/`
+   (gitignored). They drop every `CALZERO_*` variable of your shell and
+   build with `private/release-env.sh` (`CALZERO_RELEASE_ENV` names another
+   file), which exports only calzero's own client
    (`CALZERO_GOOGLE_CLIENT_ID` and `_SECRET`, from the password manager),
    so nothing of your own build (a Workspace, Mapy.com, Microsoft Entra)
-   ships. It lands in `packaging/arch/public/` (gitignored) and fails when
-   the binary carries no Google client. Attach it to the release:
-   `gh release create vX.Y.Z packaging/arch/public/calzero-X.Y.Z-1-x86_64.pkg.tar.zst
-   --notes-file <the CHANGELOG section>`.
+   ships, and each build fails when the binary carries no Google client.
+   - **Linux:** `just package-public` (`tools/dev/package-public.sh`)
+     builds in a Debian 12 container (`packaging/linux/Containerfile`,
+     podman or docker), so the binary asks for glibc 2.36 at most and runs
+     on older distributions than the builder's Arch. For x86_64 and
+     aarch64 (cross-compiled) it makes a deb, an rpm and an Arch package
+     (nfpm, `packaging/linux/nfpm.yaml`) and a tar.gz, all from the tree
+     `tools/dev/stage.sh` lays out (the PKGBUILD stages with it too). The
+     x86_64 packages are installed and started (`calzero --version`) in
+     Debian 12, Ubuntu 24.04, Fedora and Arch containers; aarch64 ones
+     only where the machine runs arm64 containers. Away from the Linux
+     desktop (on the MacBook), `just package-public --on <host>` builds on
+     a Linux machine with podman over ssh: a clone of its own
+     (`~/build/calzero`) checks the tag out, the release environment goes
+     over ssh's stdin, the packages come back.
+   - **macOS:** `just package-macos` (`tools/dev/package-macos.sh`) builds a
+     universal `calzero.app` (Apple silicon and Intel, `lipo`), signs it
+     with the keychain's Developer ID (hardened runtime, identifier
+     `com.petronijus.calzero`), packs it in a `.dmg` and has Apple notarize
+     and staple it (`tools/dev/macos-build.sh`). On a Mac it builds there;
+     on Linux it borrows the macOS build VM on the Proxmox host
+     (`tools/dev/vm-lease.sh`, configured in `private/build-vm.sh`): it
+     shuts down only the VMs the configuration allows until the VM's
+     memory fits, starts it, builds detached from the ssh session, and
+     afterwards shuts it down and starts again exactly what it stopped,
+     whatever the build did. `just build-vm down` returns a lease a broken
+     run left open. The notarization account is in
+     `private/notary-env.sh`; `--no-notarize` signs without it, for trying
+     a build out.
+   - **Publish:** `just publish-release vX.Y.Z --summary "<one sentence>"`
+     (`tools/dev/publish-release.py`) checks every package against its
+     build's checksums and creates the release with them, one
+     `SHA256SUMS`, and notes made of the summary, an install line per
+     system there is a package for, and the CHANGELOG section. Run again
+     after a later build (the macOS one), it uploads the new packages and
+     rewrites only the install lines.
+   - **AUR:** `just aur-update vX.Y.Z` (`tools/dev/aur-update.sh`) writes
+     `calzero-bin` (the release's tar.gz for x86_64 and aarch64, checked
+     against its `SHA256SUMS`) and its `.SRCINFO` into a clone of the AUR
+     repository in `packaging/aur/calzero-bin` and commits there; `git -C
+     packaging/aur/calzero-bin push` publishes it.
 
 `just package` (`tools/dev/package.sh`) runs `makepkg` on a copy of the
 PKGBUILD in `packaging/arch/build/` (gitignored), so the committed PKGBUILD <!-- docs-check: ignore -->

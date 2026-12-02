@@ -117,10 +117,25 @@ package:
     tools/dev/package.sh
     tools/dev/prune-target.py target/dist
 
-# Build calzero's official package for a GitHub release (on a release tag; only calzero's own client, from private/release-env.sh)
-package-public:
-    tools/dev/package-public.sh
-    tools/dev/prune-target.py target/dist
+# Official Linux packages for a GitHub release: deb, rpm, Arch, tar.gz for x86_64 and aarch64, in a Debian 12 container (on a release tag; --on <host> builds over ssh)
+package-public *args:
+    tools/dev/package-public.sh {{args}}
+
+# Official macOS package for a GitHub release: a notarized universal .dmg, here on a Mac, else on the macOS build VM (private/build-vm.sh)
+package-macos *args:
+    tools/dev/package-macos.sh {{args}}
+
+# Put packaging/release/<tag>/ on the GitHub release with one SHA256SUMS (creates it with --summary when it does not exist)
+publish-release tag *args:
+    tools/dev/publish-release.py {{tag}} {{args}}
+
+# Write the AUR package calzero-bin for a published release into packaging/aur/ and commit it there (pushing is yours)
+aur-update tag:
+    tools/dev/aur-update.sh {{tag}}
+
+# The macOS build VM by hand: up (make room, start), down (shut down, restart what was stopped), status
+build-vm action="status":
+    tools/dev/vm-lease.sh {{action}}
 
 # Install the newest package built (asks for sudo)
 install:

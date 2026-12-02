@@ -1,0 +1,55 @@
+# The image the official Linux packages are built in (`just package-public`,
+# tools/dev/package-public.sh). Debian 12's glibc (2.36) is what the binary
+# asks for at most, so it runs on Debian 12+, Ubuntu 23.04+, Fedora 37+ and
+# any Arch; a binary built on the desktop's Arch asks for the newest glibc.
+#
+# One image builds both architectures: x86_64 natively, aarch64 with
+# Debian's cross toolchain and the arm64 libraries next to the amd64 ones
+# (multiarch). Every version is pinned, so a rebuilt image builds the same.
+FROM docker.io/library/debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
+
+# The libraries calzero links (xcb, xkbcommon) and the ones GPUI's crates
+# build against, for both architectures; the cross compiler; rsvg-convert
+# for the icons (tools/dev/stage.sh).
+RUN dpkg --add-architecture arm64 \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates curl git pkg-config build-essential clang cmake file \
+        librsvg2-bin binutils-aarch64-linux-gnu \
+        gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross \
+        libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+        libfontconfig-dev libfreetype-dev libvulkan-dev libx11-xcb-dev \
+        libxcb1-dev:arm64 libxkbcommon-dev:arm64 libxkbcommon-x11-dev:arm64 \
+        libwayland-dev:arm64 libfontconfig-dev:arm64 libfreetype-dev:arm64 \
+        libvulkan-dev:arm64 libx11-xcb-dev:arm64 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Rust, the version the release is built with, for both targets.
+ARG RUST_VERSION=1.100.1
+ENV RUSTUP_HOME=/usr/local/rustup \
+    PATH=/usr/local/cargo/bin:$PATH \
+    RUSTUP_TOOLCHAIN=${RUST_VERSION}
+RUN curl -sSf https://sh.rustup.rs \
+        | CARGO_HOME=/usr/local/cargo sh -s -- -y --no-modify-path --profile minimal \
+            --default-toolchain ${RUST_VERSION} \
+            --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu \
+    && chmod -R a+rX /usr/local/rustup /usr/local/cargo
+
+# nfpm makes the deb, the rpm and the Arch package from one staged tree.
+ARG NFPM_VERSION=2.49.0
+ARG NFPM_SHA256=2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7
+RUN curl -sSfL -o /tmp/nfpm.tar.gz \
+        https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz \
+    && echo "${NFPM_SHA256}  /tmp/nfpm.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/nfpm.tar.gz -C /usr/local/bin nfpm \
+    && rm /tmp/nfpm.tar.gz
+
+# aarch64: Debian's cross gcc links, pkg-config looks in the arm64 tree.
+ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
+    CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++ \
+    AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar \
+    PKG_CONFIG_aarch64_unknown_linux_gnu=/usr/local/bin/pkg-config-aarch64
+RUN printf '#!/bin/sh\nPKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig exec pkg-config "$@"\n' \
+        > /usr/local/bin/pkg-config-aarch64 \
+    && chmod 755 /usr/local/bin/pkg-config-aarch64

@@ -66,7 +66,8 @@ input for the design, not a spec to copy.
 | `just description-spike <e-mail> <calendar>` | formatted descriptions at Google: written as the card writes them, read back, compared, deleted (a test calendar) |
 | `just reminders-spike <e-mail> <calendar>` | a test calendar's default reminders at Google: set, stale-etag 412, none clears, put back (phase 6 spike) |
 | `just package` | build the Arch package (`tools/dev/package.sh`, OAuth clients from the build environment); version from the last release tag |
-| `just package-public` | build the official package for a GitHub release (`tools/dev/package-public.sh`): on a release tag, only calzero's own client from `private/release-env.sh` |
+| `just package-public [--on <host>]` | the official Linux packages for a GitHub release (`tools/dev/package-public.sh`): deb, rpm, Arch, tar.gz for x86_64 and aarch64 in a Debian 12 container; on a release tag, only calzero's own client from `private/release-env.sh` |
+| `just package-macos`, `just publish-release <tag>` | a notarized universal `.dmg`, on a Mac or the macOS build VM it borrows and returns (`just build-vm down` after a broken run); then `packaging/release/<tag>/` onto the GitHub release with one `SHA256SUMS` |
 | `just install` | `sudo pacman -U` the newest package built |
 | `just release <version>` | cut a release: bump, changelog, `just ci`, commit, tag, package; pushes nothing; refuses new features with an unchanged README (`--readme-reviewed`) |
 | `just build` | optimised build (`target/release/calzero`, OAuth clients from the build environment) |
@@ -156,9 +157,12 @@ tools/dev/     formatter, docs check, README check, commit-msg check, toolchain 
                `private/build-env.sh` into the build),
                macos-run.sh (cargo's runner on macOS: signs, then runs),
                prune-target.py (one build kept in target/, after checks),
-               package.sh (the Arch package), package-public.sh (the
-               official one, for GitHub releases), release.py (`just release`)
+               package.sh (the Arch package), stage.sh (every package's
+               layout), package-public.sh + linux-build.sh (official Linux
+               packages), package-macos.sh + macos-build.sh + vm-lease.sh
+               (the .dmg), publish-release.py, release.py (`just release`)
 CHANGELOG.md   what changed in each release
+packaging/     arch/ PKGBUILD, linux/ build container + nfpm.yaml, release/ (ignored)
 docs/          PLAN.md (phases, status), development.md, research/
 private/       the owner's private overlay: its own git repo, gitignored
                here, absent in a fresh clone (build-env.sh, accounts.md,
