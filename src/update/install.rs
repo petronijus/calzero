@@ -179,9 +179,9 @@ impl Probe for System {
         if let Some(aur) = pacman_owner(Path::new("/var/lib/pacman/local"), &exe) {
             return Some(Package::Pacman {
                 aur,
-                repo: lists_repository(
+                repo: pacman_lists_repository(
                     Path::new("/etc/pacman.d"),
-                    Some(Path::new("/etc/pacman.conf")),
+                    Path::new("/etc/pacman.conf"),
                 ),
             });
         }
@@ -209,6 +209,26 @@ pub(crate) fn lists_repository(dir: &Path, extra: Option<&Path>) -> bool {
             .any(|e| e.path().is_file() && names(&e.path()))
     });
     in_dir || extra.is_some_and(names)
+}
+
+/// Whether pacman.conf (or a file in `dir`, which it may include) has a
+/// `[calzero]` repository: calzero's own on GitHub Pages, or one a builder
+/// keeps of their own builds (`tools/dev/own-repo.sh`), wherever its server
+/// is. Either way `pacman -Syu` brings the update.
+pub(crate) fn pacman_lists_repository(dir: &Path, conf: &Path) -> bool {
+    let names = |path: &Path| {
+        std::fs::read_to_string(path).is_ok_and(|text| {
+            text.lines()
+                .map(|l| l.split('#').next().unwrap_or_default().trim())
+                .any(|l| l == "[calzero]")
+        })
+    };
+    names(conf)
+        || std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().is_file() && names(&e.path()))
+        })
 }
 
 /// The pacman package that lists `exe`: `Some(true)` for calzero-bin,

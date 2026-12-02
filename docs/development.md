@@ -158,6 +158,35 @@ client: such a secret is not confidential, and the tokens it helps get stay
 in the Secret Service keyring. Keep it out of the repo and of logs anyway,
 and do not publish the binary if the secret is yours alone to spend.
 
+### 4. Your own updates
+
+A build from source never looks for updates, and the official packages
+carry only calzero's client. To get each release as your own build (on
+Arch), keep a pacman repository of your own builds:
+
+1. Once: a directory pacman's download user can read, owned by you
+   (`sudo install -d -o $USER -m 755 /srv/calzero`), named in the build
+   environment (`export CALZERO_OWN_REPO=/srv/calzero`).
+2. For a release: `just own-repo vX.Y.Z` (`tools/dev/own-repo.sh`) builds
+   the tag in a clean git worktree of its own (`packaging/own/checkout/`,
+   gitignored) with your build environment and the update key's public half
+   (`CALZERO_UPDATE_PUBKEY`, `private/release-env.sh`), signs it with the
+   repositories' key (`private/signing-env.sh`) and adds it to
+   `$CALZERO_OWN_REPO/<arch>/`. `just publish-release` runs it by itself
+   when the build environment names the directory.
+3. Once: in `/etc/pacman.conf`, the `[calzero]` section reads that
+   directory instead of the public repository:
+
+   ```ini
+   [calzero]
+   SigLevel = Required
+   Server = file:///srv/calzero/$arch
+   ```
+
+The build carries the update key, so it looks for releases like an
+official one, and the update bar offers `sudo pacman -Syu` for any
+`[calzero]` section, whatever its server.
+
 ## Checks
 
 | Recipe | Runs | When |

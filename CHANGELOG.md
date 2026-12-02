@@ -12,6 +12,10 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ### Added
 
+- Your own build of each release, with your own OAuth clients, in a
+  signed pacman repository of your own (`just own-repo`, run by `just
+  publish-release`); the update bar offers `sudo pacman -Syu` for any
+  `[calzero]` section of `pacman.conf`, not only calzero's public one.
 - calzero's own pacman repository, signed, next to the apt and dnf ones
   (`https://petronijus.github.io/calzero-packages/arch/`), so Arch and
   Omarchy get updates with `sudo pacman -Syu`; the update bar shows that

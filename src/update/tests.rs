@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::install::{Probe, lists_repository, pacman_owner};
+use super::install::{Probe, lists_repository, pacman_lists_repository, pacman_owner};
 use super::verify::{Sums, trusted_comment};
 use super::*;
 
@@ -263,13 +263,22 @@ fn pacman_conf_lists_the_repository_in_its_own_section() {
     let dir = temp("pacman-d");
     let conf = dir.join("pacman.conf");
     std::fs::write(&conf, "[core]\nInclude = /etc/pacman.d/mirrorlist\n").unwrap();
-    assert!(!lists_repository(&dir, Some(&conf)));
+    assert!(!pacman_lists_repository(&dir, &conf));
+    std::fs::write(&conf, "#[calzero]\n#Server = file:///srv/calzero/$arch\n").unwrap();
+    assert!(!pacman_lists_repository(&dir, &conf), "commented out");
     std::fs::write(
         &conf,
         "[calzero]\nSigLevel = Required\nServer = https://petronijus.github.io/calzero-packages/arch/$arch\n",
     )
     .unwrap();
-    assert!(lists_repository(&dir, Some(&conf)));
+    assert!(pacman_lists_repository(&dir, &conf));
+    // A builder's own repository of their builds, on any server.
+    std::fs::write(
+        &conf,
+        "[options]\n[calzero]  # own builds\nServer = file:///srv/calzero/$arch\n",
+    )
+    .unwrap();
+    assert!(pacman_lists_repository(&dir, &conf));
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -130,6 +130,10 @@ package-macos *args:
 publish-release tag *args:
     tools/dev/publish-release.py "$@"
 
+# Your own build of a release (clients from the build environment) into your own signed pacman repository, $CALZERO_OWN_REPO
+own-repo tag:
+    tools/dev/own-repo.sh {{tag}}
+
 # Write the AUR package calzero-bin for a published release into packaging/aur/ and commit it there (pushing is yours)
 aur-update tag:
     tools/dev/aur-update.sh {{tag}}

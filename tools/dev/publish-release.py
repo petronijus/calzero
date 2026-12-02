@@ -21,6 +21,10 @@ calzero's homepage and privacy policy are the user site's /calzero/):
 tools/dev/repo-build.sh in the build container, with the keys of
 private/signing-env.sh.
 
+When the build environment (private/build-env.sh) names a repository of
+the builder's own (CALZERO_OWN_REPO) and this is an Arch machine, the
+builder's own build of the release goes there too (tools/dev/own-repo.sh).
+
 The tag must be on GitHub (`git push --follow-tags`): this only uploads.
 """
 
@@ -261,6 +265,21 @@ def main() -> None:
     print("publish-release: the apt, dnf and pacman repositories on https://petronijus.github.io/calzero-packages/")
     for p in packages:
         print(f"  {p.name}")
+    own_repo(args.tag)
+
+
+def own_repo(tag: str) -> None:
+    """The builder's own build of the release into their own repository,
+    when the build environment names one and this machine builds Arch
+    packages."""
+    build_env = ROOT / "private" / "build-env.sh"
+    if not build_env.is_file() or not exported(build_env).get("CALZERO_OWN_REPO"):
+        return
+    if not shutil.which("makepkg"):
+        print(f"publish-release: not an Arch machine; build your own with `just own-repo {tag}` on one")
+        return
+    if subprocess.run([str(ROOT / "tools" / "dev" / "own-repo.sh"), tag], check=False).returncode != 0:
+        fail(f"your own build failed; the release is published, run `just own-repo {tag}` again")
 
 
 if __name__ == "__main__":

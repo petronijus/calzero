@@ -29,3 +29,6 @@ client_secret*.json
 # The official packages of a release (just package-public, package-macos)
 /packaging/release/
 /packaging/aur/
+
+# The builder's own build of a release (just own-repo): checkout, packages
+/packaging/own/
