@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-02
+
 ### Added
 
 - Packages for more systems on every release, x86_64 and aarch64: a deb
