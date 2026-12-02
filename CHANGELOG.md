@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-03
+
 ### Added
 
 - Your own build of each release, with your own OAuth clients, in a
