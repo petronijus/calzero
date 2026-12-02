@@ -199,8 +199,10 @@ for arch in "${archs[@]}"; do
         smoke "$arch" "$platform" docker.io/library/archlinux:latest "calzero-$version-1-$arch.pkg.tar.zst" \
             "pacman -Sy --noconfirm --needed archlinux-keyring >/dev/null && pacman -U --noconfirm"
     fi
+    # grep reads to the end (no -q): stopping early would kill tar with
+    # SIGPIPE, which pipefail reports as a failed check.
     tar -xzOf "calzero-$version-linux-$arch.tar.gz" "calzero-$version-linux-$arch/usr/bin/calzero" |
-        grep -qaF -- "$CALZERO_GOOGLE_CLIENT_ID" || {
+        grep -aF -- "$CALZERO_GOOGLE_CLIENT_ID" >/dev/null || {
         echo "package-public: the $arch tar.gz does not carry the release client" >&2
         exit 1
     }
