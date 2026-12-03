@@ -89,7 +89,8 @@ def exported(path: Path) -> dict[str, str]:
         'for n in $(compgen -e); do case $n in CALZERO_*) printf "%s=%s\\0" "$n" "${!n}";; esac; done'
     )
     result = subprocess.run(
-        ["env", "-i", f"HOME={Path.home()}", f"PATH={os.environ['PATH']}", "bash", "-c", script, "env", str(path)],
+        ["env", "-i", f"HOME={Path.home()}", f"PATH={os.environ['PATH']}", f"USER={os.environ.get('USER', '')}",
+         "bash", "-c", script, "env", str(path)],
         capture_output=True, check=False,
     )  # fmt: skip
     if result.returncode != 0:
