@@ -134,6 +134,10 @@ publish-release tag *args:
 own-repo tag:
     tools/dev/own-repo.sh {{tag}}
 
+# Your own build of a release as a Mac app (clients from the build environment), installed in /Applications
+own-macos tag:
+    tools/dev/own-macos.sh {{tag}}
+
 # Write the AUR package calzero-bin for a published release into packaging/aur/ and commit it there (pushing is yours)
 aur-update tag:
     tools/dev/aur-update.sh {{tag}}

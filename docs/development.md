@@ -187,6 +187,16 @@ The build carries the update key, so it looks for releases like an
 official one, and the update bar offers `sudo pacman -Syu` for any
 `[calzero]` section, whatever its server.
 
+On a Mac, `just own-macos vX.Y.Z` (`tools/dev/own-macos.sh`) builds the
+tag in the same clean worktree as a universal `calzero.app` with your
+build environment (`tools/dev/macos-build.sh --own`), signs it with your
+Developer ID certificate and installs it as `/Applications/calzero.app`
+(a running calzero is quit, the app it replaces goes to the Trash). It
+carries no update key: an app that updates itself would turn into the
+official build and lose your clients, so each release is `just own-macos`
+again. The Keychain asks once per account for the new signature ("Always
+Allow").
+
 ## Checks
 
 | Recipe | Runs | When |

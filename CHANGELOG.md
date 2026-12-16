@@ -26,6 +26,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
   beginning of the title, as when typed by hand.
 - The event card has the day an event ends on, so an event can be stretched
   over several days there.
+- Your own build of a release as a Mac app, with your own OAuth clients,
+  signed and installed in `/Applications` (`just own-macos`).
 
 ### Changed
 
@@ -42,6 +44,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 - Leaving a time field of an event over several days made it end on its
   first day.
 - The end of an all-day event typed on its card did nothing.
+- The macOS build checks the universal binary's architectures one at a
+  time, as the `lipo` of newer Xcode needs.
 
 ## [0.18.0] - 2026-12-03
 
