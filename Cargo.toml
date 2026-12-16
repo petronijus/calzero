@@ -12,9 +12,11 @@ async-lock = "3.5.0"
 base64 = "0.22"
 blocking = "1.7.0"
 form_urlencoded = "1.2.2"
+# The emoji, their names and shortcodes, for the picker beside a title.
+emojis = "0.9.1"
 futures-lite = "2.6.1"
 getrandom = "0.3"
-gpui-kit = "0.9.1"
+gpui-kit = "1.0.0"
 jiff = "0.2.44"
 # The releases' SHA256SUMS signature (src/update/verify.rs).
 minisign-verify = "0.3.0"
@@ -36,10 +38,8 @@ security-framework = "3.7.0"
 
 [dev-dependencies]
 # Headless UI tests of the calendar window (src/ui/tests.rs): GPUI's own
-# test platform, at the version gpui-kit pins. gpui-kit's `test-support`
-# feature does not resolve in 0.9.1 (its gpui-fast branch pins other
-# wgpu and unicode-properties versions).
-gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+# test platform, at the version gpui-kit pins: update the two together.
+gpui = { version = "=0.3.0", features = ["test-support"] }
 
 # Dependencies keep only line tables (file:line in backtraces and profiles,
 # no variable info); calzero's own code keeps full debug info. Full debug info

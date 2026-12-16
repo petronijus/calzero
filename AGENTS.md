@@ -178,7 +178,7 @@ private/       the owner's private overlay: its own git repo, gitignored
   `## [Unreleased]` as you change behaviour, and cut with `just release
   X.Y.Z` (commit `chore(dev): release vX.Y.Z`). Never bump by hand. Steps:
   `docs/development.md`.
-- Dependencies: `gpui-kit` pins GPUI (`gpui-pre`) and `gpui-component`;
+- Dependencies: `gpui-kit` pins GPUI (official `gpui`) and `gpui-component`;
   update them together, never one alone.
 - Toolchain pins: Rust stable ≥ 1.99 (edition 2024); GPUI's system
   libraries on Linux (Vulkan loader, Wayland, xkbcommon, fontconfig,

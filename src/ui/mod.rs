@@ -840,32 +840,30 @@ pub fn run() -> i32 {
                 window.focus(&focus, cx);
                 view
             });
-            match opened {
-                Ok(handle) => {
-                    if let Some(requests) = requests {
-                        cx.spawn(async move |cx| {
-                            while let Ok((request, reply)) = requests.recv().await {
-                                let (window_handle, view) = &handle;
-                                let view = view.clone();
-                                let late = reply.clone();
-                                let gone = window_handle.update(cx, |_, window, cx| {
-                                    view.update(cx, |v, cx| {
-                                        v.on_request(request, reply, window, cx)
-                                    })
-                                });
-                                if gone.is_err() {
-                                    let _ = late.send("error: the window is gone".into()).await;
-                                }
-                            }
-                        })
-                        .detach();
+            // The window opens asynchronously; requests that came first wait
+            // in the channel.
+            cx.spawn(async move |cx| {
+                let (window_handle, view) = match opened.await {
+                    Ok(opened) => opened,
+                    Err(e) => {
+                        eprintln!("calzero: cannot open a window: {e}");
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
+                };
+                let Some(requests) = requests else { return };
+                while let Ok((request, reply)) = requests.recv().await {
+                    let view = view.clone();
+                    let late = reply.clone();
+                    let gone = window_handle.update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| v.on_request(request, reply, window, cx))
+                    });
+                    if gone.is_err() {
+                        let _ = late.send("error: the window is gone".into()).await;
                     }
                 }
-                Err(e) => {
-                    eprintln!("calzero: cannot open a window: {e}");
-                    cx.quit();
-                }
-            }
+            })
+            .detach();
         });
     0
 }

@@ -390,7 +390,7 @@ Personal overrides go into `lefthook-local.yml` (gitignored).
 | `docs-check` names a path or recipe that is right in context (another repo's file, a future file in a plan) | write the reference so it cannot be misread, or put `<!-- docs-check: ignore -->` on that line (above a code fence: the whole block); docs that record history go to `EXCLUDE` in `tools/dev/docs-check.py` |
 | `rust-toolchain.toml` seems ignored | Arch's `rust` package has no rustup; the file only matters on rustup machines. `just doctor` checks the minimum version |
 | macOS asks for the login password several times when calzero starts | the Keychain, once per token, for a program it does not know: choose "Always Allow". After every build again: the binary is not signed (`codesign -dr - target/debug/calzero`), see [macOS](#macos). |
-| `gpui-component` and `gpui` versions do not line up | `gpui-component` 0.9.x depends on its own `gpui-pre` fork, not crates.io `gpui`; the choice is phase 0 in `docs/PLAN.md` |
+| `gpui-component` and `gpui` versions do not line up | `gpui-kit` 1.x pins the official `gpui` exactly (`=0.3.0`); the dev-dependency on `gpui` in `Cargo.toml` must name the same version |
 
 ## Rendering benchmark
 

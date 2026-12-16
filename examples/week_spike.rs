@@ -267,13 +267,16 @@ fn main() {
             app_id: Some("calzero-week-spike".into()),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| {
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             let view = cx.new(|cx| WeekSpike::new(bench, fullscreen, cx));
             let focus = view.read(cx).focus.clone();
             window.focus(&focus, cx);
             view
+        });
+        cx.spawn(async move |_| {
+            opened.await.expect("failed to open window");
         })
-        .expect("failed to open window");
+        .detach();
         cx.on_app_quit(|_| async {
             eprintln!("peak RSS: {}", peak_rss().unwrap_or_else(|| "n/a".into()));
         })

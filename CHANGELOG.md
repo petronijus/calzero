@@ -10,6 +10,11 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Changed
+
+- Built on GPUI Kit 1.0 and the official GPUI 0.3: drawing takes about a
+  fifth less CPU a frame than before.
+
 ## [0.18.0] - 2026-12-03
 
 ### Added

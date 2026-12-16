@@ -159,6 +159,14 @@ in the private overlay (`private/research/`, see [`research/`](research/README.m
   no guests): each mark, nested marks, nested and numbered lists (a list
   from 8, Czech dates), spaces, an empty line, a web address and a plain
   line with `&` read back from Google as sent, on insert and on a patch.
+- 2026-12-16 — `gpui-kit` 1.0 on the official GPUI 0.3.0
+  (zed-industries/gpui) instead of the `gpui-pre` snapshots. Measured on
+  the demo store: 1.5 ms of CPU a frame in the week against 1.9 before.
+  Not `gpui-fast`: as fast as before only, because it draws the kept
+  sidebar anew with every frame, and it has an open bug of idle CPU on
+  macOS. Emoji in plain text still come out black where DejaVu Sans has
+  them, until a GPUI release has zed-industries/gpui#471
+  (`style::ui_font` names the colour fonts already).
 
 ## Phase 0 — feasibility (next)
 
