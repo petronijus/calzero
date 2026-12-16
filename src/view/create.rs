@@ -13,7 +13,9 @@ use jiff::{Timestamp, ToSpan, Zoned};
 use serde_json::{Value, json};
 
 use super::calls::Calls;
-use super::clock::{Clock, Typed, read};
+use super::clock::{Typed, read};
+use super::dates::Typing;
+use super::goto;
 use super::panel::{Repeat, Visibility, link_added, reminders_from};
 use super::prefs::CallProvider;
 use crate::store::CalendarKey;
@@ -314,7 +316,8 @@ pub enum TimeField {
 /// What the form's time fields show for `time` in `zone`: the day, the
 /// start, the end and the day it ends on. An all-day draft has no times,
 /// and its last day is the last one it covers.
-pub fn time_texts(time: &DraftTime, zone: &TimeZone, clock: Clock) -> [String; 4] {
+pub fn time_texts(time: &DraftTime, zone: &TimeZone, typing: Typing) -> [String; 4] {
+    let Typing { clock, dates, .. } = typing;
     match time {
         DraftTime::Timed { start, end } => {
             let (s, e) = (
@@ -322,17 +325,17 @@ pub fn time_texts(time: &DraftTime, zone: &TimeZone, clock: Clock) -> [String; 4
                 end.with_time_zone(zone.clone()),
             );
             [
-                s.date().to_string(),
+                dates.write(s.date()),
                 clock.of(&s),
                 clock.of(&e),
-                e.date().to_string(),
+                dates.write(e.date()),
             ]
         }
         DraftTime::AllDay { start, end } => [
-            start.to_string(),
+            dates.write(*start),
             String::new(),
             String::new(),
-            end.yesterday().unwrap_or(*start).to_string(),
+            dates.write(end.yesterday().unwrap_or(*start)),
         ],
     }
 }
@@ -348,9 +351,15 @@ pub fn typed(
     field: TimeField,
     text: &str,
     zone: &TimeZone,
-    clock: Clock,
+    typing: Typing,
     last_day_set: bool,
 ) -> Option<DraftTime> {
+    let Typing {
+        clock,
+        dates,
+        today,
+    } = typing;
+    let last_day = |first: Date| goto::last_day(text, first, today, dates);
     let at = |d: Date, t: Time| d.to_datetime(t).to_zoned(zone.clone()).ok();
     match time {
         DraftTime::Timed { start, end } => {
@@ -367,7 +376,9 @@ pub fn typed(
                 (end > to).then_some(DraftTime::Timed { start: to, end })
             };
             match field {
-                TimeField::Day => moved(at(text.trim().parse().ok()?, s.time())?),
+                TimeField::Day => {
+                    moved(at(goto::nearest(text, today, s.date(), dates)?, s.time())?)
+                }
                 TimeField::Start => {
                     let to = match read(text, clock)? {
                         Typed::Exact(t) => t,
@@ -414,28 +425,29 @@ pub fn typed(
                     (end > s).then_some(DraftTime::Timed { start: s, end })
                 }
                 TimeField::LastDay => {
-                    let end = at(text.trim().parse().ok()?, e.time())?;
+                    let end = at(last_day(s.date())?, e.time())?;
                     (end > s).then_some(DraftTime::Timed { start: s, end })
                 }
             }
         }
-        DraftTime::AllDay { start, end } => {
-            let day: Date = text.trim().parse().ok()?;
-            match field {
-                TimeField::Day => {
-                    let days = start.until(*end).ok()?.get_days().max(1);
-                    Some(DraftTime::AllDay {
-                        start: day,
-                        end: day.checked_add(i64::from(days).days()).ok()?,
-                    })
-                }
-                TimeField::LastDay if day >= *start => Some(DraftTime::AllDay {
+        DraftTime::AllDay { start, end } => match field {
+            TimeField::Day => {
+                let day = goto::nearest(text, today, *start, dates)?;
+                let days = start.until(*end).ok()?.get_days().max(1);
+                Some(DraftTime::AllDay {
+                    start: day,
+                    end: day.checked_add(i64::from(days).days()).ok()?,
+                })
+            }
+            TimeField::LastDay => {
+                let day = last_day(*start)?;
+                (day >= *start).then_some(DraftTime::AllDay {
                     start: *start,
                     end: day.tomorrow().ok()?,
-                }),
-                _ => None,
+                })
             }
-        }
+            _ => None,
+        },
     }
 }
 
@@ -703,7 +715,18 @@ pub fn default_calendar(candidates: &[Candidate]) -> Option<CalendarKey> {
 mod tests {
     use jiff::civil::date;
 
+    use super::super::clock::Clock;
+    use super::super::dates::DateFormat;
     use super::*;
+
+    /// Typed on Tuesday 2026-11-17, dates as `2026-11-17`.
+    fn typing(clock: Clock) -> Typing {
+        Typing {
+            clock,
+            dates: DateFormat::Iso,
+            today: date(2026, 11, 17),
+        }
+    }
 
     fn prague() -> TimeZone {
         TimeZone::get("Europe/Prague").unwrap()
@@ -1046,8 +1069,8 @@ mod tests {
             start: z(day, 11, 0),
             end: z(day, 11, 45),
         };
-        let texts = |t: &DraftTime| time_texts(t, &zone, Clock::H24).join(" ");
-        let go = |t: &DraftTime, f, s: &str| typed(t, f, s, &zone, Clock::H24, false);
+        let texts = |t: &DraftTime| time_texts(t, &zone, typing(Clock::H24)).join(" ");
+        let go = |t: &DraftTime, f, s: &str| typed(t, f, s, &zone, typing(Clock::H24), false);
         assert_eq!(texts(&t), "2026-11-18 11:00 11:45 2026-11-18");
         let moved = go(&t, TimeField::Start, "14:30").unwrap();
         assert_eq!(texts(&moved), "2026-11-18 14:30 15:15 2026-11-18");
@@ -1073,7 +1096,7 @@ mod tests {
             end: z(day.tomorrow().unwrap(), 8, 0),
         };
         let end = |set, clock, s: &str| {
-            texts(&typed(&two, TimeField::End, s, &zone, clock, set).unwrap())
+            texts(&typed(&two, TimeField::End, s, &zone, typing(clock), set).unwrap())
         };
         assert_eq!(
             end(true, Clock::H24, "17:00"),
@@ -1088,7 +1111,15 @@ mod tests {
             start: z(day, 22, 0),
             end: z(day.tomorrow().unwrap(), 1, 0),
         };
-        let t11 = typed(&night, TimeField::End, "11", &zone, Clock::H12, false).unwrap();
+        let t11 = typed(
+            &night,
+            TimeField::End,
+            "11",
+            &zone,
+            typing(Clock::H12),
+            false,
+        )
+        .unwrap();
         assert_eq!(texts(&t11), "2026-11-18 22:00 23:00 2026-11-18");
         // Across the change to winter time the wall clock holds.
         let autumn = jiff::civil::date(2026, 10, 24);
@@ -1107,7 +1138,7 @@ mod tests {
             TimeField::End,
             "5",
             &zone,
-            Clock::H12,
+            typing(Clock::H12),
             false,
         )
         .unwrap();
@@ -1119,9 +1150,9 @@ mod tests {
         let zone = TimeZone::UTC;
         let day = |d| jiff::civil::date(2026, 11, d);
         let t = all_day(day(18), day(19)).unwrap();
-        let go = |f, s: &str| typed(&t, f, s, &zone, Clock::H24, false);
+        let go = |f, s: &str| typed(&t, f, s, &zone, typing(Clock::H24), false);
         assert_eq!(
-            time_texts(&t, &zone, Clock::H24),
+            time_texts(&t, &zone, typing(Clock::H24)),
             ["2026-11-18", "", "", "2026-11-19"]
         );
         assert_eq!(

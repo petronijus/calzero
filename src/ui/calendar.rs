@@ -14,6 +14,7 @@ use calzero::sync::schedule::{AccountState, Activity, PollConfig, Target};
 use calzero::view::accounts::AccountsDialog;
 use calzero::view::color::{next_in_palette, previous_in_palette};
 use calzero::view::density::Lane;
+use calzero::view::emoji::Step;
 use calzero::view::goto;
 use calzero::view::list::{move_within_account, step_selection};
 use calzero::view::pan::Pan;
@@ -34,6 +35,7 @@ use super::data::{
     self, AccountOps, CalendarChange, Command, GoogleAccounts, Library, MicrosoftConferencing,
     MsOps, Poller, Snapshot,
 };
+use super::daypick::DayStep;
 use super::draft::{Draft, DraftList, DraftSwitch};
 use super::drag::EventDrag;
 use super::edit::{Change, Deleting, UndoStep};
@@ -245,6 +247,11 @@ pub struct CalendarView {
     pub(super) away_off_at: Option<std::time::Instant>,
     /// What an out of office starts with (Settings).
     pub(super) away_texts: calzero::view::away::Texts,
+    /// The calendar under a date field.
+    pub(super) day_pick: Option<super::daypick::DayPick>,
+    /// The emoji picker under a title, and the emoji used last.
+    pub(super) emoji_pick: Option<super::emojipick::EmojiPick>,
+    pub(super) emoji_recent: calzero::view::emoji::Recent,
     /// About (`Ctrl+Shift+I`).
     pub(super) about: Option<super::about::AboutDialog>,
     /// A newer calzero: looked for, offered, installed (`update`).
@@ -448,6 +455,9 @@ impl CalendarView {
             away_off_at: None,
             away_offering: None,
             away_texts: Default::default(),
+            day_pick: None,
+            emoji_pick: None,
+            emoji_recent: Default::default(),
             about: None,
             updates: Default::default(),
             departures: Default::default(),
@@ -643,6 +653,7 @@ impl CalendarView {
                 // opened (then `microsoft` or `ms_busy` is set, and wins).
                 v.calls = opened.calls;
                 v.away_texts = opened.away_texts;
+                v.emoji_recent = opened.emoji;
                 cx.set_global(super::links::Links {
                     browsers: opened.browsers,
                     chosen: opened.browser,
@@ -1172,7 +1183,7 @@ impl CalendarView {
             |this, state, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => {
                     let text = state.read(cx).value();
-                    match goto::parse(&text, this.today) {
+                    match goto::parse(&text, this.today, this.prefs.dates) {
                         Some(date) => {
                             this.close_go_to(true, window, cx);
                             this.go_to_day(date, cx);
@@ -1804,6 +1815,9 @@ impl CalendarView {
                 v.draft_commit_times(w, cx);
             });
         }
+        if self.panel_stale() {
+            cx.defer_in(window, |v, w, cx| v.panel_refill(false, w, cx));
+        }
         let draft = self.present(
             "draft-motion",
             |v| &mut v.draft,
@@ -1899,7 +1913,7 @@ impl CalendarView {
             |v| &mut v.away,
             |d| &mut d.away,
             |_| Kind::Dialog,
-            |v, _, cx| super::away::render(v, cx),
+            |v, w, cx| super::away::render(v, w, cx),
             window,
             cx,
         );
@@ -1923,6 +1937,7 @@ impl CalendarView {
         );
         div()
             .relative()
+            .font(style::ui_font(cx))
             .on_action(cx.listener(|v, _: &ShowDay, _, cx| v.show(ViewKind::Days(1), cx)))
             .on_action(cx.listener(|v, _: &ShowDays2, _, cx| v.show(ViewKind::Days(2), cx)))
             .on_action(cx.listener(|v, _: &ShowDays3, _, cx| v.show(ViewKind::Days(3), cx)))
@@ -2203,6 +2218,28 @@ impl CalendarView {
                 cx.listener(|v, _: &AnswerMaybeNote, w, cx| v.answer_with_note("tentative", w, cx)),
             )
             .child(drag_watch(cx))
+            .on_action(cx.listener(|v, _: &DayDown, w, cx| v.day_down(w, cx)))
+            .on_action(cx.listener(|v, _: &DayUp, w, cx| v.day_step(DayStep::Days(-7), w, cx)))
+            .on_action(cx.listener(|v, _: &DayLeft, w, cx| v.day_step(DayStep::Days(-1), w, cx)))
+            .on_action(cx.listener(|v, _: &DayRight, w, cx| v.day_step(DayStep::Days(1), w, cx)))
+            .on_action(
+                cx.listener(|v, _: &DayMonthBack, w, cx| v.day_step(DayStep::Months(-1), w, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &DayMonthOn, w, cx| v.day_step(DayStep::Months(1), w, cx)),
+            )
+            .on_action(cx.listener(|v, _: &DayTake, w, cx| v.day_take(w, cx)))
+            .on_action(cx.listener(|v, _: &DayEscape, w, cx| v.day_escape(w, cx)))
+            .on_action(cx.listener(|v, _: &PickEmoji, w, cx| v.emoji_key(w, cx)))
+            .on_action(
+                cx.listener(|v, _: &EditEmoji, w, cx| v.open_selected(Some(Field::Emoji), w, cx)),
+            )
+            .on_action(cx.listener(|v, _: &EmojiLeft, _, cx| v.emoji_step(Step::Left, cx)))
+            .on_action(cx.listener(|v, _: &EmojiRight, _, cx| v.emoji_step(Step::Right, cx)))
+            .on_action(cx.listener(|v, _: &EmojiUp, _, cx| v.emoji_step(Step::Up, cx)))
+            .on_action(cx.listener(|v, _: &EmojiDown, _, cx| v.emoji_step(Step::Down, cx)))
+            .on_action(cx.listener(|v, _: &EmojiRemove, w, cx| v.emoji_remove_key(w, cx)))
+            .on_action(cx.listener(|v, _: &EmojiEscape, w, cx| v.close_emoji(w, cx)))
             .on_action(cx.listener(|v, _: &CancelDraft, w, cx| v.draft_escape(w, cx)))
             .on_action(cx.listener(|v, _: &SubmitDraft, w, cx| v.submit_draft(w, cx)))
             .on_action(cx.listener(|v, _: &DraftNextField, w, cx| v.draft_tab(1, w, cx)))

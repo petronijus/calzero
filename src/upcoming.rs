@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::event::EventTime;
 use crate::view::clock::Clock;
+use crate::view::dates::DateFormat;
 use crate::view::occurrence::Occurrence;
 
 /// A meeting for the bar: an occurrence with what its JSON adds.
@@ -74,6 +75,7 @@ pub fn bar_json(
     now: Timestamp,
     zone: &TimeZone,
     clock: Clock,
+    dates: DateFormat,
     within: Option<i64>,
 ) -> Value {
     let at = |t: Timestamp| clock.of(&t.to_zoned(zone.clone()));
@@ -117,7 +119,7 @@ pub fn bar_json(
                 "start": m.start.to_string(),
                 "end": m.end.to_string(),
                 "when": format!("{}–{}", at(m.start), at(m.end)),
-                "day": m.start.to_zoned(zone.clone()).strftime("%a %-d %b").to_string(),
+                "day": dates.short(m.start.to_zoned(zone.clone()).date()),
                 "calendar": m.calendar,
                 "join": m.join,
                 "unanswered": m.occurrence.unanswered,
@@ -317,6 +319,7 @@ mod tests {
             now,
             &zone,
             Clock::H24,
+            DateFormat::Named,
             Some(120),
         );
         assert_eq!(v["text"], "in 10 min · Sync");
@@ -330,13 +333,20 @@ mod tests {
             "2026-11-17T15:30:00Z",
             None,
         );
-        let v = bar_json(&[on, soon.clone()], now, &zone, Clock::H12, Some(120));
+        let v = bar_json(
+            &[on, soon.clone()],
+            now,
+            &zone,
+            Clock::H12,
+            DateFormat::Named,
+            Some(120),
+        );
         assert_eq!(v["text"], "Review · until 4:30 pm");
         assert_eq!(v["class"], "now");
         // The on-now one has no call: the next one within 15 minutes does.
         assert_eq!(v["join"], "https://meet.google.com/abc");
 
-        let v = bar_json(&[], now, &zone, Clock::H24, None);
+        let v = bar_json(&[], now, &zone, Clock::H24, DateFormat::Named, None);
         assert_eq!(
             (v["text"].as_str(), v["class"].as_str()),
             (Some(""), Some("none"))
@@ -356,6 +366,7 @@ mod tests {
             night,
             &zone,
             Clock::H24,
+            DateFormat::Named,
             Some(120),
         );
         assert_eq!(
@@ -369,6 +380,7 @@ mod tests {
             night,
             &zone,
             Clock::H24,
+            DateFormat::Named,
             None,
         );
         assert_eq!(v["text"], "in 8 h 5 min · Standup");
@@ -378,6 +390,7 @@ mod tests {
             ts("2026-11-17T13:10:00Z"),
             &zone,
             Clock::H24,
+            DateFormat::Named,
             Some(120),
         );
         assert_eq!(v["text"], "");
@@ -386,6 +399,7 @@ mod tests {
             ts("2026-11-17T13:11:00Z"),
             &zone,
             Clock::H24,
+            DateFormat::Named,
             Some(120),
         );
         assert_eq!(v["text"], "in 1 h 59 min · Sync");
@@ -397,11 +411,18 @@ mod tests {
             ("2026-11-17T08:00:00Z", "Wed 09:00 · Standup"),
         ] {
             let m = std::slice::from_ref(&tomorrow);
-            let v = bar_json(m, ts(now), &zone, Clock::H24, None);
+            let v = bar_json(m, ts(now), &zone, Clock::H24, DateFormat::Named, None);
             assert_eq!(v["text"], text);
         }
         // One on now always shows, whatever the window.
-        let v = bar_json(&[on_again()], now, &zone, Clock::H24, Some(30));
+        let v = bar_json(
+            &[on_again()],
+            now,
+            &zone,
+            Clock::H24,
+            DateFormat::Named,
+            Some(30),
+        );
         assert_eq!(v["class"], "now");
     }
 

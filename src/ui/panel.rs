@@ -19,8 +19,11 @@ use calzero::event::EventTime;
 use calzero::google::write::{SendUpdates, new_event_id};
 use calzero::sync::poller::WriteOp;
 use calzero::view::calls::{self, CallChoice, Intent};
+use calzero::view::create::TimeField;
+use calzero::view::dates::Typing;
 use calzero::view::description::{self, Rich};
 use calzero::view::edit::{self, Target};
+use calzero::view::emoji;
 use calzero::view::occurrence::Occurrence;
 use calzero::view::panel::{
     self as fields, Details, EVENT_COLORS, Repeat, Visibility, reminders_text,
@@ -30,10 +33,13 @@ use calzero::view::selection::EventKey;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
 use super::calendar::CalendarView;
+use super::daypick::{self, DayField};
 use super::edit::{FieldEdit, Planned, Shown, title_of};
+use super::emojipick::{self, TitleOf};
 use super::rich::{RichField, RichFieldEvent};
 use super::style::{self, Palette, palette};
 use super::widgets;
@@ -62,6 +68,21 @@ pub enum Field {
     Reminders,
     Repeat,
     Description,
+    /// The emoji its title starts with.
+    Emoji,
+    LastDay,
+}
+
+impl Field {
+    fn time(self) -> Option<TimeField> {
+        match self {
+            Field::Day => Some(TimeField::Day),
+            Field::Start => Some(TimeField::Start),
+            Field::End => Some(TimeField::End),
+            Field::LastDay => Some(TimeField::LastDay),
+            _ => None,
+        }
+    }
 }
 
 /// A list to pick from, open under its row.
@@ -87,9 +108,21 @@ pub struct EventPanel {
     pub focus: FocusHandle,
     back: FocusHandle,
     pub title: Entity<InputState>,
+    /// The emoji the title starts with; the field has the rest.
+    pub emoji: Option<String>,
+    /// The title the two were last filled with.
+    filled_title: String,
+    /// What the zone field was last filled with.
+    filled_zone: String,
     pub day: Entity<InputState>,
     pub start: Entity<InputState>,
     pub end: Entity<InputState>,
+    /// The day it ends on.
+    pub last: Entity<InputState>,
+    /// What the day, start, end and last day were last filled with, and the
+    /// zone, clock and date format that is in.
+    pub filled: [String; 4],
+    filled_in: (TimeZone, Typing),
     pub zone: Entity<InputState>,
     pub location: Entity<InputState>,
     pub guest: Entity<InputState>,
@@ -157,7 +190,46 @@ struct Put {
     description: Option<Rich>,
 }
 
+const TIME_FIELDS: [TimeField; 4] = [
+    TimeField::Day,
+    TimeField::Start,
+    TimeField::End,
+    TimeField::LastDay,
+];
+
+/// What the zone field shows for `time`.
+fn zone_text(time: &EventTime) -> String {
+    match time {
+        EventTime::Timed { start_zone, .. } => start_zone.clone().unwrap_or_default(),
+        EventTime::AllDay { .. } => String::new(),
+    }
+}
+
+/// Its place in [`EventPanel`]'s `filled`.
+fn time_index(of: TimeField) -> usize {
+    match of {
+        TimeField::Day => 0,
+        TimeField::Start => 1,
+        TimeField::End => 2,
+        TimeField::LastDay => 3,
+    }
+}
+
 impl EventPanel {
+    /// The title as the card has it now, its emoji first.
+    pub fn shown_title(&self, cx: &App) -> String {
+        emoji::join(self.emoji.as_deref(), self.title.read(cx).value().trim())
+    }
+
+    fn time_input(&self, of: TimeField) -> &Entity<InputState> {
+        match of {
+            TimeField::Day => &self.day,
+            TimeField::Start => &self.start,
+            TimeField::End => &self.end,
+            TimeField::LastDay => &self.last,
+        }
+    }
+
     /// The location and the description fields that still show `shown`
     /// show what the event has now; one typed in keeps its text.
     fn put_texts(&mut self, shown: Put, cx: &mut Context<CalendarView>) {
@@ -418,27 +490,16 @@ impl CalendarView {
                     s
                 })
             };
-        let zone = self.zone.clone();
-        let (day, start, end) = match &o.time {
-            EventTime::Timed { start, end, .. } => {
-                let (s, e) = (start.to_zoned(zone.clone()), end.to_zoned(zone.clone()));
-                (s.date().to_string(), style::time(&s), style::time(&e))
-            }
-            EventTime::AllDay { start, end } => (
-                start.to_string(),
-                String::new(),
-                end.yesterday().unwrap_or(*end).to_string(),
-            ),
-        };
-        let event_zone = match &o.time {
-            EventTime::Timed { start_zone, .. } => start_zone.clone().unwrap_or_default(),
-            EventTime::AllDay { .. } => String::new(),
-        };
-        let title = input(cx, window, o.summary.clone().unwrap_or_default(), "Title");
-        let day = input(cx, window, day, "2026-11-17");
-        let start = input(cx, window, start, "09:00");
-        let end = input(cx, window, end, "10:00");
-        let zone_field = input(cx, window, event_zone, "Its calendar's zone");
+        let typing = self.typing();
+        let filled = fields::time_texts(&o.time, &self.zone, typing);
+        let filled_zone = zone_text(&o.time);
+        let summary = o.summary.clone().unwrap_or_default();
+        let (title_emoji, rest) = emoji::split(&summary);
+        let title_emoji = title_emoji.map(str::to_owned);
+        let title = input(cx, window, rest.to_owned(), "Title");
+        let [day, start, end, last] = [(0, "Day"), (1, "09:00"), (2, "10:00"), (3, "Last day")]
+            .map(|(i, hint)| input(cx, window, filled[i].clone(), hint));
+        let zone_field = input(cx, window, filled_zone.clone(), "Its calendar's zone");
         let location = input(cx, window, String::new(), "Add a location");
         let guest = input(
             cx,
@@ -467,6 +528,7 @@ impl CalendarView {
             (&day, Field::Day),
             (&start, Field::Start),
             (&end, Field::End),
+            (&last, Field::LastDay),
             (&zone_field, Field::Zone),
             (&location, Field::Location),
             (&guest, Field::Guest),
@@ -496,6 +558,12 @@ impl CalendarView {
                         cx.notify();
                     }
                     InputEvent::Change if field == Field::Location => v.location_typed(cx),
+                    InputEvent::Change if field == Field::Day => {
+                        v.day_typed(DayField::CardFirst, cx);
+                    }
+                    InputEvent::Change if field == Field::LastDay => {
+                        v.day_typed(DayField::CardLast, cx);
+                    }
                     InputEvent::PressEnter { .. } => {
                         if field == Field::Location {
                             v.take_place(window, cx);
@@ -518,6 +586,17 @@ impl CalendarView {
                             && let Some(p) = &mut v.panel
                         {
                             p.places.close();
+                        }
+                        match field {
+                            Field::Day => v.day_left(DayField::CardFirst, window),
+                            Field::LastDay => v.day_left(DayField::CardLast, window),
+                            _ => {}
+                        }
+                        // The whole window lost it: the keyboard comes back
+                        // to the field, and a day being walked over or a
+                        // half-typed time is not what was meant.
+                        if field.time().is_some() && !window.is_window_active() {
+                            return;
                         }
                         v.commit_field(field, window, cx);
                     }
@@ -566,9 +645,15 @@ impl CalendarView {
             focus: focus.clone(),
             back,
             title,
+            emoji: title_emoji,
+            filled_title: summary,
+            filled_zone,
             day,
             start,
             end,
+            last,
+            filled,
+            filled_in: (self.zone.clone(), typing),
             zone: zone_field,
             location,
             guest,
@@ -768,7 +853,11 @@ impl CalendarView {
             Field::Title => focus(&p.title.clone(), window, cx),
             Field::Day => focus(&p.day.clone(), window, cx),
             Field::Start => focus(&p.start.clone(), window, cx),
+            // An all-day event ends with a day.
+            Field::End if p.filled[2].is_empty() => focus(&p.last.clone(), window, cx),
             Field::End => focus(&p.end.clone(), window, cx),
+            Field::LastDay => focus(&p.last.clone(), window, cx),
+            Field::Emoji => self.toggle_emoji(TitleOf::Card, window, cx),
             Field::Zone => focus(&p.zone.clone(), window, cx),
             Field::Location => focus(&p.location.clone(), window, cx),
             Field::Guest => focus(&p.guest.clone(), window, cx),
@@ -797,6 +886,105 @@ impl CalendarView {
         }
     }
 
+    /// What the card's title, time and zone fields show is not what the event now
+    /// is (it was moved, a change was taken back), or not how the settings
+    /// now write it.
+    pub(super) fn panel_stale(&self) -> bool {
+        let Some(p) = &self.panel else {
+            return false;
+        };
+        let Some(o) = self.shown(&p.key) else {
+            return false;
+        };
+        let (zone, typing) = &p.filled_in;
+        *zone != self.zone
+            || typing.clock != self.prefs.clock
+            || typing.dates != self.prefs.dates
+            || p.filled != fields::time_texts(&o.time, &self.zone, self.typing())
+            || p.filled_title != o.summary.as_deref().unwrap_or_default()
+            || p.filled_zone != zone_text(&o.time)
+    }
+
+    /// The card's title, time and zone fields show what the event has; one
+    /// being typed in keeps its text, unless `dropped`: the question about
+    /// what was typed was answered with no.
+    pub(super) fn panel_refill(
+        &mut self,
+        dropped: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.panel_fill_times(|_| dropped, window, cx);
+        let Some((title, zone)) = self
+            .panel
+            .as_ref()
+            .and_then(|p| self.shown(&p.key))
+            .map(|o| (o.summary.clone().unwrap_or_default(), zone_text(&o.time)))
+        else {
+            return;
+        };
+        let Some(p) = &mut self.panel else {
+            return;
+        };
+        let typed = p.title.focus_handle(cx).is_focused(window)
+            && p.shown_title(cx) != p.filled_title.trim();
+        if dropped || (!typed && p.filled_title != title) {
+            let (emoji, rest) = emoji::split(&title);
+            p.emoji = emoji.map(str::to_owned);
+            let (input, rest) = (p.title.clone(), rest.to_owned());
+            input.update(cx, |s, cx| s.set_value(rest, window, cx));
+        }
+        p.filled_title = title;
+        let typed = p.zone.focus_handle(cx).is_focused(window)
+            && p.zone.read(cx).value().trim() != p.filled_zone;
+        if dropped || (!typed && p.filled_zone != zone) {
+            let (input, zone) = (p.zone.clone(), zone.clone());
+            input.update(cx, |s, cx| s.set_value(zone, window, cx));
+        }
+        p.filled_zone = zone;
+    }
+
+    /// The time fields of [`Self::panel_refill`], those `taken` too: their
+    /// text was read.
+    fn panel_fill_times(
+        &mut self,
+        taken: impl Fn(TimeField) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (zone, typing) = (self.zone.clone(), self.typing());
+        let Some(o) = self.panel.as_ref().and_then(|p| self.shown(&p.key)) else {
+            return;
+        };
+        let texts = fields::time_texts(&o.time, &zone, typing);
+        let Some(p) = &mut self.panel else {
+            return;
+        };
+        let mut refilled = Vec::new();
+        for of in TIME_FIELDS {
+            let i = time_index(of);
+            let input = p.time_input(of).clone();
+            let now = input.read(cx).value().to_string();
+            let typed = input.focus_handle(cx).is_focused(window) && now.trim() != p.filled[i];
+            if now != texts[i] && (!typed || taken(of)) {
+                let text = texts[i].clone();
+                input.update(cx, |s, cx| s.set_value(text, window, cx));
+                refilled.push(of);
+            }
+        }
+        p.filled = texts;
+        p.filled_in = (zone, typing);
+        // An open calendar goes to the day its field now says.
+        for of in refilled {
+            match of {
+                TimeField::Day => self.day_typed(DayField::CardFirst, cx),
+                TimeField::LastDay => self.day_typed(DayField::CardLast, cx),
+                _ => {}
+            }
+        }
+        cx.notify();
+    }
+
     /// The field with the keyboard is committed, as leaving it does.
     fn commit_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &self.panel else {
@@ -808,6 +996,7 @@ impl CalendarView {
             (&p.day, Field::Day),
             (&p.start, Field::Start),
             (&p.end, Field::End),
+            (&p.last, Field::LastDay),
             (&p.zone, Field::Zone),
             (&p.location, Field::Location),
             (&p.reminders, Field::Reminders),
@@ -883,9 +1072,9 @@ impl CalendarView {
         };
         let mut named = None;
         let edit = match field {
-            Field::Title => {
-                let t = text(&p.title, cx);
-                if t == o.summary.clone().unwrap_or_default() {
+            Field::Title | Field::Emoji => {
+                let t = p.shown_title(cx);
+                if t == o.summary.as_deref().unwrap_or_default().trim() {
                     return true;
                 }
                 // An event of one's own becomes time off by its name.
@@ -1033,35 +1222,45 @@ impl CalendarView {
                 self.repeat_edit(&o, lines, raw.clone(), window, cx);
                 return true;
             }
-            Field::Day | Field::Start | Field::End => {
-                let (day, start, end) = (text(&p.day, cx), text(&p.start, cx), text(&p.end, cx));
-                let Some(to) = fields::time_from(
-                    &day,
-                    &start,
-                    &end,
-                    &self.zone.clone(),
-                    &o.time,
-                    self.prefs.clock,
-                ) else {
+            Field::Day | Field::Start | Field::End | Field::LastDay => {
+                let Some(of) = field.time() else {
+                    return true;
+                };
+                // Only what was typed is read: a field that was visited says
+                // what it was filled with, and changes nothing.
+                let t = text(p.time_input(of), cx);
+                if t == p.filled[time_index(of)] {
+                    return true;
+                }
+                let (zone, mut typing) = p.filled_in.clone();
+                typing.today = self.today;
+                let Some(to) = fields::retimed(&o.time, of, &t, &zone, typing) else {
+                    let day = typing.dates.write(self.today);
                     self.status.write_errors.insert(
                         "event",
-                        "the day reads as 2026-11-17, times as 09:30 or 9:30 am".into(),
+                        match of {
+                            TimeField::Day => format!("“{t}” is not a day: {day}, fri"),
+                            TimeField::LastDay => {
+                                format!("“{t}” is not a day ({day}, fri) after the start")
+                            }
+                            _ => format!("“{t}” is not a time: 09:30 or 9:30 am"),
+                        },
                     );
                     cx.notify();
                     return false;
                 };
                 if to != o.time {
                     self.change_times(vec![(key, to)], false, window, cx);
+                } else {
+                    // `fri` for the Friday it is on: written out again.
+                    self.panel_fill_times(|f| f == of, window, cx);
                 }
                 return true;
             }
             Field::Zone => {
                 let t = text(&p.zone, cx);
-                let now = match &o.time {
-                    EventTime::Timed { start_zone, .. } => start_zone.clone().unwrap_or_default(),
-                    EventTime::AllDay { .. } => return true,
-                };
-                if t.is_empty() || t == now {
+                let all_day = matches!(o.time, EventTime::AllDay { .. });
+                if all_day || t.is_empty() || t == zone_text(&o.time) {
                     return true;
                 }
                 let Some(to) = fields::in_zone(&o.time, &t) else {
@@ -2168,8 +2367,8 @@ pub fn render(
         .map(|o| o.start(&view.zone).to_zoned(view.zone.clone()).date())
         .unwrap_or(view.today);
     let repeat_label = match Repeat::of(&d.recurrence, start_date) {
-        Some(r) => r.label(start_date),
-        None if d.recurrence.is_empty() => Repeat::Never.label(start_date),
+        Some(r) => r.label(start_date, view.prefs.dates),
+        None if d.recurrence.is_empty() => Repeat::Never.label(start_date, view.prefs.dates),
         None => "Custom".into(),
     };
     let all_day = o
@@ -2193,7 +2392,7 @@ pub fn render(
                 .as_ref()
                 .and_then(|r| r.get("eventType"))
                 .and_then(Value::as_str);
-            calzero::view::art::of(&panel.title.read(cx).value(), kind)
+            calzero::view::art::of(&panel.shown_title(cx), kind)
         })
         .flatten()
         .and_then(super::art::picture);
@@ -2307,12 +2506,8 @@ pub fn render(
                     .child(format!("Read only: {why}")),
             )
         })
-        .child(
-            div()
-                .text_size(px(style::TEXT_TITLE_PX))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(Input::new(&panel.title)),
-        )
+        .children(emojipick::title(view, TitleOf::Card, window, cx))
+        .children(emojipick::picker(view, TitleOf::Card, window, cx))
         // An out of office is removed here as by `Del`, said plainly.
         .when(is_away && editable, |e| {
             e.child(div().flex().child(widgets::button(
@@ -2344,7 +2539,8 @@ pub fn render(
                         .gap_2()
                         .child(div().text_color(p.muted).child(format!(
                             "🌴 Out of office is on: {}",
-                            calzero::view::away::Days::exactly(&set.time, &view.zone).label()
+                            calzero::view::away::Days::exactly(&set.time, &view.zone)
+                                .label(view.prefs.clock, view.prefs.dates)
                         )))
                         .child(widgets::button(
                             "panel-away-off",
@@ -2391,26 +2587,50 @@ pub fn render(
     });
     col = col.child(
         section(&p)
+            .when(!all_day, |e| {
+                e.child(line(
+                    &p,
+                    "clock",
+                    "S · Q",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(div().w(px(76.0)).child(Input::new(&panel.start)))
+                        .child(icon("arrow-right", p.faint))
+                        .child(div().w(px(76.0)).child(Input::new(&panel.end)))
+                        .children(length.clone().map(|l| div().text_color(p.muted).child(l))),
+                ))
+            })
             .child(line(
                 &p,
-                "clock",
-                "S · Q",
+                "calendar-days",
+                if all_day { "D · Q" } else { "D" },
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .when(!all_day, |e| {
-                        e.child(div().w(px(62.0)).child(Input::new(&panel.start)))
-                            .child(icon("arrow-right", p.faint))
-                            .child(div().w(px(62.0)).child(Input::new(&panel.end)))
-                    })
+                    .child(div().flex_1().min_w_0().children(daypick::field(
+                        view,
+                        DayField::CardFirst,
+                        window,
+                        cx,
+                    )))
+                    .child(icon("arrow-right", p.faint))
+                    .child(div().flex_1().min_w_0().children(daypick::field(
+                        view,
+                        DayField::CardLast,
+                        window,
+                        cx,
+                    )))
                     .when(all_day, |e| {
-                        e.child(div().text_color(p.muted).child("All day · until"))
-                            .child(div().flex_1().child(Input::new(&panel.end)))
-                    })
-                    .when_some(length, |e, l| e.child(div().text_color(p.muted).child(l))),
+                        e.children(length.map(|l| div().text_color(p.muted).child(l)))
+                    }),
             ))
-            .child(line(&p, "calendar-days", "D", Input::new(&panel.day)))
+            .children(
+                daypick::calendar(view, [DayField::CardFirst, DayField::CardLast], window, cx)
+                    .map(|c| c.ml(px(26.0))),
+            )
             .when(!all_day, |e| {
                 e.child(line(&p, "globe", "Z", Input::new(&panel.zone)))
             })
@@ -2440,7 +2660,10 @@ pub fn render(
                 |e, at| {
                     e.child(list(
                         &p,
-                        Repeat::ALL.iter().map(|r| r.label(start_date)).collect(),
+                        Repeat::ALL
+                            .iter()
+                            .map(|r| r.label(start_date, view.prefs.dates))
+                            .collect(),
                         at,
                     ))
                     .child(Input::new(&panel.repeat))

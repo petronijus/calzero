@@ -124,7 +124,7 @@ src/view/      views' logic without a window: periods (hidden days), occurrences
                the accounts dialog, time zone columns and travel, new events
                (snapping, default calendar, the insert body), selection,
                edits (the copy a change goes to, times, series cuts) and the
-               event panel's fields, the agenda list, 12/24-hour clock,
+               event panel's fields, the agenda list, 12/24-hour clock, date formats and regions (dates.rs), emoji.rs,
                the command list, quick-add parsing and event search, calls (call links, defaults per account and calendar, what `E J` offers and changes), out of office (away.rs), motion (durations,
                placement and exit progress of overlays), smooth scrolling (glide.rs), the settings' sections
                and rows (settings.rs)
@@ -139,7 +139,7 @@ src/ui/        the window: data loading off the UI thread, poller, keymap,
                commands.rs (command menu and shortcuts overlay),
                notify.rs (reminders, the meeting alert, new invitations on the
                desktop),
-               draft.rs (the form of a new event),
+               draft.rs (the form of a new event), daypick.rs (a date field's calendar), emojipick.rs,
                wheel.rs (the mouse wheel glides), art.rs (the event card's
                illustrations, `assets/events/`; which one: view/art.rs),
                away.rs (out of office, `Shift+O`), rich.rs (the description's

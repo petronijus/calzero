@@ -174,6 +174,7 @@ pub struct Library {
     /// The call links and defaults to store next, like `wanted`.
     wanted_calls: Arc<Mutex<Option<Calls>>>,
     /// The out of office's texts to store next, like `wanted`.
+    wanted_emoji: Arc<Mutex<Option<calzero::view::emoji::Recent>>>,
     wanted_away: Arc<Mutex<Option<calzero::view::away::Texts>>>,
     /// The browser links open in to store next (`Some(None)`: the
     /// system's default), like `wanted`.
@@ -194,6 +195,8 @@ pub struct Opened {
     pub calls: Calls,
     /// What an out of office starts with.
     pub away_texts: calzero::view::away::Texts,
+    /// The emoji used last.
+    pub emoji: calzero::view::emoji::Recent,
     /// The browser links open in (a desktop file id), if one is chosen.
     pub browser: Option<String>,
     /// The browsers installed.
@@ -243,8 +246,16 @@ pub fn open() -> Result<Opened, store::Error> {
         .ok()
         .flatten()
         .filter(|s| !s.is_empty());
+    let emoji = calzero::view::emoji::Recent::load(
+        views
+            .setting(calzero::view::emoji::KEY_RECENT)
+            .ok()
+            .flatten()
+            .as_deref(),
+    );
     Ok(Opened {
         away_texts,
+        emoji,
         browser,
         browsers: calzero::browsers::installed(),
         prefs,
@@ -255,6 +266,7 @@ pub fn open() -> Result<Opened, store::Error> {
             wanted: Arc::new(Mutex::new(None)),
             wanted_zones: Arc::default(),
             wanted_calls: Arc::default(),
+            wanted_emoji: Arc::default(),
             wanted_away: Arc::default(),
             wanted_browser: Arc::default(),
             changes: Arc::default(),
@@ -288,6 +300,7 @@ impl Library {
             wanted: Arc::new(Mutex::new(None)),
             wanted_zones: Arc::default(),
             wanted_calls: Arc::default(),
+            wanted_emoji: Arc::default(),
             wanted_away: Arc::default(),
             wanted_browser: Arc::default(),
             changes: Arc::default(),
@@ -657,6 +670,13 @@ impl Library {
         }
     }
 
+    /// Marks the emoji used last, as [`Library::want_zones`].
+    pub fn want_emoji(&self, recent: calzero::view::emoji::Recent) {
+        if let Ok(mut wanted) = self.wanted_emoji.lock() {
+            *wanted = Some(recent);
+        }
+    }
+
     /// Marks the browser links open in, as [`Library::want_zones`].
     pub fn want_browser(&self, browser: Option<String>) {
         if let Ok(mut wanted) = self.wanted_browser.lock() {
@@ -712,6 +732,14 @@ impl Library {
             .take();
         if let Some(texts) = away {
             settings.push((calzero::view::away::KEY_TEXTS, texts.to_setting()));
+        }
+        let emoji = self
+            .wanted_emoji
+            .lock()
+            .map_err(|_| LoadError::Poisoned)?
+            .take();
+        if let Some(recent) = emoji {
+            settings.push((calzero::view::emoji::KEY_RECENT, recent.to_setting()));
         }
         let browser = self
             .wanted_browser

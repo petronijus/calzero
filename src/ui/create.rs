@@ -303,7 +303,7 @@ impl CalendarView {
         let Some(draft) = &self.draft else {
             return;
         };
-        let title = draft.input.read(cx).value().trim().to_owned();
+        let title = draft.title(cx);
         let mut body = create::to_google(&draft.time, &title);
         let zone = self.row(draft.calendar).and_then(|r| r.time_zone.clone());
         if !create::with_extras(&mut body, &draft.time, &draft.extras(cx), zone.as_deref()) {
@@ -1133,7 +1133,7 @@ impl CalendarView {
         {
             out.push(LaneGhost {
                 calendar: d.calendar,
-                title: d.input.read(cx).value().to_string(),
+                title: d.title(cx),
             });
         }
         out
@@ -1165,7 +1165,7 @@ impl CalendarView {
             ghosts.push(Ghost {
                 start,
                 end,
-                title: d.input.read(cx).value().to_string(),
+                title: d.title(cx),
                 when: clock_range(&d.time, &self.zone),
                 calendar: d.calendar,
             });

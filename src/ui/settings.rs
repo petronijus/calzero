@@ -663,6 +663,10 @@ impl CalendarView {
         match row.change(&mut self.prefs, forward) {
             Effect::Stored => cx.notify(),
             Effect::Look => self.apply_look(cx),
+            Effect::Region => {
+                self.apply_look(cx);
+                self.apply_week_start(cx);
+            }
             Effect::WeekStart => self.apply_week_start(cx),
             Effect::HiddenDays => {
                 let p = self.period.with_hidden(self.prefs.hidden_days);
@@ -1066,9 +1070,9 @@ impl CalendarView {
         }
     }
 
-    /// The theme and clock of the settings, for everything drawn next.
+    /// The theme, clock and dates of the settings, for everything drawn next.
     pub(super) fn apply_look(&mut self, cx: &mut Context<Self>) {
-        super::style::set_look(self.prefs.theme, self.prefs.clock, cx);
+        super::style::set_look(self.prefs.theme, self.prefs.clock, self.prefs.dates, cx);
         cx.notify();
     }
 
@@ -1361,7 +1365,8 @@ fn away_page(
                         let account = view.row(o.cal).map(|r| r.account.clone());
                         format!(
                             "{} · {}",
-                            calzero::view::away::Days::exactly(&o.time, &view.zone).label(),
+                            calzero::view::away::Days::exactly(&o.time, &view.zone)
+                                .label(view.prefs.clock, view.prefs.dates),
                             account.unwrap_or_default()
                         )
                     })

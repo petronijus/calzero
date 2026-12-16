@@ -12,7 +12,9 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
 use serde_json::{Value, json};
 
+use super::clock::Clock;
 use super::create::{self, DraftTime};
+use super::dates::DateFormat;
 use super::goto;
 use super::occurrence::Occurrence;
 use super::panel::Details;
@@ -69,17 +71,22 @@ pub struct Days {
 impl Days {
     /// What the two fields say, the second read against the first (`fri`
     /// is the Friday after it); why not, when they cannot be days away.
-    pub fn parse(from: &str, to: &str, today: Date) -> Result<Days, &'static str> {
+    pub fn parse(
+        from: &str,
+        to: &str,
+        today: Date,
+        dates: DateFormat,
+    ) -> Result<Days, &'static str> {
         let (day, from) = timed(from);
         if day.contains(':') {
             return Err("The start is not a day, or a day and a time");
         }
-        let first = goto::parse(day, today).ok_or("The first day is not a date")?;
+        let first = goto::nearest(day, today, today, dates).ok_or("The first day is not a date")?;
         let (day, until) = timed(to);
         let last = if day.is_empty() {
             first
         } else {
-            last_day(day, first, today).ok_or("The last day is not a date")?
+            goto::last_day(day, first, today, dates).ok_or("The last day is not a date")?
         };
         if day.contains(':') {
             return Err("The end is not a day, or a day and a time");
@@ -161,10 +168,10 @@ impl Days {
     }
 
     /// What the two fields say for them.
-    pub fn typed(&self) -> [String; 2] {
+    pub fn typed(&self, dates: DateFormat) -> [String; 2] {
         let field = |d: Date, t: Option<Time>| match t {
-            Some(t) => format!("{d} {}", t.strftime("%H:%M")),
-            None => d.to_string(),
+            Some(t) => format!("{} {}", dates.write(d), t.strftime("%H:%M")),
+            None => dates.write(d),
         };
         [field(self.first, self.from), field(self.last, self.until)]
     }
@@ -187,9 +194,9 @@ impl Days {
     }
 
     /// "Thu 26 Nov – Mon 30 Nov 2026", and the hours.
-    pub fn label(&self) -> String {
-        let days = self.label_days();
-        let t = |t: Time| t.strftime("%H:%M").to_string();
+    pub fn label(&self, clock: Clock, dates: DateFormat) -> String {
+        let days = self.label_days(dates);
+        let t = |t: Time| clock.time(t.hour(), t.minute());
         match (self.from, self.until) {
             (None, None) => days,
             (Some(a), Some(b)) => format!("{days} · {} – {}", t(a), t(b)),
@@ -198,48 +205,46 @@ impl Days {
         }
     }
 
-    fn label_days(&self) -> String {
-        let day = |d: Date| d.strftime("%a %-d %b %Y").to_string();
+    fn label_days(&self, dates: DateFormat) -> String {
+        let day = |d: Date| dates.short_year(d);
         if self.first == self.last {
             day(self.first)
         } else if self.first.year() == self.last.year() {
-            format!("{} – {}", self.first.strftime("%a %-d %b"), day(self.last))
+            format!("{} – {}", dates.short(self.first), day(self.last))
         } else {
             format!("{} – {}", day(self.first), day(self.last))
         }
     }
 }
 
+/// The two fields' texts, written in `before`, in `now`; what does not read
+/// stays as it is.
+pub fn rewritten(
+    texts: [&str; 2],
+    today: Date,
+    before: DateFormat,
+    now: DateFormat,
+) -> [String; 2] {
+    let first = goto::nearest(timed(texts[0]).0, today, today, before);
+    let write = |text: &str, day: Option<Date>| match (day, timed(text).1) {
+        (Some(d), Some(t)) => format!("{} {}", now.write(d), t.strftime("%H:%M")),
+        (Some(d), None) => now.write(d),
+        (None, _) => text.to_owned(),
+    };
+    let day = timed(texts[1]).0;
+    let last = goto::last_day(day, first.unwrap_or(today), today, before);
+    [write(texts[0], first), write(texts[1], last)]
+}
+
 /// A field's day and time of day: "fri 13:00". Without a colon there is no
 /// time; a time alone has an empty day.
-fn timed(text: &str) -> (&str, Option<Time>) {
+pub fn timed(text: &str) -> (&str, Option<Time>) {
     let text = text.trim();
     let (day, time) = text.rsplit_once(char::is_whitespace).unwrap_or(("", text));
     match super::clock::parse(time).filter(|_| time.contains(':')) {
         Some(t) => (day.trim(), Some(t)),
         None => (text, None),
     }
-}
-
-/// The last day as typed: read from the first day, "today" and the like
-/// from today; a day and month without a year are the next ones after the
-/// first (`5.1.` after 20 December).
-fn last_day(text: &str, first: Date, today: Date) -> Option<Date> {
-    let text = text.trim().to_lowercase();
-    if ["today", "now", "tomorrow", "yesterday"].contains(&text.as_str()) {
-        return goto::parse(&text, today);
-    }
-    let last = goto::parse(&text, first)?;
-    if last >= first || text.ends_with("ago") || text.starts_with('-') {
-        return Some(last);
-    }
-    let a_year_on = first.checked_add(jiff::Span::new().years(1)).ok()?;
-    let next = goto::parse(&text, a_year_on)?;
-    Some(if next.year() > last.year() {
-        next
-    } else {
-        last
-    })
 }
 
 /// The event Google gets, and its time.
@@ -335,19 +340,40 @@ mod tests {
     }
 
     #[test]
+    fn texts_are_rewritten_one_by_one() {
+        let to = |a: &str, b: &str| {
+            rewritten([a, b], TODAY, DateFormat::MonthSlash, DateFormat::DaySlash)
+        };
+        assert_eq!(
+            to("12/05/2026", "12/06/2026 13:00"),
+            ["05/12/2026", "06/12/2026 13:00"]
+        );
+        assert_eq!(to("12/05/2026", "soon"), ["05/12/2026", "soon"]);
+        assert_eq!(to("", ""), ["", ""]);
+    }
+
+    #[test]
     fn days_are_read_and_refused() {
-        let d = Days::parse("tomorrow", "30.11.", TODAY).unwrap();
+        let d = Days::parse("tomorrow", "30.11.", TODAY, DateFormat::Iso).unwrap();
         assert_eq!(d, Days::whole(date(2026, 11, 26), date(2026, 11, 30)));
         assert_eq!(d.count(), 5);
-        assert_eq!(d.label(), "Thu 26 Nov – Mon 30 Nov 2026");
+        assert_eq!(
+            d.label(Clock::H24, DateFormat::Iso),
+            "Thu 26 Nov – Mon 30 Nov 2026"
+        );
         // The last day is read from the first.
-        let d = Days::parse("2026-12-20", "fri", TODAY).unwrap();
+        let d = Days::parse("2026-12-20", "fri", TODAY, DateFormat::Iso).unwrap();
         assert_eq!(d.last, date(2026, 12, 25));
-        assert_eq!(Days::parse("today", "", TODAY).unwrap().count(), 1);
+        assert_eq!(
+            Days::parse("today", "", TODAY, DateFormat::Iso)
+                .unwrap()
+                .count(),
+            1
+        );
         // Over New Year, and from today.
-        let d = Days::parse("2026-12-20", "5.1.", TODAY).unwrap();
+        let d = Days::parse("2026-12-20", "5.1.", TODAY, DateFormat::Iso).unwrap();
         assert_eq!(d.last, date(2027, 1, 5));
-        let d = Days::parse("yesterday", "today", TODAY).unwrap();
+        let d = Days::parse("yesterday", "today", TODAY, DateFormat::Iso).unwrap();
         assert_eq!(d.last, TODAY);
         for (from, to) in [
             ("x", ""),
@@ -359,7 +385,10 @@ mod tests {
             ("today", "2030-01-01"),
             ("", "today"),
         ] {
-            assert!(Days::parse(from, to, TODAY).is_err(), "{from} {to}");
+            assert!(
+                Days::parse(from, to, TODAY, DateFormat::Iso).is_err(),
+                "{from} {to}"
+            );
         }
     }
 
@@ -384,10 +413,13 @@ mod tests {
 
     #[test]
     fn hours_are_kept_and_typed_back() {
-        let d = Days::parse("tomorrow 13:00", "18:00", TODAY).unwrap();
-        assert_eq!(d.label(), "Thu 26 Nov 2026 · 13:00 – 18:00");
-        let [from, to] = d.typed();
-        assert_eq!(Days::parse(&from, &to, TODAY), Ok(d));
+        let d = Days::parse("tomorrow 13:00", "18:00", TODAY, DateFormat::Iso).unwrap();
+        assert_eq!(
+            d.label(Clock::H24, DateFormat::Iso),
+            "Thu 26 Nov 2026 · 13:00 – 18:00"
+        );
+        let [from, to] = d.typed(DateFormat::Iso);
+        assert_eq!(Days::parse(&from, &to, TODAY, DateFormat::Iso), Ok(d));
         let (body, _) = event(d, &prague(), "", "", true).unwrap();
         assert_eq!(body["start"]["dateTime"], "2026-11-26T13:00:00");
         assert_eq!(body["end"]["dateTime"], "2026-11-26T18:00:00");
@@ -398,15 +430,24 @@ mod tests {
             end_zone: None,
         };
         let d = Days::exactly(&time, &prague());
-        assert_eq!(d.typed(), ["2026-11-26 13:00", "2026-11-27"]);
-        assert!(Days::parse("tomorrow 13:00", "tomorrow 12:00", TODAY).is_err());
-        assert!(Days::parse("13:00", "", TODAY).is_err(), "no day");
-        assert!(Days::parse("2026-11-26T13:00", "", TODAY).is_err());
+        assert_eq!(d.typed(DateFormat::Iso), ["2026-11-26 13:00", "2026-11-27"]);
+        assert!(Days::parse("tomorrow 13:00", "tomorrow 12:00", TODAY, DateFormat::Iso).is_err());
+        assert!(
+            Days::parse("13:00", "", TODAY, DateFormat::Iso).is_err(),
+            "no day"
+        );
+        assert!(Days::parse("2026-11-26T13:00", "", TODAY, DateFormat::Iso).is_err());
         // Until a day begins: not that day.
-        let d = Days::parse("2026-11-30 13:00", "2026-12-04 00:00", TODAY).unwrap();
+        let d = Days::parse(
+            "2026-11-30 13:00",
+            "2026-12-04 00:00",
+            TODAY,
+            DateFormat::Iso,
+        )
+        .unwrap();
         assert_eq!((d.last, d.until), (date(2026, 12, 3), None));
         // An hour the clock skips (2027-03-28 02:00 to 03:00) is none.
-        let d = Days::parse("2027-03-28 02:10", "03:10", TODAY).unwrap();
+        let d = Days::parse("2027-03-28 02:10", "03:10", TODAY, DateFormat::Iso).unwrap();
         assert!(d.span(&prague()).is_none());
     }
 

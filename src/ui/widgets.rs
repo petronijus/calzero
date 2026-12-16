@@ -165,10 +165,13 @@ pub fn dialog(p: &Palette, focus: &FocusHandle) -> Div {
     })
 }
 
+/// A dialog's width.
+pub const DIALOG_PX: f32 = 520.0;
+
 /// A dialog's panel.
 pub fn panel(p: &Palette) -> Div {
     style::raised(div(), p)
-        .w(px(520.0))
+        .w(px(DIALOG_PX))
         .p_3()
         .rounded(px(style::RADIUS_RAISED_PX))
         .flex()

@@ -4571,8 +4571,8 @@ fn settings_change_the_week_the_clock_and_new_events_and_are_stored(cx: &mut Tes
     let mut h = open(cx);
     h.keys("ctrl-,");
     assert!(h.read(|v| v.settings.is_some()));
-    // Week starts on Sunday.
-    h.keys("right");
+    // Week starts on Sunday: the row under the region.
+    h.keys("down right");
     assert_eq!(
         h.read(|v| v.period.week_start()),
         jiff::civil::Weekday::Sunday
@@ -4591,8 +4591,8 @@ fn settings_change_the_week_the_clock_and_new_events_and_are_stored(cx: &mut Tes
         super::style::time(&z)
     });
     assert_eq!(shown, "2:30 pm");
-    // New events last 45 minutes (General's seventh row).
-    h.keys("down down down down down right");
+    // New events last 45 minutes (General's ninth row).
+    h.keys("down down down down down down right");
     assert_eq!(h.read(|v| v.prefs.default_minutes), 45);
     h.keys("escape");
     assert!(h.read(|v| v.settings.is_none()));
@@ -5419,8 +5419,8 @@ fn an_event_named_as_time_off_offers_the_out_of_office(cx: &mut TestAppContext) 
     // Its own hours, in the dialog; nothing is sent by opening it.
     h.keys("shift-o");
     let from = h.cx.update(|_, cx| h.view.read(cx).away_texts_typed(cx));
-    assert_eq!(from[0], "2026-11-18 11:15");
-    assert_eq!(from[1], "2026-11-18 11:45");
+    assert_eq!(from[0], "18 Nov 2026 11:15");
+    assert_eq!(from[1], "18 Nov 2026 11:45");
     assert!(h.read(|v| v.away_offer.is_none()));
     h.keys("escape");
     assert!(h.commands.try_recv().is_err());
@@ -5460,7 +5460,7 @@ fn the_offer_follows_its_event(cx: &mut TestAppContext) {
     h.reload();
     h.keys("shift-o");
     let texts = h.cx.update(|_, cx| h.view.read(cx).away_texts_typed(cx));
-    assert_eq!(texts[..2], ["2026-11-19", "2026-11-20"]);
+    assert_eq!(texts[..2], ["19 Nov 2026", "20 Nov 2026"]);
     h.keys("escape");
     // Deleted, it takes the offer along.
     let w = named(&mut h, "Day off");
@@ -6087,8 +6087,8 @@ fn a_dialog_opened_again_on_its_way_out_is_the_open_one(cx: &mut TestAppContext)
 #[gpui::test]
 fn animations_turn_off_in_the_settings_and_dialogs_go_at_once(cx: &mut TestAppContext) {
     let mut h = open_moving(cx);
-    // General's sixth row.
-    h.keys("ctrl-, down down down down down right");
+    // General's eighth row.
+    h.keys("ctrl-, down down down down down down down right");
     assert!(!h.read(|v| v.prefs.motion));
     h.keys("escape");
     assert!(h.read(|v| v.departures.settings.is_none()));
@@ -7857,7 +7857,7 @@ fn slash_searches_the_settings_and_enter_goes_to_the_row(cx: &mut TestAppContext
     // a row).
     h.cx.simulate_input("links");
     h.keys("enter");
-    assert_eq!(at(&mut h), Some((Section::General, 14, false)));
+    assert_eq!(at(&mut h), Some((Section::General, 16, false)));
     assert_eq!(h.read(|v| v.prefs), Prefs::default(), "nothing changed");
     // By another name, the second of what it found.
     h.keys("ctrl-f");
@@ -7865,7 +7865,7 @@ fn slash_searches_the_settings_and_enter_goes_to_the_row(cx: &mut TestAppContext
     h.keys("down enter");
     assert_eq!(
         at(&mut h),
-        Some((Section::General, 8, false)),
+        Some((Section::General, 10, false)),
         "Meetings end"
     );
     // A row of the Out of office page, after its own rows.
@@ -7901,7 +7901,7 @@ fn the_command_menu_opens_the_settings_at_a_row(cx: &mut TestAppContext) {
     h.keys("enter");
     assert_eq!(
         h.read(|v| v.settings.as_ref().map(|s| (s.section, s.at))),
-        Some((Section::General, 14))
+        Some((Section::General, 16))
     );
     h.keys("escape ctrl-k");
     h.cx.simulate_input("snooze");
@@ -7934,7 +7934,7 @@ fn links_open_in_the_browser_chosen_in_the_settings(cx: &mut TestAppContext) {
     assert_eq!(h.cx.opened_url().as_deref(), Some("https://example.com/a"));
     // General's last row.
     h.keys("ctrl-,");
-    for _ in 0..14 {
+    for _ in 0..16 {
         h.keys("down");
     }
     h.keys("right");
@@ -7951,7 +7951,7 @@ fn links_open_in_the_browser_chosen_in_the_settings(cx: &mut TestAppContext) {
     assert_eq!(h.cx.opened_url().as_deref(), Some("mailto:a@example.com"));
     // Round, back to the system's default, stored as none.
     h.keys("ctrl-,");
-    for _ in 0..14 {
+    for _ in 0..16 {
         h.keys("down");
     }
     h.keys("right escape");
@@ -8189,4 +8189,452 @@ fn the_cards_illustration_is_in_memory_only_while_a_card_shows_it(cx: &mut TestA
     h.cx.run_until_parked();
     assert!(h.read(|v| v.panel.is_none() && v.art_shown.held().is_empty()));
     assert!(!cached(&mut h));
+}
+
+// ── the date format, the calendar of a date field, the emoji of a title ──
+
+/// No write was sent.
+fn unwritten(h: &mut Harness) -> bool {
+    h.writes().is_empty()
+}
+
+/// The one write sent.
+fn next_write_only(h: &mut Harness) -> calzero::sync::poller::Write {
+    let mut sent = h.writes();
+    assert_eq!(sent.len(), 1, "one write");
+    sent.remove(0)
+}
+
+/// What a date field of the form says.
+fn draft_day(h: &mut Harness, last: bool) -> String {
+    h.cx.update(|_, cx| {
+        let v = h.view.read(cx);
+        let d = v.draft.as_ref().expect("the form");
+        d.day_input(last).read(cx).value().to_string()
+    })
+}
+
+/// The days and times the event `id` is shown at.
+fn shown_days(h: &mut Harness, id: &str) -> (String, String) {
+    h.read(|v| {
+        let items = v.shown_items();
+        let o = items.iter().find(|o| o.id == id).expect("shown");
+        match &o.time {
+            calzero::event::EventTime::Timed { start, end, .. } => {
+                let at =
+                    |t: &Timestamp| t.to_zoned(v.zone.clone()).strftime("%F %H:%M").to_string();
+                (at(start), at(end))
+            }
+            calzero::event::EventTime::AllDay { start, end } => {
+                (start.to_string(), end.to_string())
+            }
+        }
+    })
+}
+
+/// The day the open calendar is on.
+fn picked(h: &mut Harness) -> Option<String> {
+    h.read(|v| v.day_pick.as_ref().map(|p| p.at.to_string()))
+}
+
+#[gpui::test]
+fn a_region_changes_dates_everywhere_and_the_open_card_is_rewritten(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("enter");
+    assert_eq!(panel_value(&mut h, |p| &p.day), "16 Nov 2026");
+    // Central Europe, the United Kingdom, the United States.
+    h.keys("ctrl-, right");
+    h.cx.run_until_parked();
+    assert_eq!(panel_value(&mut h, |p| &p.day), "16.11.2026");
+    h.keys("right right");
+    h.cx.run_until_parked();
+    assert_eq!(panel_value(&mut h, |p| &p.day), "11/16/2026");
+    assert_eq!(panel_value(&mut h, |p| &p.start), "9:00 am");
+    h.keys("escape");
+    h.cx.run_until_parked();
+    assert_eq!(h.setting("view.dates").as_deref(), Some("mdy/"));
+    assert_eq!(h.setting("view.week_start").as_deref(), Some("sun"));
+    // Visiting the fields moves nothing; a date typed is month first.
+    h.keys("e d escape e s escape e q escape e d");
+    assert!(unwritten(&mut h), "nothing was typed");
+    retype(&mut h, "11/18");
+    h.keys("enter");
+    assert_eq!(
+        patch_start(&next_write_only(&mut h)),
+        (
+            "2026-11-18T09:00:00+01:00".into(),
+            "2026-11-18T10:00:00+01:00".into()
+        )
+    );
+}
+
+#[gpui::test]
+fn a_new_events_days_are_picked_from_the_keyboard(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    h.keys("c tab");
+    assert_eq!(draft_day(&mut h, false), "18 Nov 2026");
+    assert!(h.cx.debug_bounds("day-pick").is_none(), "only when asked");
+    // ↓ opens it on the field's day; then the arrows walk.
+    h.keys("down");
+    assert_eq!(picked(&mut h).as_deref(), Some("2026-11-18"));
+    assert!(h.cx.debug_bounds("day-pick").is_some());
+    h.keys("down right");
+    assert_eq!(draft_day(&mut h, false), "26 Nov 2026");
+    h.keys("pagedown left up");
+    assert_eq!(draft_day(&mut h, false), "18 Dec 2026");
+    // Esc: as it was, and the form stays.
+    h.keys("escape");
+    assert_eq!(draft_day(&mut h, false), "18 Nov 2026");
+    assert!(h.read(|v| v.draft.is_some() && v.day_pick.is_none()));
+    // Tab takes the day; the length is kept.
+    h.keys("down right right tab");
+    assert!(h.read(|v| v.day_pick.is_none()));
+    assert_eq!(
+        draft_times(&mut h),
+        Some(("2026-11-20 11:15".into(), "2026-11-20 11:45".into()))
+    );
+    // The last day: never before the first; typing moves the calendar.
+    h.keys("tab tab down up up");
+    assert_eq!(picked(&mut h).as_deref(), Some("2026-11-20"));
+    retype(&mut h, "mon");
+    assert_eq!(picked(&mut h).as_deref(), Some("2026-11-23"));
+    h.keys("tab");
+    assert_eq!(
+        draft_times(&mut h),
+        Some(("2026-11-20 11:15".into(), "2026-11-23 11:45".into()))
+    );
+}
+
+#[gpui::test]
+fn enter_in_the_calendar_takes_the_day_only(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    h.keys("c");
+    h.cx.simulate_input("Trip");
+    h.keys("tab down right enter");
+    // It took the day, and the keyboard is still in its field.
+    assert!(h.read(|v| v.draft.is_some()), "the form is open");
+    assert!(unwritten(&mut h));
+    assert_eq!(
+        draft_times(&mut h),
+        Some(("2026-11-19 11:15".into(), "2026-11-19 11:45".into()))
+    );
+    assert_eq!(draft_day(&mut h, false), "19 Nov 2026");
+    h.keys("ctrl-enter");
+    assert_eq!(
+        body(&next_insert(&mut h))["start"]["dateTime"],
+        "2026-11-19T11:15:00"
+    );
+}
+
+#[gpui::test]
+fn days_are_picked_with_the_mouse(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    h.keys("c alt-a");
+    h.cx.run_until_parked();
+    click(&mut h, "draft-last-day");
+    assert!(h.cx.debug_bounds("day-pick").is_some());
+    // A day before the first is not for picking.
+    click(&mut h, "pick-day-2026-11-17");
+    assert!(h.read(|v| v.day_pick.is_some()));
+    click(&mut h, "day-pick-next");
+    click(&mut h, "day-pick-prev");
+    click(&mut h, "pick-day-2026-11-20");
+    assert!(h.read(|v| v.day_pick.is_none()));
+    assert_eq!(
+        draft_times(&mut h),
+        Some(("2026-11-18".into(), "2026-11-21".into()))
+    );
+    // The first day moves them all.
+    click(&mut h, "draft-first-day");
+    click(&mut h, "pick-day-2026-11-24");
+    assert_eq!(
+        draft_times(&mut h),
+        Some(("2026-11-24".into(), "2026-11-27".into()))
+    );
+    // Its button closes it, and so does leaving the field.
+    click(&mut h, "draft-first-day");
+    click(&mut h, "draft-first-day");
+    assert!(h.cx.debug_bounds("day-pick").is_none());
+}
+
+#[gpui::test]
+fn the_cards_last_day_stretches_it_and_no_other_field_shortens_it(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("enter");
+    h.cx.run_until_parked();
+    click(&mut h, "card-last-day");
+    click(&mut h, "pick-day-2026-11-18");
+    assert_eq!(
+        patch_start(&next_write_only(&mut h)),
+        (
+            "2026-11-16T09:00:00+01:00".into(),
+            "2026-11-18T10:00:00+01:00".into()
+        )
+    );
+    h.cx.run_until_parked();
+    assert_eq!(panel_value(&mut h, |p| &p.last), "18 Nov 2026");
+    // Through every field and out: nothing is sent.
+    h.keys("e d escape e s escape e q escape e d escape e t escape");
+    assert!(unwritten(&mut h));
+    // The start alone; the last day stays.
+    h.keys("e s");
+    retype(&mut h, "8:00");
+    h.keys("enter");
+    next_write_only(&mut h);
+    assert_eq!(
+        shown_days(&mut h, "mine"),
+        ("2026-11-16 08:00".into(), "2026-11-18 10:00".into())
+    );
+    // Taken back: the card says so again.
+    h.keys("ctrl-z");
+    h.cx.run_until_parked();
+    assert_eq!(panel_value(&mut h, |p| &p.start), "09:00");
+}
+
+#[gpui::test]
+fn an_all_day_events_end_is_its_last_day(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let cal = h.keys[0];
+    h.store_put(
+        cal,
+        json!({"id": "trip", "summary": "🌴 Trip", "etag": "\"v1\"",
+            "organizer": {"self": true},
+            "start": {"date": "2026-11-17"}, "end": {"date": "2026-11-19"}}),
+    );
+    h.reload();
+    let key = h.read(|v| {
+        let items = v.shown_items();
+        let o = items.iter().find(|o| o.id == "trip").expect("shown");
+        calzero::view::selection::EventKey::of(o)
+    });
+    h.cx.update(|w, cx| h.view.update(cx, |v, cx| v.open_panel(key, w, cx)));
+    h.cx.run_until_parked();
+    assert_eq!(panel_value(&mut h, |p| &p.last), "18 Nov 2026");
+    h.keys("e q");
+    retype(&mut h, "20.11.");
+    h.keys("enter");
+    let w = next_write_only(&mut h);
+    let calzero::sync::poller::WriteOp::Patch { changes, .. } = &w.op else {
+        panic!("a patch")
+    };
+    assert_eq!(changes["end"]["date"], "2026-11-21");
+    // Its emoji stands beside the title; a visit writes nothing.
+    assert_eq!(panel_value(&mut h, |p| &p.title), "Trip");
+    h.keys("e t escape");
+    assert!(unwritten(&mut h));
+}
+
+#[gpui::test]
+fn the_out_of_offices_days_have_the_calendar_too(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    h.keys("shift-o");
+    h.cx.run_until_parked();
+    let texts =
+        |h: &mut Harness| h.cx.update(|_, cx| h.view.read(cx).away_texts_typed(cx))[..2].to_vec();
+    assert_eq!(texts(&mut h), ["18 Nov 2026", "18 Nov 2026"]);
+    h.keys("alt-d down enter");
+    // Enter closed the calendar only; the last day, now before the first,
+    // is the first again.
+    assert!(h.read(|v| v.away.is_some() && v.ask.is_none() && v.day_pick.is_none()));
+    assert_eq!(texts(&mut h), ["25 Nov 2026", ""]);
+    h.keys("tab alt-d right enter");
+    assert_eq!(texts(&mut h), ["25 Nov 2026", "26 Nov 2026"]);
+    // A time beside the day stays.
+    retype(&mut h, "27 nov 13:00");
+    h.keys("alt-d right enter");
+    assert_eq!(texts(&mut h)[1], "28 Nov 2026 13:00");
+    h.keys("alt-d escape");
+    assert!(
+        h.read(|v| v.away.is_some()),
+        "Esc closes the calendar first"
+    );
+}
+
+#[gpui::test]
+fn an_emoji_is_picked_for_a_new_event(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    h.keys("c");
+    h.cx.simulate_input("Alex");
+    h.keys("alt-e");
+    assert!(h.cx.debug_bounds("emoji-pick").is_some());
+    h.cx.simulate_input("birthday");
+    h.keys("enter");
+    assert!(h.read(|v| v.emoji_pick.is_none()));
+    assert_eq!(
+        h.read(|v| v.draft.as_ref().unwrap().emoji.clone())
+            .as_deref(),
+        Some("🎂")
+    );
+    // The keyboard is back in the title.
+    h.cx.simulate_input(" 30");
+    h.keys("enter");
+    assert_eq!(body(&next_insert(&mut h))["summary"], "🎂 Alex 30");
+    h.cx.run_until_parked();
+    assert_eq!(h.setting("emoji.recent").as_deref(), Some("🎂"));
+    // Next time it is the first of them; Backspace takes it off.
+    h.keys("c alt-e enter alt-e backspace");
+    assert_eq!(h.read(|v| v.draft.as_ref().unwrap().emoji.clone()), None);
+    // Esc leaves the form open.
+    h.keys("alt-e escape");
+    assert!(h.read(|v| v.draft.is_some() && v.emoji_pick.is_none()));
+}
+
+#[gpui::test]
+fn an_events_emoji_is_changed_on_its_card(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("e u");
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("emoji-pick").is_some());
+    // The arrows walk the suggested ones.
+    h.keys("right enter");
+    let summary = |w: &calzero::sync::poller::Write| {
+        let calzero::sync::poller::WriteOp::Patch { changes, etag } = &w.op else {
+            panic!("a patch")
+        };
+        assert_eq!(etag.as_deref(), Some("\"v1\""));
+        assert_eq!(w.send, calzero::google::write::SendUpdates::None);
+        changes["summary"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(summary(&next_write_only(&mut h)), "🎉 mine");
+    assert!(unwritten(&mut h), "sent once");
+    h.cx.run_until_parked();
+    assert_eq!(panel_value(&mut h, |p| &p.title), "mine");
+    // Taken back, the button and the title say so.
+    h.keys("ctrl-z");
+    h.cx.run_until_parked();
+    assert_eq!(h.read(|v| v.panel.as_ref().unwrap().emoji.clone()), None);
+    // With the mouse.
+    unwritten(&mut h);
+    click(&mut h, "title-emoji");
+    click(&mut h, "emoji-1-0");
+    assert_eq!(
+        h.read(|v| v.panel.as_ref().unwrap().emoji.clone())
+            .as_deref(),
+        Some("🎉"),
+        "the one used last is first"
+    );
+}
+
+/// Opens the card of the event `id`.
+fn open_card(h: &mut Harness, id: &str) {
+    let key = h.read(|v| {
+        let items = v.shown_items();
+        let o = items.iter().find(|o| o.id == id).expect("shown");
+        calzero::view::selection::EventKey::of(o)
+    });
+    h.cx.update(|w, cx| h.view.update(cx, |v, cx| v.open_panel(key, w, cx)));
+    h.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn another_cards_calendar_never_writes_into_this_one(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let cal = h.keys[0];
+    h.store_put(
+        cal,
+        timed(
+            "other",
+            "2026-11-20T09:00:00+01:00",
+            "2026-11-20T10:00:00+01:00",
+        ),
+    );
+    h.reload();
+    open_card(&mut h, "mine");
+    click(&mut h, "card-first-day");
+    open_card(&mut h, "other");
+    h.keys("e d");
+    assert!(h.cx.debug_bounds("day-pick").is_none());
+    h.keys("escape escape escape");
+    assert!(unwritten(&mut h));
+    assert_eq!(shown_days(&mut h, "other").0, "2026-11-20 09:00".to_owned());
+}
+
+#[gpui::test]
+fn esc_in_the_cards_calendar_keeps_a_move_made_elsewhere(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    open_card(&mut h, "mine");
+    click(&mut h, "card-first-day");
+    let cal = h.keys[0];
+    h.store_put(
+        cal,
+        timed(
+            "mine",
+            "2026-11-19T09:00:00+01:00",
+            "2026-11-19T10:00:00+01:00",
+        ),
+    );
+    h.reload();
+    h.cx.run_until_parked();
+    assert_eq!(panel_value(&mut h, |p| &p.day), "19 Nov 2026");
+    assert_eq!(picked(&mut h).as_deref(), Some("2026-11-19"));
+    h.keys("escape escape");
+    assert!(unwritten(&mut h));
+    // Walked away from it and back with Esc, too.
+    h.keys("e d down right right escape escape");
+    assert!(unwritten(&mut h));
+}
+
+#[gpui::test]
+fn another_window_takes_no_day_walked_over(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    open_card(&mut h, "mine");
+    h.keys("e d down right right");
+    h.cx.deactivate_window();
+    h.cx.run_until_parked();
+    assert!(unwritten(&mut h), "only looked elsewhere");
+    h.activate();
+    assert_eq!(picked(&mut h).as_deref(), Some("2026-11-18"));
+    h.keys("enter");
+    assert_eq!(
+        patch_start(&next_write_only(&mut h)).0,
+        "2026-11-18T09:00:00+01:00"
+    );
+}
+
+#[gpui::test]
+fn a_refused_question_puts_the_card_back(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.activate();
+    let cal = h.keys[0];
+    let mut event = organised(
+        "meeting",
+        "2026-11-19T14:00:00+01:00",
+        "2026-11-19T15:00:00+01:00",
+    );
+    event["attendees"] = json!([
+        {"email": ME, "self": true, "organizer": true, "responseStatus": "accepted"},
+        {"email": "ann@example.com"},
+    ]);
+    h.store_put(cal, event);
+    h.reload();
+    open_card(&mut h, "meeting");
+    h.keys("e u right enter");
+    assert!(h.read(|v| v.ask.is_some()), "guests: asked");
+    h.keys("escape");
+    h.cx.run_until_parked();
+    assert_eq!(h.read(|v| v.panel.as_ref().unwrap().emoji.clone()), None);
+    h.keys("e d down right enter");
+    assert!(h.read(|v| v.ask.is_some()));
+    h.keys("escape");
+    h.cx.run_until_parked();
+    assert_eq!(panel_value(&mut h, |p| &p.day), "19 Nov 2026");
+    assert!(unwritten(&mut h));
 }

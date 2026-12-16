@@ -145,7 +145,7 @@ impl CalendarView {
 
     /// What the field's text says now.
     pub(super) fn quick_reading(&self, text: &str) -> Reading {
-        let parsed = quickadd::parse(text, self.today);
+        let parsed = quickadd::parse(text, self.today, self.prefs.dates);
         let time = draft_time(
             &parsed,
             self.now,
@@ -319,20 +319,20 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
         preview.push(match &r.time {
             Some(DraftTime::Timed { start, end }) if start.date() == end.date() => format!(
                 "{} {}–{}",
-                start.strftime("%a %-d %b"),
+                super::style::day(start.date()),
                 super::style::time(start),
                 super::style::time(end)
             ),
             // An end on another day says which.
             Some(DraftTime::Timed { start, end }) => format!(
                 "{} {} – {} {}",
-                start.strftime("%a %-d %b"),
+                super::style::day(start.date()),
                 super::style::time(start),
-                end.strftime("%a %-d %b"),
+                super::style::day(end.date()),
                 super::style::time(end)
             ),
             Some(DraftTime::AllDay { start, .. }) => {
-                format!("{} · all day", start.strftime("%a %-d %b"))
+                format!("{} · all day", super::style::day(*start))
             }
             None => "a time that does not exist here".into(),
         });

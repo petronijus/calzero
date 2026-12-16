@@ -67,6 +67,11 @@ pub const DESCRIPTION_ROWS_MAX: usize = 10;
 pub const DESCRIPTION_LEADING_REMS: f32 = 1.25;
 /// The description field's padding above and below its text.
 pub const DESCRIPTION_PAD_PX: f32 = 6.0;
+/// A day of the calendar a date is picked from.
+pub const PICK_DAY_PX: f32 = 28.0;
+/// An emoji to pick, and the height of their list.
+pub const PICK_EMOJI_PX: f32 = 32.0;
+pub const EMOJI_LIST_PX: f32 = 224.0;
 /// A calendar's or an event's colour in a list.
 pub const DOT_PX: f32 = 10.0;
 /// The app's own icon where calzero names itself (About).
@@ -75,17 +80,18 @@ pub const APP_ICON_PX: f32 = 40.0;
 pub const LINE_PX: f32 = 16.0;
 
 thread_local! {
-    static LOOK: std::cell::Cell<(Theme, Clock)> =
-        const { std::cell::Cell::new((Theme::Dark, Clock::H24)) };
+    static LOOK: std::cell::Cell<(Theme, Clock, DateFormat)> =
+        const { std::cell::Cell::new((Theme::Dark, Clock::H24, DateFormat::Named)) };
 }
 
 use calzero::view::clock::Clock;
+use calzero::view::dates::DateFormat;
 use calzero::view::prefs::Theme;
 
-/// Applies the theme and clock of the settings to everything drawn next,
+/// Applies the theme, clock and dates of the settings to everything drawn next,
 /// the text fields included.
-pub fn set_look(theme: Theme, clock: Clock, cx: &mut App) {
-    let before = LOOK.with(|l| l.replace((theme, clock)));
+pub fn set_look(theme: Theme, clock: Clock, dates: DateFormat, cx: &mut App) {
+    let before = LOOK.with(|l| l.replace((theme, clock, dates)));
     if before.0 != theme || !cx.has_global::<gpui_kit::component::Theme>() {
         gpui_kit::component::Theme::change(
             match theme {
@@ -98,6 +104,42 @@ pub fn set_look(theme: Theme, clock: Clock, cx: &mut App) {
     }
 }
 
+/// The fonts that draw emoji in colour on Linux, the first one installed.
+/// Named, because without a name an emoji goes to the first font that has
+/// it, and DejaVu Sans has many of them in black. macOS finds its own.
+/// GPUI 0.3.0 still drops a fallback font without an "m", so these take
+/// effect with the first release that has zed-industries/gpui#471.
+const EMOJI_FONTS: &[&str] = if cfg!(target_os = "macos") {
+    &[]
+} else {
+    &[
+        "Noto Color Emoji",
+        "Twemoji",
+        "Twitter Color Emoji",
+        "JoyPixels",
+        "Apple Color Emoji",
+    ]
+};
+
+/// The weight a lone emoji is drawn at. Emoji fonts have one weight, so it
+/// changes no shape; but DejaVu Sans has no medium, so GPUI 0.3.0 passes it
+/// over and the emoji comes out in colour ([`ui_font`] does it once it can).
+pub const EMOJI_WEIGHT: FontWeight = FontWeight::MEDIUM;
+
+/// The font of everything in the window: the theme's, with emoji in colour.
+pub fn ui_font(cx: &App) -> Font {
+    use gpui_kit::component::ActiveTheme as _;
+    thread_local! {
+        static EMOJI: FontFallbacks =
+            FontFallbacks::from_fonts(EMOJI_FONTS.iter().map(|f| (*f).to_owned()).collect());
+    }
+    Font {
+        // The installed family: `.SystemUIFont` resolves without fallbacks.
+        fallbacks: Some(EMOJI.with(Clone::clone)),
+        ..font(cx.theme().font_family.clone())
+    }
+}
+
 /// The time of `z` on the user's clock.
 pub fn time(z: &jiff::Zoned) -> String {
     LOOK.with(|l| l.get().1).of(z)
@@ -106,6 +148,16 @@ pub fn time(z: &jiff::Zoned) -> String {
 /// The clock the user chose.
 pub fn clock() -> Clock {
     LOOK.with(|l| l.get().1)
+}
+
+/// How the user chose to have dates written.
+pub fn dates() -> DateFormat {
+    LOOK.with(|l| l.get().2)
+}
+
+/// `Wed 16 Dec`, in the user's order.
+pub fn day(d: jiff::civil::Date) -> String {
+    dates().short(d)
 }
 
 pub struct Palette {

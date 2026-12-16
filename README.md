@@ -67,7 +67,7 @@ in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/PLAN.md`](docs/PLAN.md).
 | 🗓 **Views** | day, 2–9 days, week, month and an agenda list; hour zoom, hidden weekends and declined events |
 | 👥 **Accounts** | several Google accounts side by side, personal and Workspace, added and removed in the app (`A`) |
 | 🔄 **Sync** | incremental per calendar (`syncToken`), again at once on wake and when the network returns |
-| ✍️ **Create and edit** | click, drag or `C`; every field from the keyboard (`E` chords); drag to move and resize with snapping |
+| ✍️ **Create and edit** | click, drag or `C`; every field from the keyboard (`E` chords), days from a calendar, an emoji for the title; drag to move and resize with snapping |
 | 📝 **Descriptions** | as in Google: bold, italic, underline, links and lists, edited as they look (`Ctrl+B`, `Ctrl+I`, `Ctrl+U`); a click opens a link in the browser you choose |
 | 🔁 **Recurring events** | expanded locally from `RRULE`, `RDATE` and `EXDATE`; an edit asks: this, this and following, or all |
 | 🛡 **Safe writes** | optimistic with visible rollback; each change carries the event's `etag`, a conflict is shown, never overwritten |
@@ -83,7 +83,7 @@ in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/PLAN.md`](docs/PLAN.md).
 | 🧩 **Omarchy bar** | the next meeting in the bar with join and RSVP (`calzero --next`) |
 | 📤 **Export** | selected events as an iCalendar file (`E X`); any event opens in Google Calendar (`O`) |
 | ⬆️ **Updates** | a newer release offered under the toolbar; the macOS app and the tar.gz install it (`Ctrl+Shift+U`, signature checked) and restart into it when you say |
-| ⚙️ **Settings** | week start, clock, theme, the browser links open in, notifications, each calendar's defaults, conferencing (`Ctrl+,`); `/` searches them |
+| ⚙️ **Settings** | region, week start, clock, date format, theme, the browser links open in, notifications, each calendar's defaults, conferencing (`Ctrl+,`); `/` searches them |
 
 **On the way:** push updates (new meetings within seconds instead of at the
 next poll, through a small relay).
@@ -102,7 +102,7 @@ action by name, and the full keymap is `key_bindings` in
 | `T` · `Shift+←` `Shift+→` · `.` | today · previous, next period · go to a date |
 | `C` · `Q` | create an event · quick add in one line |
 | `N` `B` · `Enter` | next, previous event · open it |
-| `E T` `E S` `E D` `E R` | edit the title, start, day, repeat (and more `E` chords) |
+| `E T` `E U` `E S` `E D` `E R` | edit the title, its emoji, start, day, repeat (and more `E` chords) |
 | `E P` · `F` | edit guests · Meet with: find a time with people |
 | `E Y` `E N` `E M` | answer yes, no, maybe (`Shift` adds a note) |
 | `Ctrl+J` · `E J` | join the call · add, swap or remove a call |

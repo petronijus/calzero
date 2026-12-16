@@ -256,13 +256,13 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                     let (a, b) = (start.to_zoned(zone.clone()), end.to_zoned(zone.clone()));
                     format!(
                         "{} {}–{}",
-                        a.strftime("%a %-d %b"),
+                        style::day(a.date()),
                         style::time(&a),
                         style::time(&b)
                     )
                 }
                 EventTime::AllDay { start, .. } => {
-                    format!("{} · all day", start.strftime("%a %-d %b"))
+                    format!("{} · all day", style::day(*start))
                 }
             };
             let series = if o.master_id.is_some() {

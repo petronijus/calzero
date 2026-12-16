@@ -5,6 +5,7 @@
 use jiff::civil::{Date, Weekday};
 
 use super::clock::Clock;
+use super::dates::DateFormat;
 use super::density::{self, Density};
 
 pub const KEY_SHOW_DECLINED: &str = "view.show_declined";
@@ -12,6 +13,7 @@ pub const KEY_HIDDEN_DAYS: &str = "view.hidden_days";
 pub const KEY_SIDEBAR: &str = "view.sidebar";
 pub const KEY_WEEK_START: &str = "view.week_start";
 pub const KEY_CLOCK: &str = "view.clock";
+pub const KEY_DATES: &str = "view.dates";
 pub const KEY_THEME: &str = "view.theme";
 pub const KEY_DEFAULT_MINUTES: &str = "event.default_minutes";
 pub const KEY_START_LATE: &str = "event.meeting_start_late";
@@ -401,6 +403,8 @@ pub struct Prefs {
     /// The first day of a week (Monday or Sunday).
     pub week_start: Weekday,
     pub clock: Clock,
+    /// How dates are written and read.
+    pub dates: DateFormat,
     pub theme: Theme,
     /// How long a new event is when nothing says (one of
     /// [`DEFAULT_LENGTHS`]).
@@ -460,6 +464,7 @@ impl Default for Prefs {
             sidebar: true,
             week_start: Weekday::Monday,
             clock: Clock::H24,
+            dates: DateFormat::default(),
             theme: Theme::Dark,
             default_minutes: 30,
             start_late: 0,
@@ -507,6 +512,9 @@ impl Prefs {
             },
             clock: get(KEY_CLOCK)
                 .map(|s| Clock::from_setting(&s))
+                .unwrap_or_default(),
+            dates: get(KEY_DATES)
+                .map(|s| DateFormat::from_setting(&s))
                 .unwrap_or_default(),
             theme: if get(KEY_THEME).as_deref() == Some("light") {
                 Theme::Light
@@ -569,6 +577,7 @@ impl Prefs {
             sidebar: pick(now.sidebar, before.sidebar, stored.sidebar),
             week_start: pick(now.week_start, before.week_start, stored.week_start),
             clock: pick(now.clock, before.clock, stored.clock),
+            dates: pick(now.dates, before.dates, stored.dates),
             theme: pick(now.theme, before.theme, stored.theme),
             default_minutes: pick(
                 now.default_minutes,
@@ -654,6 +663,7 @@ impl Prefs {
                 .to_owned(),
             ),
             (KEY_CLOCK, self.clock.as_setting().to_owned()),
+            (KEY_DATES, self.dates.as_setting().to_owned()),
             (
                 KEY_THEME,
                 match self.theme {
@@ -812,6 +822,7 @@ mod tests {
             sidebar: false,
             week_start: Weekday::Sunday,
             clock: Clock::H12,
+            dates: DateFormat::DaySlash,
             theme: Theme::Light,
             default_minutes: 45,
             start_late: 5,

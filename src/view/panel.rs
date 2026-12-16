@@ -9,10 +9,12 @@
 
 use jiff::civil::{Date, Time, Weekday};
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ToSpan};
 use serde_json::{Map, Value, json};
 
 use super::calls::{CustomLink, custom_in};
+use super::clock::{Typed, read};
+use super::create::{self, DraftTime, TimeField};
+use super::dates::{DateFormat, Typing};
 use crate::event::EventTime;
 use crate::recurrence::Recurrence;
 
@@ -765,14 +767,14 @@ impl Repeat {
         Repeat::Yearly,
     ];
 
-    pub fn label(self, start: Date) -> String {
+    pub fn label(self, start: Date, dates: DateFormat) -> String {
         match self {
             Repeat::Never => "Does not repeat".into(),
             Repeat::Daily => "Every day".into(),
             Repeat::Weekly => format!("Every week on {}", start.strftime("%A")),
             Repeat::Weekdays => "Every weekday (Monday to Friday)".into(),
             Repeat::Monthly => format!("Every month on day {}", start.day()),
-            Repeat::Yearly => format!("Every year on {}", start.strftime("%-d %B")),
+            Repeat::Yearly => format!("Every year on {}", dates.day_month_long(start)),
         }
     }
 
@@ -833,74 +835,89 @@ pub fn recurrence_from(text: &str) -> Option<Vec<String>> {
     Some(lines)
 }
 
-/// The event's time with its day, start and end typed in the panel: a
-/// date (`2026-11-17`), times `HH:MM` on the wall clock of `zone`. An end
-/// at or before the start is on the next day. `None` when one does not
-/// read.
-pub fn time_from(
-    day: &str,
-    start: &str,
-    end: &str,
-    zone: &TimeZone,
-    time: &EventTime,
-    clock: super::clock::Clock,
-) -> Option<EventTime> {
-    use super::clock::{Typed, read};
-    let day: Date = day.trim().parse().ok()?;
+/// `time` as a new event's, on the wall clock of `zone`.
+fn as_draft(time: &EventTime, zone: &TimeZone) -> DraftTime {
     match time {
-        EventTime::Timed {
-            start: was,
-            start_zone,
-            end_zone,
-            ..
-        } => {
-            // On the 12-hour clock "5" is in the half of the day the start
-            // was in, and an end the first "5" after the start.
-            let start: Time = match read(start, clock)? {
-                Typed::Exact(t) => t,
-                Typed::Either { am, pm } => {
-                    if was.to_zoned(zone.clone()).hour() >= 12 {
-                        pm
-                    } else {
-                        am
-                    }
-                }
-            };
-            let end: Time = match read(end, clock)? {
-                Typed::Exact(t) => t,
-                Typed::Either { am, pm } => {
-                    if am > start {
-                        am
-                    } else if pm > start {
-                        pm
-                    } else {
-                        am
-                    }
-                }
-            };
-            let at = |d: Date, t: Time| -> Option<Timestamp> {
-                Some(d.to_datetime(t).to_zoned(zone.clone()).ok()?.timestamp())
-            };
-            let s = at(day, start)?;
-            let mut e = at(day, end)?;
-            if e <= s {
-                e = at(day.tomorrow().ok()?, end)?;
-            }
-            Some(EventTime::Timed {
-                start: s,
-                end: e,
-                start_zone: start_zone.clone(),
-                end_zone: end_zone.clone(),
-            })
-        }
-        EventTime::AllDay { start, end } => {
-            let days = start.until(*end).ok()?.get_days();
-            Some(EventTime::AllDay {
-                start: day,
-                end: day.checked_add(i64::from(days.max(1)).days()).ok()?,
-            })
-        }
+        EventTime::Timed { start, end, .. } => DraftTime::Timed {
+            start: start.to_zoned(zone.clone()),
+            end: end.to_zoned(zone.clone()),
+        },
+        EventTime::AllDay { start, end } => DraftTime::AllDay {
+            start: *start,
+            end: *end,
+        },
     }
+}
+
+/// What the panel's time fields show for `time` in `zone`: its day, start,
+/// end and last day, as the form of a new event has them.
+pub fn time_texts(time: &EventTime, zone: &TimeZone, typing: Typing) -> [String; 4] {
+    create::time_texts(&as_draft(time, zone), zone, typing)
+}
+
+/// `time` with `text` typed in the panel's `field`, on the wall clock of
+/// `zone`. A new day moves the event, its length kept; a new start, end or
+/// last day leaves the others where they are (a start keeps the end, unlike
+/// the form of a new event). An end not after the start is on the next day.
+/// `None` when the text does not read or the event would end before it
+/// starts.
+pub fn retimed(
+    time: &EventTime,
+    field: TimeField,
+    text: &str,
+    zone: &TimeZone,
+    typing: Typing,
+) -> Option<EventTime> {
+    let next = match (field, as_draft(time, zone)) {
+        (TimeField::Start, DraftTime::Timed { start: s, end: e }) => {
+            let at = |d: Date, t: Time| d.to_datetime(t).to_zoned(zone.clone()).ok();
+            // On the 12-hour clock "5" is in the half of the day the start
+            // was in.
+            let to = match read(text, typing.clock)? {
+                Typed::Exact(t) => t,
+                Typed::Either { am, pm } => {
+                    if s.hour() >= 12 {
+                        pm
+                    } else {
+                        am
+                    }
+                }
+            };
+            let start = at(s.date(), to)?;
+            // Over midnight only as long as its end is before the start.
+            let overnight =
+                e.date() == s.date().tomorrow().ok()? && e.duration_since(&s).as_hours() < 24;
+            let mut end = if overnight {
+                at(s.date(), e.time())?
+            } else {
+                e
+            };
+            if end <= start {
+                end = at(s.date().tomorrow().ok()?, end.time())?;
+            }
+            DraftTime::Timed { start, end }
+        }
+        (field, draft) => create::typed(&draft, field, text, zone, typing, false)?,
+    };
+    Some(match (next, time) {
+        (
+            DraftTime::Timed { start, end },
+            EventTime::Timed {
+                start_zone,
+                end_zone,
+                ..
+            },
+        ) => EventTime::Timed {
+            start: start.timestamp(),
+            end: end.timestamp(),
+            start_zone: start_zone.clone(),
+            end_zone: end_zone.clone(),
+        },
+        (DraftTime::AllDay { start, end }, EventTime::AllDay { .. }) => {
+            EventTime::AllDay { start, end }
+        }
+        _ => return None,
+    })
 }
 
 /// The same instants in `zone` (an IANA name): the event keeps its time
@@ -936,6 +953,7 @@ fn same_email(a: &Value, email: &str) -> bool {
 mod tests {
     use super::*;
     use crate::view::clock::Clock;
+
     use jiff::civil::date;
 
     #[test]
@@ -1114,7 +1132,10 @@ mod tests {
             Repeat::Monthly.lines(tue),
             ["RRULE:FREQ=MONTHLY;BYMONTHDAY=17"]
         );
-        assert_eq!(Repeat::Yearly.label(tue), "Every year on 17 November");
+        assert_eq!(
+            Repeat::Yearly.label(tue, DateFormat::Named),
+            "Every year on 17 November"
+        );
         assert_eq!(Repeat::Never.lines(tue), Vec::<String>::new());
         assert_eq!(
             recurrence_from("FREQ=WEEKLY;INTERVAL=2\nEXDATE;VALUE=DATE:20261201"),
@@ -1142,19 +1163,51 @@ mod tests {
             start_zone: Some("Europe/Prague".into()),
             end_zone: None,
         };
+        let typing = |clock| Typing {
+            clock,
+            dates: DateFormat::Dots,
+            today: day,
+        };
+        let go = |t: &EventTime, f, s: &str| retimed(t, f, s, &z, typing(Clock::H24));
+        let span = |t: Option<EventTime>| match t {
+            Some(EventTime::Timed { start, end, .. }) => (start, end),
+            t => panic!("{t:?}"),
+        };
         assert_eq!(
-            time_from("2026-11-18", "22:30", "01:00", &z, &t, Clock::H24),
-            Some(EventTime::Timed {
+            time_texts(&t, &z, typing(Clock::H24)),
+            ["17.11.2026", "09:00", "10:00", "17.11.2026"]
+        );
+        let moved = go(&t, TimeField::Day, "18.11.").unwrap();
+        let late = go(&moved, TimeField::Start, "22:30").unwrap();
+        assert_eq!(
+            late,
+            EventTime::Timed {
                 start: at(date(2026, 11, 18), 22, 30),
-                end: at(date(2026, 11, 19), 1, 0),
+                end: at(date(2026, 11, 19), 10, 0),
                 start_zone: Some("Europe/Prague".into()),
                 end_zone: None,
-            }),
+            },
             "an end before the start is the next day"
         );
         assert_eq!(
-            time_from("tomorrow", "9:00", "10:00", &z, &t, Clock::H24),
-            None
+            span(go(&late, TimeField::Start, "8:00")),
+            (at(date(2026, 11, 18), 8, 0), at(date(2026, 11, 18), 10, 0)),
+            "and back"
+        );
+        assert_eq!(go(&t, TimeField::Start, "soon"), None);
+        assert_eq!(go(&t, TimeField::Day, "someday"), None);
+        assert_eq!(go(&t, TimeField::LastDay, "16.11.2026"), None);
+        // Over several days: no field shortens it but the last day.
+        let days = go(&t, TimeField::LastDay, "20.11.").unwrap();
+        let friday = date(2026, 11, 20);
+        assert_eq!(span(Some(days.clone())), (at(day, 9, 0), at(friday, 10, 0)));
+        assert_eq!(
+            span(go(&days, TimeField::Start, "11:00")),
+            (at(day, 11, 0), at(friday, 10, 0))
+        );
+        assert_eq!(
+            span(go(&days, TimeField::End, "08:00")),
+            (at(day, 9, 0), at(friday, 8, 0))
         );
         // On the 12-hour clock: an afternoon meeting's end typed as "5" is
         // 17:00, not 05:00 the next morning.
@@ -1164,28 +1217,26 @@ mod tests {
             start_zone: Some("Europe/Prague".into()),
             end_zone: None,
         };
-        let EventTime::Timed { start, end, .. } =
-            time_from("2026-11-17", "2:30 pm", "5", &z, &afternoon, Clock::H12).unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!((start, end), (at(day, 14, 30), at(day, 17, 0)));
+        let go12 = |f, s: &str| span(retimed(&afternoon, f, s, &z, typing(Clock::H12)));
+        assert_eq!(go12(TimeField::End, "5"), (at(day, 14, 30), at(day, 17, 0)));
         // A bare start keeps the half of the day it was in.
-        let EventTime::Timed { start, .. } =
-            time_from("2026-11-17", "3", "4", &z, &afternoon, Clock::H12).unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(start, at(day, 15, 0));
+        assert_eq!(go12(TimeField::Start, "3").0, at(day, 15, 0));
         let all_day = EventTime::AllDay {
             start: day,
             end: date(2026, 11, 19),
         };
         assert_eq!(
-            time_from("2026-12-01", "", "", &z, &all_day, Clock::H24),
+            go(&all_day, TimeField::Day, "1.12."),
             Some(EventTime::AllDay {
                 start: date(2026, 12, 1),
                 end: date(2026, 12, 3)
+            })
+        );
+        assert_eq!(
+            go(&all_day, TimeField::LastDay, "20.11."),
+            Some(EventTime::AllDay {
+                start: day,
+                end: date(2026, 11, 21)
             })
         );
         let EventTime::Timed {

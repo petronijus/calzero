@@ -8,15 +8,16 @@
 //! The switches have keys of their own, from any field: `Alt+A` all day,
 //! `Alt+R` repeat, `Alt+C` calendar, `Alt+K` colour, `Alt+J` the call
 //! (Google Meet, Microsoft Teams, none), `Alt+B` busy or free, `Alt+V`
-//! visibility, `Alt+X` takes the last guest out again, `Alt+D` the last
+//! visibility, `Alt+E` the emoji, `Alt+X` takes the last guest out again, `Alt+D` the last
 //! attached file. `Alt+L` brings back the last one dropped, or the last one
 //! Google did not take.
 
 use calzero::people::Found;
 use calzero::store::CalendarKey;
-use calzero::view::clock::Clock;
 use calzero::view::create::{self, Call, DraftTime, Extras, TimeField};
+use calzero::view::dates::Typing;
 use calzero::view::description;
+use calzero::view::emoji;
 use calzero::view::panel::{
     EVENT_COLORS, Repeat, Visibility, duration_label, event_color, is_drive_link,
 };
@@ -29,11 +30,16 @@ use jiff::tz::TimeZone;
 
 use super::NEW_EVENT_CONTEXT;
 use super::calendar::CalendarView;
+use super::daypick::{self, DayField};
+use super::emojipick::{self, TitleOf};
 use super::panel::{chip, icon, line, section};
 use super::people::SearchFor;
 use super::rich::{RichField, RichFieldEvent};
 use super::style::{self, palette};
 use super::widgets;
+
+/// A date field's width.
+const DAY_PX: f32 = 136.0;
 
 /// The key context around the form's guest field.
 pub const DRAFT_GUEST_CONTEXT: &str = "DraftGuest";
@@ -101,8 +107,9 @@ pub enum DraftSwitch {
 pub struct Draft {
     pub time: DraftTime,
     pub calendar: CalendarKey,
-    /// The title.
+    /// The title, and the emoji it starts with.
     pub input: Entity<InputState>,
+    pub emoji: Option<String>,
     /// The day, the start, the end and the last day, as typed.
     times: [Entity<InputState>; 4],
     pub guest: Entity<InputState>,
@@ -136,10 +143,10 @@ pub struct Draft {
     trimmed: bool,
     /// The user typed the day it ends on.
     last_day_set: bool,
-    /// What the time fields were last filled with, and the zone and clock
-    /// that is in.
+    /// What the time fields were last filled with, and the zone, clock and
+    /// date format that is in.
     filled: [String; 4],
-    filled_in: (TimeZone, Clock),
+    filled_in: (TimeZone, Typing),
     pub focus: FocusHandle,
     /// Where the keyboard returns when it closes.
     pub back: FocusHandle,
@@ -163,6 +170,16 @@ impl Draft {
         }
     }
 
+    /// The title as Google gets it, its emoji first.
+    pub fn title(&self, cx: &App) -> String {
+        emoji::join(self.emoji.as_deref(), self.input.read(cx).value().trim())
+    }
+
+    /// The field of the day it starts on, or of the last.
+    pub fn day_input(&self, last: bool) -> Entity<InputState> {
+        self.times[if last { 3 } else { 0 }].clone()
+    }
+
     /// The day it starts on.
     pub fn first_day(&self) -> Date {
         match &self.time {
@@ -175,6 +192,7 @@ impl Draft {
     pub fn has_content(&self, cx: &App) -> bool {
         let text = |s: &Entity<InputState>| !s.read(cx).value().trim().is_empty();
         !self.guests.is_empty()
+            || self.emoji.is_some()
             || !self.links.is_empty()
             || text(&self.link)
             || text(&self.input)
@@ -200,6 +218,7 @@ impl Draft {
             time: self.time.clone(),
             calendar: self.calendar,
             input: self.input.clone(),
+            emoji: self.emoji.clone(),
             times: self.times.clone(),
             guest: self.guest.clone(),
             location: self.location.clone(),
@@ -259,9 +278,9 @@ impl CalendarView {
             cx.new(|cx| InputState::new(window, cx).placeholder(hint))
         };
         let title = input("Title", window, cx);
-        let times =
-            ["2026-11-17", "09:00", "10:00", "2026-11-17"].map(|hint| input(hint, window, cx));
-        let filled = create::time_texts(&time, &self.zone, self.prefs.clock);
+        let times = ["Day", "09:00", "10:00", "Last day"].map(|hint| input(hint, window, cx));
+        let typing = self.typing();
+        let filled = create::time_texts(&time, &self.zone, typing);
         for (state, text) in times.iter().zip(filled.clone()) {
             state.update(cx, |s, cx| s.set_value(text, window, cx));
         }
@@ -305,6 +324,7 @@ impl CalendarView {
             time,
             calendar,
             input: title,
+            emoji: None,
             times,
             guest,
             location,
@@ -327,7 +347,7 @@ impl CalendarView {
             trimmed,
             last_day_set: false,
             filled,
-            filled_in: (self.zone.clone(), self.prefs.clock),
+            filled_in: (self.zone.clone(), typing),
             focus,
             back,
             subscriptions,
@@ -358,6 +378,8 @@ impl CalendarView {
                         self.people_typed(SearchFor::Draft, &text, except, cx);
                     }
                     DraftField::Location => self.location_typed(cx),
+                    DraftField::Day => self.day_typed(DayField::DraftFirst, cx),
+                    DraftField::LastDay => self.day_typed(DayField::DraftLast, cx),
                     _ => {}
                 }
                 cx.notify();
@@ -402,6 +424,11 @@ impl CalendarView {
                     }
                 }
                 f if f.time().is_some() => {
+                    match f {
+                        DraftField::Day => self.day_left(DayField::DraftFirst, window),
+                        DraftField::LastDay => self.day_left(DayField::DraftLast, window),
+                        _ => {}
+                    }
                     self.draft_commit_times(window, cx);
                 }
                 _ => {}
@@ -428,11 +455,11 @@ impl CalendarView {
     /// The time fields show the draft's time, on the views' clock and
     /// zone; those in `keep` (they do not read) stay as typed.
     fn draft_show_times(&mut self, keep: [bool; 4], window: &mut Window, cx: &mut Context<Self>) {
-        let (zone, clock) = (self.zone.clone(), self.prefs.clock);
+        let (zone, typing) = (self.zone.clone(), self.typing());
         let Some(d) = &mut self.draft else {
             return;
         };
-        let texts = create::time_texts(&d.time, &zone, clock);
+        let texts = create::time_texts(&d.time, &zone, typing);
         for (i, text) in texts.into_iter().enumerate() {
             if !keep[i] && d.times[i].read(cx).value().as_ref() != text.as_str() {
                 let shown = text.clone();
@@ -440,14 +467,18 @@ impl CalendarView {
             }
             d.filled[i] = text;
         }
-        d.filled_in = (zone, clock);
+        d.filled_in = (zone, typing);
     }
 
-    /// The fields show another zone or clock than the views now have.
+    /// The fields show another zone, clock or date format than the views
+    /// now have.
     pub(super) fn draft_times_stale(&self) -> bool {
-        self.draft
-            .as_ref()
-            .is_some_and(|d| d.filled_in.0 != self.zone || d.filled_in.1 != self.prefs.clock)
+        self.draft.as_ref().is_some_and(|d| {
+            let (zone, typing) = &d.filled_in;
+            *zone != self.zone
+                || typing.clock != self.prefs.clock
+                || typing.dates != self.prefs.dates
+        })
     }
 
     /// What was typed in the time fields becomes the draft's time, read in
@@ -459,10 +490,12 @@ impl CalendarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let today = self.today;
         let Some(d) = &mut self.draft else {
             return true;
         };
-        let (zone, clock) = d.filled_in.clone();
+        let (zone, mut typing) = d.filled_in.clone();
+        typing.today = today;
         let all_day = matches!(d.time, DraftTime::AllDay { .. });
         let mut unread = [false; 4];
         let mut error = None;
@@ -481,7 +514,7 @@ impl CalendarView {
             if text == d.filled[i] {
                 continue;
             }
-            match create::typed(&d.time, field, &text, &zone, clock, d.last_day_set) {
+            match create::typed(&d.time, field, &text, &zone, typing, d.last_day_set) {
                 Some(next) => {
                     d.time = next;
                     d.timed = true;
@@ -490,10 +523,13 @@ impl CalendarView {
                 None => {
                     unread[i] = true;
                     error = error.or(Some(match field {
-                        TimeField::Day => format!("“{text}” is not a day: 2026-11-17"),
-                        TimeField::LastDay => {
-                            format!("“{text}” is not a day (2026-11-17) after the start")
+                        TimeField::Day => {
+                            format!("“{text}” is not a day: {}, fri", typing.dates.write(today))
                         }
+                        TimeField::LastDay => format!(
+                            "“{text}” is not a day ({}, fri) after the start",
+                            typing.dates.write(today)
+                        ),
                         _ => format!("“{text}” is not a time: 09:30 or 9:30 am"),
                     }));
                 }
@@ -869,7 +905,10 @@ impl CalendarView {
                 .collect(),
             DraftList::Repeat => {
                 let day = self.draft.as_ref().map_or(self.today, Draft::first_day);
-                Repeat::ALL.iter().map(|r| (r.label(day), None)).collect()
+                Repeat::ALL
+                    .iter()
+                    .map(|r| (r.label(day, self.prefs.dates), None))
+                    .collect()
             }
         }
     }
@@ -1030,7 +1069,12 @@ pub fn panel(
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(div().w(px(104.0)).child(Input::new(&d.times[0])))
+                .child(div().w(px(DAY_PX)).children(daypick::field(
+                    view,
+                    DayField::DraftFirst,
+                    window,
+                    cx,
+                )))
                 .when(!all_day, |e| {
                     e.child(div().w(px(76.0)).child(Input::new(&d.times[1])))
                 })
@@ -1038,9 +1082,22 @@ pub fn panel(
                 .when(!all_day, |e| {
                     e.child(div().w(px(76.0)).child(Input::new(&d.times[2])))
                 })
-                .child(div().w(px(104.0)).child(Input::new(&d.times[3])))
-                .child(div().text_color(p.muted).child(length)),
+                .child(div().w(px(DAY_PX)).children(daypick::field(
+                    view,
+                    DayField::DraftLast,
+                    window,
+                    cx,
+                ))),
         ))
+        .children(
+            daypick::calendar(
+                view,
+                [DayField::DraftFirst, DayField::DraftLast],
+                window,
+                cx,
+            )
+            .map(|c| c.ml(px(26.0))),
+        )
         .children(zone.map(|z| line(&p, "globe", "", div().text_color(p.muted).child(z))))
         .child(line(
             &p,
@@ -1048,16 +1105,21 @@ pub fn panel(
             "Alt+R · Alt+A",
             div()
                 .flex()
+                .items_center()
                 .gap_1()
-                .child(chip(&p, d.repeat.label(d.first_day()), cx, |v, w, cx| {
-                    v.draft_open_list(DraftList::Repeat, w, cx)
-                }))
+                .child(chip(
+                    &p,
+                    d.repeat.label(d.first_day(), view.prefs.dates),
+                    cx,
+                    |v, w, cx| v.draft_open_list(DraftList::Repeat, w, cx),
+                ))
                 .child(chip(
                     &p,
                     if all_day { "Make it timed" } else { "All day" }.into(),
                     cx,
                     |v, w, cx| v.adjust_draft(super::create::Adjust::AllDay, w, cx),
-                )),
+                ))
+                .child(div().ml_1().text_color(p.muted).child(length)),
         ))
         .children(repeat_list);
 
@@ -1272,12 +1334,8 @@ pub fn panel(
                             .flex()
                             .flex_col()
                             .gap_3()
-                            .child(
-                                div()
-                                    .text_size(px(style::TEXT_TITLE_PX))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(Input::new(&d.input)),
-                            )
+                            .children(emojipick::title(view, TitleOf::Draft, window, cx))
+                            .children(emojipick::picker(view, TitleOf::Draft, window, cx))
                             .child(when)
                             .child(people)
                             .child(what)
@@ -1298,7 +1356,9 @@ pub fn panel(
                                     .min_w_0()
                                     .text_size(px(style::TEXT_HINT_PX))
                                     .text_color(p.muted)
-                                    .child("Tab fields · Alt+↑/↓ move · Ctrl+↑/↓ length"),
+                                    .child(
+                                        "Tab fields · Alt+E emoji · Alt+↑/↓ move · Ctrl+↑/↓ length",
+                                    ),
                             )
                             .when(view.last_draft.is_some(), |e| {
                                 e.child(widgets::button(

@@ -239,7 +239,7 @@ fn week_row(
 /// "1 Dec" on the first of a month, else the day's number.
 fn day_label(d: Date) -> String {
     if d.day() == 1 {
-        d.strftime("%-d %b").to_string()
+        super::style::dates().day_month(d)
     } else {
         d.day().to_string()
     }

@@ -48,8 +48,9 @@ pub fn render(view: &mut CalendarView, cx: &mut Context<CalendarView>) -> impl I
                 .text_color(if today { p.today } else { p.muted })
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(format!(
-                    "{}{}",
-                    day.strftime("%A %-d %B"),
+                    "{} {}{}",
+                    day.strftime("%A"),
+                    style::dates().day_month_long(day),
                     if today { " · today" } else { "" }
                 )),
         );
@@ -66,7 +67,11 @@ pub fn render(view: &mut CalendarView, cx: &mut Context<CalendarView>) -> impl I
                         if z.date() == day {
                             super::style::time(z)
                         } else {
-                            format!("{} {}", z.strftime("%-d %b"), super::style::time(z))
+                            format!(
+                                "{} {}",
+                                style::dates().day_month(z.date()),
+                                super::style::time(z)
+                            )
                         }
                     };
                     format!("{}–{}", at(&a), at(&b))

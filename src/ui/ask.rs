@@ -310,16 +310,16 @@ impl CalendarView {
                 if a.date() == b.date() {
                     format!(
                         "{} {}–{}",
-                        a.strftime("%a %-d %b"),
+                        style::day(a.date()),
                         style::time(&a),
                         style::time(&b)
                     )
                 } else {
                     format!(
                         "{} {} – {} {}",
-                        a.strftime("%a %-d %b"),
+                        style::day(a.date()),
                         style::time(&a),
-                        b.strftime("%a %-d %b"),
+                        style::day(b.date()),
                         style::time(&b)
                     )
                 }
@@ -327,13 +327,9 @@ impl CalendarView {
             calzero::event::EventTime::AllDay { start, end } => {
                 let last = end.yesterday().unwrap_or(*start);
                 if last > *start {
-                    format!(
-                        "{} – {} · all day",
-                        start.strftime("%a %-d %b"),
-                        last.strftime("%a %-d %b")
-                    )
+                    format!("{} – {} · all day", style::day(*start), style::day(last))
                 } else {
-                    format!("{} · all day", start.strftime("%a %-d %b"))
+                    format!("{} · all day", style::day(*start))
                 }
             }
         };
@@ -574,6 +570,9 @@ impl CalendarView {
             self.depart(|d| &mut d.ask, ask, cx);
             if invite {
                 self.draft_answered(false, window, cx);
+            } else {
+                // The card shows the event again, not what was refused.
+                self.panel_refill(true, window, cx);
             }
             cx.notify();
         }

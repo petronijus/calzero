@@ -82,6 +82,12 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
             Box::new(OpenEvent),
         ),
         ("Event", "Edit the title", "rename", Box::new(EditTitle)),
+        (
+            "Event",
+            "Pick the emoji…",
+            "icon smiley symbol title",
+            Box::new(EditEmoji),
+        ),
         ("Event", "Edit the day", "date", Box::new(EditDay)),
         ("Event", "Edit the start", "time", Box::new(EditStart)),
         ("Event", "Edit the end", "time", Box::new(EditEnd)),

@@ -15,9 +15,11 @@ mod commands;
 mod control;
 mod create;
 mod data;
+mod daypick;
 mod draft;
 mod drag;
 mod edit;
+mod emojipick;
 mod export;
 mod inbox;
 mod links;
@@ -197,6 +199,7 @@ actions!(
         PanelEnter,
         JoinCall,
         EditTitle,
+        EditEmoji,
         EditDay,
         EditStart,
         EditEnd,
@@ -221,6 +224,21 @@ actions!(
         PlaceUp,
         PlaceDown,
         PlaceEscape,
+        DayUp,
+        DayDown,
+        DayLeft,
+        DayRight,
+        DayMonthBack,
+        DayMonthOn,
+        DayTake,
+        DayEscape,
+        PickEmoji,
+        EmojiLeft,
+        EmojiRight,
+        EmojiUp,
+        EmojiDown,
+        EmojiRemove,
+        EmojiEscape,
         AnswerYesNote,
         AnswerNoNote,
         AnswerMaybeNote,
@@ -330,6 +348,8 @@ fn key_bindings() -> Vec<KeyBinding> {
     let draft_field = Some("NewEvent > Input");
     let draft_keys = Some("NewEvent && !Input");
     let draft_guest = Some("DraftGuest > Input");
+    let day_pick = Some("DayPick > Input");
+    let emoji = Some("EmojiPick > Input");
     let menu = Some(menu::MENU_CONTEXT);
     let settings = Some(settings::SETTINGS_CONTEXT);
     // The dialog's own keys, never while its field takes text.
@@ -458,6 +478,8 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", OpenEvent, grid),
         KeyBinding::new("e t", EditTitle, grid),
         KeyBinding::new("e t", EditTitle, panel_keys),
+        KeyBinding::new("e u", EditEmoji, grid),
+        KeyBinding::new("e u", EditEmoji, panel_keys),
         KeyBinding::new("e d", EditDay, grid),
         KeyBinding::new("e d", EditDay, panel_keys),
         KeyBinding::new("e s", EditStart, grid),
@@ -702,6 +724,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         // them), and what acts on a selected event acts on the card's.
         // After the chords: the menus name the first binding.
         KeyBinding::new("t", EditTitle, card_keys),
+        KeyBinding::new("u", EditEmoji, card_keys),
         KeyBinding::new("d", EditDay, card_keys),
         KeyBinding::new("s", EditStart, card_keys),
         KeyBinding::new("q", EditEnd, card_keys),
@@ -746,6 +769,30 @@ fn key_bindings() -> Vec<KeyBinding> {
         // A list open in the card steps as the other lists do.
         KeyBinding::new("j", PanelDown, card_list),
         KeyBinding::new("k", PanelUp, card_list),
+        // The calendar of a date field, the field keeping the keyboard
+        // (`daypick.rs`): before the keys of what the field is in. `←` and
+        // `→` are the text's until the calendar was walked in.
+        KeyBinding::new("down", DayDown, Some("DayField > Input")),
+        KeyBinding::new("alt-d", DayDown, away_field),
+        KeyBinding::new("up", DayUp, day_pick),
+        KeyBinding::new("down", DayDown, day_pick),
+        KeyBinding::new("pageup", DayMonthBack, day_pick),
+        KeyBinding::new("pagedown", DayMonthOn, day_pick),
+        KeyBinding::new("enter", DayTake, day_pick),
+        KeyBinding::new("escape", DayEscape, day_pick),
+        KeyBinding::new("left", DayLeft, Some("DayWalk > Input")),
+        KeyBinding::new("right", DayRight, Some("DayWalk > Input")),
+        // The emoji of a title: from anywhere in the form of a new event,
+        // from the card's title; and its picker.
+        KeyBinding::new("alt-e", PickEmoji, Some(NEW_EVENT_CONTEXT)),
+        KeyBinding::new("alt-e", PickEmoji, Some("EventTitle > Input")),
+        KeyBinding::new("alt-e", EmojiEscape, emoji),
+        KeyBinding::new("left", EmojiLeft, emoji),
+        KeyBinding::new("right", EmojiRight, emoji),
+        KeyBinding::new("up", EmojiUp, emoji),
+        KeyBinding::new("down", EmojiDown, emoji),
+        KeyBinding::new("backspace", EmojiRemove, emoji),
+        KeyBinding::new("escape", EmojiEscape, emoji),
         KeyBinding::new("ctrl-q", Quit, None),
     ];
     // The description's marks, in its own context.

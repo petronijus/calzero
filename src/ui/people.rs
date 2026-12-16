@@ -1535,7 +1535,7 @@ pub fn render_side(view: &CalendarView, cx: &mut Context<CalendarView>) -> Optio
             let end = slot.end.to_zoned(zone.clone());
             let when = format!(
                 "{} {}–{}",
-                start.strftime("%a %-d %b"),
+                super::style::day(start.date()),
                 super::style::time(&start),
                 super::style::time(&end)
             );

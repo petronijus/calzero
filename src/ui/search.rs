@@ -260,13 +260,13 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                     let (a, b) = (start.to_zoned(zone.clone()), end.to_zoned(zone.clone()));
                     format!(
                         "{} {}–{}",
-                        a.strftime("%a %-d %b %Y"),
+                        super::style::dates().short_year(a.date()),
                         super::style::time(&a),
                         super::style::time(&b)
                     )
                 }
                 EventTime::AllDay { start, .. } => {
-                    format!("{} · all day", start.strftime("%a %-d %b %Y"))
+                    format!("{} · all day", super::style::dates().short_year(*start))
                 }
             };
             list = list.child(

@@ -16,6 +16,8 @@
 
 use jiff::civil::{Date, Time, Weekday};
 
+use super::dates::DateFormat;
+
 /// What a quick-add text says.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct QuickAdd {
@@ -36,7 +38,7 @@ pub struct QuickAdd {
 }
 
 /// Reads `text` against `today`.
-pub fn parse(text: &str, today: Date) -> QuickAdd {
+pub fn parse(text: &str, today: Date, dates: DateFormat) -> QuickAdd {
     let tokens: Vec<&str> = text.split_whitespace().collect();
     let lower: Vec<String> = tokens.iter().map(|t| t.to_lowercase()).collect();
     let mut used = vec![false; tokens.len()];
@@ -197,12 +199,17 @@ pub fn parse(text: &str, today: Date) -> QuickAdd {
             if len == 1 && is_month(&words[0]) {
                 continue;
             }
+            // `24/7` and `1/2` are title words: slashes are a date only
+            // with the year.
+            if words.iter().any(|w| w.matches('/').count() == 1) {
+                continue;
+            }
             let mut at = i;
             // `on fri`, `next mon`.
             if i > 0 && lower[i - 1] == "on" && !used[i - 1] {
                 at = i - 1;
             }
-            if let Some(d) = super::goto::parse(&words.join(" "), today) {
+            if let Some(d) = super::goto::parse(&words.join(" "), today, dates) {
                 q.day = Some(d);
                 q.day_typed = true;
                 for u in &mut used[at..i + len] {
@@ -479,7 +486,7 @@ mod tests {
 
     #[test]
     fn lunch_tomorrow_at_noon() {
-        let q = parse("Lunch tomorrow 12", TODAY);
+        let q = parse("Lunch tomorrow 12", TODAY, DateFormat::Named);
         assert_eq!(q.title, "Lunch");
         assert_eq!(q.day, Some(date(2026, 11, 18)));
         assert_eq!(q.start, Some(t(12, 0, 0, 0)));
@@ -488,7 +495,7 @@ mod tests {
 
     #[test]
     fn a_weekly_one_to_one_with_someone() {
-        let q = parse("1:1 w/ alice mon 10 weekly", TODAY);
+        let q = parse("1:1 w/ alice mon 10 weekly", TODAY, DateFormat::Named);
         assert_eq!(q.title, "1:1");
         assert_eq!(q.people, ["alice"]);
         assert_eq!(q.day, Some(date(2026, 11, 23)));
@@ -498,7 +505,7 @@ mod tests {
 
     #[test]
     fn ranges_lengths_and_am_pm() {
-        let q = parse("Workshop 5 dec 10-11:30", TODAY);
+        let q = parse("Workshop 5 dec 10-11:30", TODAY, DateFormat::Named);
         assert_eq!(q.title, "Workshop");
         assert_eq!(q.day, Some(date(2026, 12, 5)));
         assert_eq!(
@@ -506,15 +513,15 @@ mod tests {
             (Some(t(10, 0, 0, 0)), Some(t(11, 30, 0, 0)))
         );
 
-        let q = parse("Call at 3.30pm for 45 min", TODAY);
+        let q = parse("Call at 3.30pm for 45 min", TODAY, DateFormat::Named);
         assert_eq!(q.title, "Call");
         assert_eq!(q.start, Some(t(15, 30, 0, 0)));
         assert_eq!(q.minutes, Some(45));
 
-        let q = parse("Run 7am 1.5h", TODAY);
+        let q = parse("Run 7am 1.5h", TODAY, DateFormat::Named);
         assert_eq!((q.start, q.minutes), (Some(t(7, 0, 0, 0)), Some(90)));
 
-        let q = parse("Review 14 to 15 on fri", TODAY);
+        let q = parse("Review 14 to 15 on fri", TODAY, DateFormat::Named);
         assert_eq!(q.title, "Review");
         assert_eq!(q.day, Some(date(2026, 11, 20)));
         assert_eq!(
@@ -525,29 +532,36 @@ mod tests {
 
     #[test]
     fn numbers_and_month_names_in_titles_stay_titles() {
-        let q = parse("Order 2 chairs", TODAY);
+        let q = parse("Support 24/7", TODAY, DateFormat::DaySlash);
+        assert_eq!((q.title.as_str(), q.day), ("Support 24/7", None));
+        let q = parse("Dinner 5/12/2026 19", TODAY, DateFormat::DaySlash);
+        assert_eq!(
+            (q.title.as_str(), q.day),
+            ("Dinner", Some(date(2026, 12, 5)))
+        );
+        let q = parse("Order 2 chairs", TODAY, DateFormat::Named);
         assert_eq!(q.title, "Order 2 chairs");
         assert_eq!(q.start, None);
-        let q = parse("Call May", TODAY);
+        let q = parse("Call May", TODAY, DateFormat::Named);
         assert_eq!(q.title, "Call May");
         assert_eq!(q.day, None);
-        let q = parse("Dentist at 8", TODAY);
+        let q = parse("Dentist at 8", TODAY, DateFormat::Named);
         assert_eq!(q.start, Some(t(8, 0, 0, 0)));
         assert_eq!(q.title, "Dentist");
     }
 
     #[test]
     fn repeats_on_given_days_start_on_the_first_of_them() {
-        let q = parse("Standup every weekday 9:15", TODAY);
+        let q = parse("Standup every weekday 9:15", TODAY, DateFormat::Named);
         assert_eq!(q.title, "Standup");
         assert_eq!(q.repeat, ["RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"]);
         assert_eq!(q.day, Some(TODAY));
-        let q = parse("Football every sat", TODAY);
+        let q = parse("Football every sat", TODAY, DateFormat::Named);
         assert_eq!(q.day, Some(date(2026, 11, 21)));
         // From Friday 20th on, the first Monday.
-        let q = parse("Review every mon from fri", TODAY);
+        let q = parse("Review every mon from fri", TODAY, DateFormat::Named);
         assert_eq!(q.day, Some(date(2026, 11, 23)));
-        let q = parse("Yoga every tue and thu 18", TODAY);
+        let q = parse("Yoga every tue and thu 18", TODAY, DateFormat::Named);
         assert_eq!(q.title, "Yoga");
         assert_eq!(q.repeat, ["RRULE:FREQ=WEEKLY;BYDAY=TU,TH"]);
         assert_eq!(q.day, Some(TODAY));
@@ -557,7 +571,7 @@ mod tests {
     #[test]
     fn ranges_read_as_people_mean_them() {
         let r = |text: &str| {
-            let q = parse(text, TODAY);
+            let q = parse(text, TODAY, DateFormat::Named);
             (q.start.map(|t| t.hour()), q.end.map(|t| t.hour()))
         };
         assert_eq!(r("Call 2-3pm"), (Some(14), Some(15)));
@@ -572,19 +586,23 @@ mod tests {
 
     #[test]
     fn a_first_word_and_filler_words_stay_in_the_title() {
-        let q = parse("Weekly review fri 14", TODAY);
+        let q = parse("Weekly review fri 14", TODAY, DateFormat::Named);
         assert_eq!(q.title, "Weekly review");
         assert!(q.repeat.is_empty());
-        let q = parse("Coffee with the team fri 10", TODAY);
+        let q = parse("Coffee with the team fri 10", TODAY, DateFormat::Named);
         assert_eq!(q.title, "Coffee with the team");
         assert!(q.people.is_empty());
-        let q = parse("Standup every weekday", TODAY);
+        let q = parse("Standup every weekday", TODAY, DateFormat::Named);
         assert!(!q.day_typed, "the repeat's first day, not a typed one");
     }
 
     #[test]
     fn all_day_and_people() {
-        let q = parse("Offsite 24.11. all day with Anna and Bob", TODAY);
+        let q = parse(
+            "Offsite 24.11. all day with Anna and Bob",
+            TODAY,
+            DateFormat::Named,
+        );
         assert_eq!(q.title, "Offsite");
         assert!(q.all_day);
         assert_eq!(q.day, Some(date(2026, 11, 24)));

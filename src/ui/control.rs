@@ -267,6 +267,7 @@ impl CalendarView {
             now,
             &self.zone,
             self.prefs.clock,
+            self.prefs.dates,
             self.prefs.bar_ahead.minutes(),
         )
         .to_string()
@@ -455,6 +456,7 @@ pub fn print_next() -> i32 {
                     Timestamp::now(),
                     &zone,
                     prefs.clock,
+                    prefs.dates,
                     prefs.bar_ahead.minutes(),
                 )
             );

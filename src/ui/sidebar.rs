@@ -70,9 +70,10 @@ struct DragGhost {
 }
 
 impl Render for DragGhost {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette();
         style::raised(div(), &p)
+            .font(style::ui_font(cx))
             .flex()
             .items_center()
             .gap_2()

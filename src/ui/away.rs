@@ -15,6 +15,7 @@ use calzero::store::CalendarKey;
 use calzero::view::art;
 use calzero::view::away::{self, Days, Meets};
 use calzero::view::create::DraftTime;
+use calzero::view::dates::DateFormat;
 use calzero::view::occurrence::Occurrence;
 use calzero::view::selection::EventKey;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -22,6 +23,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::calendar::CalendarView;
+use super::daypick::{self, DayField};
 use super::style::{self, palette};
 use super::widgets;
 
@@ -81,6 +83,8 @@ struct For {
 pub struct Filled {
     calendar: CalendarKey,
     texts: [String; 4],
+    /// What its days are written in.
+    dates: DateFormat,
     decline_new: bool,
     decline_there: bool,
     kept: Vec<EventKey>,
@@ -95,6 +99,13 @@ pub struct Offer {
     days: Days,
     /// How many invitations it would meet, and on which days.
     meets: (usize, Days),
+}
+
+impl AwayDialog {
+    /// The field of the first day, or the last.
+    pub fn day_input(&self, last: bool) -> Entity<InputState> {
+        self.fields[usize::from(last)].clone()
+    }
 }
 
 impl super::motion::Leave for AwayDialog {
@@ -247,12 +258,12 @@ impl CalendarView {
         }
         .filter(|d| d.last >= self.today)
         .unwrap_or(Days::whole(self.today, self.today));
-        let [first, last] = days.typed();
+        let [first, last] = days.typed(self.prefs.dates);
         let texts = self.away_texts.clone();
         // What was not created comes back, but not over other days asked for.
         let asked = offer.is_some() || time_off_days.is_some();
         let same = |f: &Filled| {
-            Days::parse(&f.texts[0], &f.texts[1], self.today)
+            Days::parse(&f.texts[0], &f.texts[1], self.today, f.dates)
                 .is_ok_and(|d| d.first <= days.last && days.first <= d.last)
         };
         let unsent = if !asked || self.away_unsent.as_ref().is_some_and(same) {
@@ -265,12 +276,18 @@ impl CalendarView {
             .unwrap_or_else(|| Filled {
                 calendar,
                 texts: [first, last, texts.title, texts.message],
+                dates: self.prefs.dates,
                 decline_new: self.prefs.away_new,
                 decline_there: self.prefs.away_existing,
                 kept: Vec::new(),
                 chosen: Vec::new(),
             });
-        let [from, to, title, message] = filled.texts.clone();
+        let [mut from, mut to, title, message] = filled.texts.clone();
+        // Written before the date format changed: never read in the new one
+        // as it is (`5/11` would be another day).
+        if filled.dates != self.prefs.dates {
+            [from, to] = away::rewritten([&from, &to], self.today, filled.dates, self.prefs.dates);
+        }
         let back = window
             .focused(cx)
             .unwrap_or_else(|| self.current_focus(window));
@@ -287,13 +304,17 @@ impl CalendarView {
             field(title, away::TITLE),
             field(message, "No message"),
         ];
-        let subscriptions = fields[..2]
-            .iter()
-            .map(|f| {
-                cx.subscribe_in(f, window, |v, _, e: &InputEvent, _, cx| {
-                    if let InputEvent::Change = e {
+        let subscriptions = [DayField::AwayFirst, DayField::AwayLast]
+            .into_iter()
+            .zip(&fields)
+            .map(|(of, f)| {
+                cx.subscribe_in(f, window, move |v, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::Change => {
                         v.read_away(false, cx);
+                        v.day_typed(of, cx);
                     }
+                    InputEvent::Blur => v.day_left(of, window),
+                    _ => {}
                 })
             })
             .collect();
@@ -502,7 +523,7 @@ impl CalendarView {
             cx.notify();
             return false;
         }
-        let label = Days::exactly(&o.time, &self.zone).label();
+        let label = Days::exactly(&o.time, &self.zone).label(self.prefs.clock, self.prefs.dates);
         let writable = |cal: CalendarKey| self.row(cal).is_some_and(|r| r.can_write);
         match calzero::view::edit::target(&o, writable) {
             Ok(t) => {
@@ -591,7 +612,12 @@ impl CalendarView {
     fn away_days(&self, cx: &App) -> Option<Result<Days, &'static str>> {
         let d = self.away.as_ref()?;
         let text = |i: usize| d.fields[i].read(cx).value().to_string();
-        Some(Days::parse(&text(0), &text(1), self.today))
+        Some(Days::parse(
+            &text(0),
+            &text(1),
+            self.today,
+            self.prefs.dates,
+        ))
     }
 
     /// What the dialog's fields say.
@@ -608,6 +634,11 @@ impl CalendarView {
             days: self.away_days(cx)?.ok()?,
             zone: self.zone.clone(),
         })
+    }
+
+    /// The calendar wrote a day: the meetings of those days are read.
+    pub(super) fn read_away_days(&mut self, cx: &mut Context<Self>) {
+        self.read_away(false, cx);
     }
 
     /// The store changed: the open dialog's list is read again.
@@ -823,7 +854,10 @@ impl CalendarView {
             cx.notify();
             return;
         }
-        let mut says = vec![format!("{} · {account}", days.label())];
+        let mut says = vec![format!(
+            "{} · {account}",
+            days.label(self.prefs.clock, self.prefs.dates)
+        )];
         says.push(match declines.len() {
             0 => "No meeting is declined now.".into(),
             1 => "Declines 1 meeting now.".into(),
@@ -848,6 +882,7 @@ impl CalendarView {
             filled: Filled {
                 calendar: d.calendar,
                 texts: d.fields.each_ref().map(|f| f.read(cx).value().to_string()),
+                dates: self.prefs.dates,
                 decline_new: d.decline_new,
                 decline_there: d.decline_there,
                 kept: d.kept.clone(),
@@ -1122,11 +1157,10 @@ pub fn offer_bar(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<
             .border_color(p.border)
             .bg(p.selection)
             .text_size(px(style::TEXT_PX))
-            .child(
-                div()
-                    .flex_1()
-                    .child(format!("🌴 Set out of office for {}?{meets}", days.label())),
-            )
+            .child(div().flex_1().child(format!(
+                "🌴 Set out of office for {}?{meets}",
+                days.label(view.prefs.clock, view.prefs.dates)
+            )))
             .child(widgets::button(
                 "away-yes",
                 "Set it…",
@@ -1147,7 +1181,11 @@ pub fn offer_bar(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<
 }
 
 /// The open dialog, over the views.
-pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<AnyElement> {
+pub fn render(
+    view: &CalendarView,
+    window: &Window,
+    cx: &mut Context<CalendarView>,
+) -> Option<AnyElement> {
     let d = view.away.as_ref()?;
     let p = palette();
     let days = view.away_days(cx)?;
@@ -1170,12 +1208,29 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
             .text_size(px(style::TEXT_SMALL_PX))
             .child(text)
     };
-    let check = |on: bool| if on { "☑" } else { "☐" };
+    // Icons, not ☑ and ☐: the first is an emoji, in colour beside the other.
+    let check = |on: bool| {
+        let (name, color) = if on {
+            ("square-check", p.foreground)
+        } else {
+            ("square", p.muted)
+        };
+        div()
+            .h(px(style::LINE_PX))
+            .flex()
+            .items_center()
+            .child(super::panel::icon(name, color))
+    };
     let says = match &days {
-        Ok(days) if days.from.is_some() || days.until.is_some() => days.label(),
+        Ok(days) if days.from.is_some() || days.until.is_some() => {
+            days.label(view.prefs.clock, view.prefs.dates)
+        }
         Ok(days) => match days.count() {
-            1 => format!("{} · 1 day", days.label()),
-            n => format!("{} · {n} days", days.label()),
+            1 => format!("{} · 1 day", days.label(view.prefs.clock, view.prefs.dates)),
+            n => format!(
+                "{} · {n} days",
+                days.label(view.prefs.clock, view.prefs.dates)
+            ),
         },
         Err(why) => (*why).to_owned(),
     };
@@ -1195,10 +1250,10 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
             let when = match &o.time {
                 calzero::event::EventTime::Timed { start, .. } => {
                     let z = start.to_zoned(view.zone.clone());
-                    format!("{} {}", z.strftime("%a %-d %b"), style::time(&z))
+                    format!("{} {}", style::day(z.date()), style::time(&z))
                 }
                 calzero::event::EventTime::AllDay { start, .. } => {
-                    format!("{} · all day", start.strftime("%a %-d %b"))
+                    format!("{} · all day", style::day(*start))
                 }
             };
             div()
@@ -1271,9 +1326,22 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                         ),
                     )
                     .child(
-                        row("From, to")
-                            .child(div().flex_1().child(Input::new(&d.fields[0])))
-                            .child(div().flex_1().child(Input::new(&d.fields[1]))),
+                        row("From, to").children([DayField::AwayFirst, DayField::AwayLast].map(
+                            |of| {
+                                div()
+                                    .flex_1()
+                                    .children(daypick::field(view, of, window, cx))
+                            },
+                        )),
+                    )
+                    .children(
+                        daypick::calendar(
+                            view,
+                            [DayField::AwayFirst, DayField::AwayLast],
+                            window,
+                            cx,
+                        )
+                        .map(|c| row("").child(c)),
                     )
                     .child(row("").child(match &days {
                         Ok(_) => hint(says),
@@ -1286,7 +1354,8 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                                     hint(format!(
                                         "“{}” is there already: {}",
                                         style::title(o),
-                                        Days::exactly(&o.time, &view.zone).label()
+                                        Days::exactly(&o.time, &view.zone)
+                                            .label(view.prefs.clock, view.prefs.dates)
                                     ))
                                     .text_color(p.warning),
                                 ),
@@ -1342,7 +1411,8 @@ pub fn render(view: &CalendarView, cx: &mut Context<CalendarView>) -> Option<Any
                         e.child(hint(format!("{} of {n} shown", n.min(ROWS))))
                     })
                     .child(hint(
-                        "↑↓ choose a meeting · Alt+X decline or keep · Alt+A all".into(),
+                        "Alt+D calendar · ↑↓ choose a meeting · Alt+X decline or keep · Alt+A all"
+                            .into(),
                     ))
                     .child(
                         div()

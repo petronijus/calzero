@@ -10,10 +10,38 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Added
+
+- How dates are written, in Settings › General › Dates: `16 Dec 2026`,
+  `16.12.2026`, `16/12/2026`, `12/16/2026` or `2026-12-16`, in every date
+  field, list, question, notification and the bar. Region above it sets the
+  dates, the clock and the first day of the week at once (International,
+  Central Europe, United Kingdom, United States).
+- A calendar under every date field (new event, event card, out of office):
+  its button, a click in the field or `↓` (`Alt+D` in the out of office)
+  opens it, the arrows walk the days, `PageUp`/`PageDown` the months, `Enter`
+  takes the day, `Esc` puts back what was there.
+- An emoji beside an event's title, picked in the form (`Alt+E`) or on the
+  card (`E U`): search by name, the ones used last first. At Google it is the
+  beginning of the title, as when typed by hand.
+- The event card has the day an event ends on, so an event can be stretched
+  over several days there.
+
 ### Changed
 
+- Dates are written `16 Dec 2026` until another format is chosen; they were
+  `2026-12-16`. Date fields also read what Go to date reads: `fri`,
+  `tomorrow`, `5 Jan`, `5.1.` (the nearest one).
 - Built on GPUI Kit 1.0 and the official GPUI 0.3: drawing takes about a
   fifth less CPU a frame than before.
+- The event card follows its event: a time or title changed elsewhere or
+  taken back with `Ctrl+Z` shows in its fields.
+
+### Fixed
+
+- Leaving a time field of an event over several days made it end on its
+  first day.
+- The end of an all-day event typed on its card did nothing.
 
 ## [0.18.0] - 2026-12-03
 

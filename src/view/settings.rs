@@ -3,14 +3,18 @@
 //! The Calendars section lists the calendars themselves; its rows come
 //! from the calendar list, not from here.
 
-use jiff::civil::Weekday;
+use jiff::civil::{Date, Weekday, date};
 
 use super::calls::Calls;
 use super::clock::Clock;
+use super::dates::{DateFormat, Region};
 use super::prefs::{
     AutoMeet, BarAhead, CallProvider, DEFAULT_LENGTHS, MeetingAlert, Prefs, SNOOZES, TRIMS, Theme,
     WORK_ENDS, WORK_STARTS, WorkDays,
 };
+
+/// The date the format is shown with: a day that cannot be a month.
+const DATE_SHOWN: Date = date(2026, 12, 16);
 
 /// A section, in the list on the left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -89,8 +93,10 @@ impl Section {
     pub fn rows(self) -> &'static [Row] {
         match self {
             Section::General => &[
+                Row::Region,
                 Row::WeekStart,
                 Row::Clock,
+                Row::Dates,
                 Row::Theme,
                 Row::Weekends,
                 Row::Declined,
@@ -131,8 +137,11 @@ impl Section {
 /// A row of a section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
+    /// The week's start, the clock and the date format at once.
+    Region,
     WeekStart,
     Clock,
+    Dates,
     Theme,
     Weekends,
     Declined,
@@ -170,8 +179,10 @@ pub enum Row {
 pub enum Effect {
     /// Nothing more.
     Stored,
-    /// The theme or the clock: everything is drawn again.
+    /// The theme, the clock or the dates: everything is drawn again.
     Look,
+    /// The look, and the weeks may start on another day.
+    Region,
     /// The weeks start on another day.
     WeekStart,
     /// Weekends shown or hidden: the period changes.
@@ -199,8 +210,10 @@ pub enum Link {
 impl Row {
     pub fn label(self) -> &'static str {
         match self {
+            Row::Region => "Region",
             Row::WeekStart => "Week starts on",
             Row::Clock => "Clock",
+            Row::Dates => "Dates",
             Row::Theme => "Theme",
             Row::Weekends => "Weekends",
             Row::Declined => "Declined events",
@@ -238,12 +251,16 @@ impl Row {
     pub fn value(self, p: &Prefs) -> String {
         let on_off = |on: bool, yes: &str, no: &str| if on { yes } else { no }.to_owned();
         match self {
+            Row::Region => Region::of(p.week_start, p.clock, p.dates)
+                .map_or("Your own mix", Region::label)
+                .into(),
             Row::WeekStart => on_off(p.week_start == Weekday::Sunday, "Sunday", "Monday"),
             Row::Clock => match p.clock {
                 Clock::H24 => "24 hours (14:30)",
                 Clock::H12 => "12 hours (2:30 pm)",
             }
             .into(),
+            Row::Dates => p.dates.write(DATE_SHOWN),
             Row::Theme => match p.theme {
                 Theme::Dark => "Dark",
                 Theme::Light => "Light",
@@ -338,8 +355,10 @@ impl Row {
     /// menu: what people may call it.
     pub fn keywords(self) -> &'static str {
         match self {
+            Row::Region => "locale language country format date time clock week",
             Row::WeekStart => "first day monday sunday calendar",
             Row::Clock => "time format 12 24 hour am pm",
+            Row::Dates => "date format locale day month year order iso",
             Row::Theme => "dark light appearance colours colors mode",
             Row::Weekends => "saturday sunday hide days",
             Row::Declined => "rejected no rsvp hide",
@@ -376,6 +395,11 @@ impl Row {
     /// A short explanation under the row, where one helps.
     pub fn hint(self) -> Option<&'static str> {
         match self {
+            Row::Region => Some("Sets the first day of the week, the clock and the dates below."),
+            Row::Dates => Some(
+                "How dates are written and, with slashes, read. Date fields take tomorrow, \
+                 fri or 5 Jan too.",
+            ),
             Row::Reminders => Some(
                 "Each event's own reminders, else its calendar's default (Calendars). \
                  E-mail reminders are Google's to send.",
@@ -422,6 +446,20 @@ impl Row {
     /// window has to do about it.
     pub fn change(self, p: &mut Prefs, forward: bool) -> Effect {
         match self {
+            Row::Region => {
+                let next = match Region::of(p.week_start, p.clock, p.dates) {
+                    Some(now) => cycle(&Region::ALL, now, forward, 0),
+                    // From a mix: the first, or the last.
+                    None if forward => Region::ALL[0],
+                    None => Region::ALL[Region::ALL.len() - 1],
+                };
+                (p.week_start, p.clock, p.dates) = next.sets();
+                Effect::Region
+            }
+            Row::Dates => {
+                p.dates = cycle(&DateFormat::ALL, p.dates, forward, 0);
+                Effect::Look
+            }
             Row::WeekStart => {
                 p.week_start = if p.week_start == Weekday::Monday {
                     Weekday::Sunday
@@ -693,6 +731,25 @@ mod tests {
     }
 
     #[test]
+    fn a_region_sets_the_week_the_clock_and_the_dates() {
+        let mut p = Prefs::default();
+        assert_eq!(Row::Region.value(&p), "International");
+        assert_eq!(Row::Dates.value(&p), "16 Dec 2026");
+        assert_eq!(Row::Region.change(&mut p, true), Effect::Region);
+        assert_eq!(Row::Region.value(&p), "Central Europe");
+        assert_eq!(Row::Dates.value(&p), "16.12.2026");
+        Row::Region.change(&mut p, false);
+        Row::Region.change(&mut p, false);
+        assert_eq!(Row::Region.value(&p), "United States");
+        assert_eq!((p.week_start, p.clock), (Weekday::Sunday, Clock::H12));
+        assert_eq!(Row::Dates.change(&mut p, true), Effect::Look);
+        assert_eq!(Row::Dates.value(&p), "2026-12-16");
+        assert_eq!(Row::Region.value(&p), "Your own mix");
+        Row::Region.change(&mut p, true);
+        assert_eq!(Row::Region.value(&p), "International");
+    }
+
+    #[test]
     fn working_hours_read_on_the_clock_and_change_by_half_hours() {
         let mut p = Prefs::default();
         assert_eq!(Row::WorkStart.value(&p), "09:00");
@@ -715,7 +772,7 @@ mod tests {
         let rows: usize = Section::ALL.iter().map(|s| s.rows().len()).sum();
         assert_eq!(all.len(), rows + Section::ALL.len());
         assert_eq!(all[0], Place::Section(Section::General));
-        assert_eq!(all[1], Place::Row(Section::General, Row::WeekStart));
+        assert_eq!(all[1], Place::Row(Section::General, Row::Region));
         let items: Vec<(String, String)> = all
             .iter()
             .map(|p| (p.title().to_owned(), p.keywords()))

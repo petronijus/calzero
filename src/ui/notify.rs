@@ -239,7 +239,7 @@ fn notify_invite(o: &Occurrence, zone: &jiff::tz::TimeZone, pressed: Sender<Pres
     let start = o.start(zone).to_zoned(zone.clone());
     let when = format!(
         "{} {}",
-        start.strftime("%a %-d %b"),
+        super::style::day(start.date()),
         super::style::time(&start)
     );
     let args: Vec<String> = vec![
@@ -301,7 +301,7 @@ fn notify(
     } else {
         format!(
             "{} {}",
-            start.strftime("%a %-d %b"),
+            super::style::day(start.date()),
             super::style::time(&start)
         )
     };
