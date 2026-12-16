@@ -46,6 +46,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 - The end of an all-day event typed on its card did nothing.
 - The macOS build checks the universal binary's architectures one at a
   time, as the `lipo` of newer Xcode needs.
+- `just release` on a Mac tags the release and names `just own-macos`
+  instead of failing on the Arch package.
 
 ## [0.18.0] - 2026-12-03
 

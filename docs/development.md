@@ -226,7 +226,8 @@ git tag `vX.Y.Z` and a `CHANGELOG.md` section. Write the notes under
 2. It bumps `Cargo.toml` and `Cargo.lock`, turns Unreleased into
    `## [X.Y.Z] - <date>`, and runs `just ci`.
 3. It commits `chore(dev): release vX.Y.Z`, makes an annotated tag `vX.Y.Z`
-   and runs `just package`. A failure before the commit restores the three
+   and runs `just package` (on a Mac, which has no makepkg, it names
+   `just own-macos vX.Y.Z` instead). A failure before the commit restores the three
    files.
 4. Nothing is pushed. Install with `just install` (`sudo pacman -U` of the
    newest package) and publish with `git push --follow-tags`, each on your
