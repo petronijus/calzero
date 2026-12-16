@@ -284,7 +284,8 @@ The two things that can sink the project are checked before anything else.
   logind's `PrepareForSleep(false)`, on the system bus
   (`src/sync/wake.rs`; nothing to hear without one). Not seen live yet
   (it needs the network to drop or the machine to sleep).
-- [ ] Push relay (see Decisions): `events.watch` channels renewed before
+- Not planned (2026-12-16):
+  Push relay (see Decisions): `events.watch` channels renewed before
   expiry, the relay forwarding "calendar X changed" over a websocket
   (reconnect with backoff) as `PollNow` for that calendar. Waits for a
   host (a VM behind a Cloudflare tunnel), deployed only on the owner's word.
@@ -859,7 +860,8 @@ only links to in Google (a calendar's default reminders) is edited here.
     instead of one default (done 2026-11-24: `view::calls`; a calendar's
     default before its account's before the general one; a swap is one
     patch; only the exact stored address counts as a call).
-  - [ ] Manual run of custom links on a test calendar: `E J` adds one to
+  - Not planned (2026-12-16):
+    Manual run of custom links on a test calendar: `E J` adds one to
     a timed event, swaps it for Google Meet and removes it; a 412 shows
     as a conflict; no guest is e-mailed unasked.
 - [x] **Microsoft Teams through Microsoft Graph** (done 2026-11-21): a
@@ -982,16 +984,20 @@ series, 16 calendars), release build:
 - [x] Pin a teammate's calendar to the calendar list (`calendarList.insert`)
   and remove it again. Done 2026-11-18 (see Teammates above); a live run
   against a real colleague's calendar is still to do.
-- [ ] Expand a Google Group into its members ("invite separately"), rooms
+- Not planned (2026-12-16):
+  Expand a Google Group into its members ("invite separately"), rooms
   and resources browsable by building.
 
-- [ ] Blocks closer to the old app (observed 2026-11-16): a dashed
+- Not planned (2026-12-16):
+  Blocks closer to the old app (observed 2026-11-16): a dashed
   outline for invitations not yet answered, one colour stripe per
   calendar on a merged block, and the cascade for an event that starts
   inside a longer one (drawn over it, indented) instead of side-by-side
   columns.
 
-- [ ] Rooms and resources by building; focus time and out-of-office
+- Not planned (2026-12-16):
+  Rooms and resources by building; focus time and out-of-office
   events; busy blocks mirrored between calendars.
-- [ ] Availability: copy free slots as text; booking links need a web
+- Not planned (2026-12-16):
+  Availability: copy free slots as text; booking links need a web
   service.
