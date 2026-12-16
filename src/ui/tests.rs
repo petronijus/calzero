@@ -7703,6 +7703,14 @@ fn about_shows_the_app_icon(cx: &mut TestAppContext) {
     assert_eq!(f32::from(icon.size.width), super::style::APP_ICON_PX);
 }
 
+/// A text field's key to the end of its text: `Ctrl+End`, on macOS `Cmd+↓`
+/// (gpui-base binds no `Ctrl+End` there).
+const TEXT_END: &str = if cfg!(target_os = "macos") {
+    "cmd-down"
+} else {
+    "ctrl-end"
+};
+
 /// An event with Google's HTML description, its card open.
 fn open_html_description<'a>(cx: &'a mut TestAppContext, html: &str) -> Harness<'a> {
     let mut h = open(cx);
@@ -7764,7 +7772,7 @@ fn an_html_description_shows_its_marks_and_a_visit_writes_nothing(cx: &mut TestA
         "an unchanged description is not written"
     );
     // Typed text goes back as HTML, the marks kept.
-    h.keys("e w ctrl-end");
+    h.keys(&format!("e w {TEXT_END}"));
     h.cx.simulate_input(" Bye");
     h.keys("escape");
     let written = written_description(&mut h);
@@ -7782,10 +7790,10 @@ fn ctrl_b_bolds_the_selection_and_what_is_typed_next(cx: &mut TestAppContext) {
     use calzero::view::description::Mark;
     let mut h = open_html_description(cx, "<p>one two</p>");
     // The selection: all of it.
-    h.keys("e w ctrl-a ctrl-b");
+    h.keys("e w secondary-a ctrl-b");
     assert_eq!(panel_rich(&mut h).spans().len(), 1);
     // Nothing selected: what is typed next. Off again for it.
-    h.keys("ctrl-end ctrl-b");
+    h.keys(&format!("{TEXT_END} ctrl-b"));
     h.cx.simulate_input(" three");
     let rich = panel_rich(&mut h);
     assert_eq!(rich.text(), "one two three");
@@ -7798,11 +7806,12 @@ fn ctrl_b_bolds_the_selection_and_what_is_typed_next(cx: &mut TestAppContext) {
 #[gpui::test]
 fn ctrl_k_links_the_selection(cx: &mut TestAppContext) {
     let mut h = open_html_description(cx, "<p>the doc</p>");
-    h.keys("e w ctrl-a ctrl-k");
+    h.keys("e w secondary-a ctrl-k");
     h.cx.simulate_input("https://example.com");
     // The text's keys stay out of the link line: a half-typed address is
-    // kept.
-    h.keys("ctrl-k ctrl-b");
+    // kept. (`Ctrl+I`, not `Ctrl+B`: on macOS the field moves the caret
+    // left on `Ctrl+B`.)
+    h.keys("ctrl-k ctrl-i");
     h.cx.simulate_input("/d");
     h.keys("enter");
     // The keyboard is back in the text; leaving it writes the link.
@@ -8017,11 +8026,11 @@ fn a_click_opens_a_link_of_a_description_that_is_read(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_plain_description_stays_plain_until_it_gets_a_mark(cx: &mut TestAppContext) {
     let mut h = open_html_description(cx, "plain");
-    h.keys("e w ctrl-end");
+    h.keys(&format!("e w {TEXT_END}"));
     h.cx.simulate_input(" text");
     h.keys("escape");
     assert_eq!(written_description(&mut h), "plain text");
-    h.keys("e w ctrl-a ctrl-i escape");
+    h.keys("e w secondary-a ctrl-i escape");
     assert_eq!(written_description(&mut h), "<i>plain text</i>");
 }
 
