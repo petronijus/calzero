@@ -19,7 +19,6 @@ Run by `just lint-docs` and the pre-commit hook. Standard library only.
 from __future__ import annotations
 
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -84,14 +83,9 @@ def cells(line: str) -> list[str]:
 
 
 def main() -> int:
-    root = Path(
-        subprocess.run(
-            ["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-    )
+    # From this file, not from git: a commit hook in a linked worktree has
+    # GIT_DIR set, and git then takes the current directory for the top.
+    root = Path(__file__).resolve().parents[2]
     readme = (root / "README.md").read_text(encoding="utf-8").splitlines()
     bound = {
         key

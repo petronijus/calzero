@@ -734,16 +734,16 @@ def check_size(doc: Doc) -> list[Problem]:
 
 
 def main() -> int:
-    here = Path(__file__).resolve().parent
-    top = subprocess.run(
-        ["git", "-C", str(here), "rev-parse", "--show-toplevel"],
+    # From this file, not from git: a commit hook in a linked worktree has
+    # GIT_DIR set, and git then takes the current directory for the top.
+    root = Path(__file__).resolve().parents[2]
+    inside = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--git-dir"],
         capture_output=True,
-        text=True,
         check=False,
     )
-    if top.returncode != 0:
+    if inside.returncode != 0:
         sys.exit("docs-check: not inside a git repository")
-    root = Path(top.stdout.strip())
     repo = Repo(root)
 
     listed = git(
