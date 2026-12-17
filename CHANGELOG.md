@@ -10,6 +10,11 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Fixed
+
+- The checks prune old builds out of `target/` again with cargo 1.100, and
+  on macOS no longer remove the current build's examples.
+
 ## [0.19.0] - 2026-12-17
 
 ### Added

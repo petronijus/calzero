@@ -27,6 +27,7 @@ known: deps/ with .fingerprint/ (to 1.99), and build/<package>/<hash>/.
 
 import argparse
 import fcntl
+import filecmp
 import json
 import os
 import re
@@ -55,13 +56,13 @@ REMEMBERED_SECONDS = 30 * 86400
 SESSION_SLACK = float(os.environ.get("PRUNE_TARGET_SESSION_SLACK", "600"))
 
 
-def listed(commands: list[str]) -> tuple[set[str], set[tuple[int, int]]] | None:
+def listed(commands: list[str]) -> tuple[set[str], set[Path]] | None:
     """The hashes, and the files listed without one, of the current build.
 
     `None` unless cargo listed all of it as up to date.
     """
     hashes: set[str] = set()
-    plain: set[tuple[int, int]] = set()
+    plain: set[Path] = set()
     for command in commands:
         where, _, rest = command.rpartition(": cargo ")
         words = shlex.split(f"cargo {rest}" if where else command)
@@ -86,9 +87,25 @@ def listed(commands: list[str]) -> tuple[set[str], set[tuple[int, int]]] | None:
                 found = HASH.findall(file)
                 hashes.update(found)
                 if not found and os.path.exists(file):
-                    info = os.stat(file)
-                    plain.add((info.st_dev, info.st_ino))
+                    plain.add(Path(file))
     return (hashes, plain) if hashes else None
+
+
+def same_file(path: Path, uplifted: Path) -> bool:
+    """Whether `path` is the unit's file that cargo put up as `uplifted`.
+
+    On Linux cargo hard-links it; on macOS cargo 1.100 clones it (APFS), a
+    file of its own with the same bytes, so the inode alone lost the
+    examples' units of the current build there.
+    """
+    # Its name, or its name with the unit's hash (`deps/<name>-<hash>`).
+    name = uplifted.name
+    if path.name != name and not re.fullmatch(re.escape(name) + "-[0-9a-f]{16}", path.name):
+        return False
+    a, b = path.stat(), uplifted.stat()
+    if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino):
+        return True
+    return a.st_size == b.st_size and filecmp.cmp(path, uplifted, shallow=False)
 
 
 def digest_of(profile: Path, path: Path) -> str | None:
@@ -97,13 +114,34 @@ def digest_of(profile: Path, path: Path) -> str | None:
     return found.group(1) if found else None
 
 
+def packages_of_new_layout(profile: Path) -> list[Path]:
+    """The new layout's `build/<package>/` directories.
+
+    The old layout's `build/` holds `<name>-<hash>/` instead. Both are looked
+    at whatever else is there: cargo 1.100 leaves an empty `.fingerprint/`
+    and `deps/` in the new layout's profile directory, and while their mere
+    presence chose the old layout, nothing was pruned (calzero, 2026-12-15 to
+    12-17: 245 units, 21 GB).
+    """
+    build = profile / "build"
+    return [
+        path
+        for path in (build.iterdir() if build.is_dir() else ())
+        if path.is_dir() and not re.search("-[0-9a-f]{16}$", path.name)
+    ]
+
+
 def units(profile: Path) -> Iterator[tuple[str, str, Path]]:
     """What holds a unit's state, with its package and hash: one per unit."""
     old = profile / ".fingerprint"
-    for path in old.iterdir() if old.is_dir() else (profile / "build").glob("*/*"):
+    for path in old.iterdir() if old.is_dir() else ():
         name, _, digest = path.name.rpartition("-")
-        if re.fullmatch("[0-9a-f]{16}", digest):
-            yield name or path.parent.name, digest, path
+        if name and re.fullmatch("[0-9a-f]{16}", digest):
+            yield name, digest, path
+    for package in packages_of_new_layout(profile):
+        for path in package.iterdir():
+            if re.fullmatch("[0-9a-f]{16}", path.name):
+                yield package.name, path.name, path
 
 
 def recall(profile: Path) -> dict[str, list[float]]:
@@ -156,9 +194,10 @@ def stale(
     started: float,
 ) -> Iterator[Path]:
     """What the kept build does not use, nothing newer than `started`."""
+    # Both layouts: a new layout's `build/<package>/` carries no hash of its
+    # own, so the old layout's walk of `build/` passes over it.
     places = [profile / part for part in (".fingerprint", "build", "deps", "examples")]
-    if not (profile / ".fingerprint").is_dir():
-        places = [*(profile / "build").iterdir(), profile / "examples"]
+    places += packages_of_new_layout(profile)
     for place in filter(Path.is_dir, places):
         for path in place.iterdir():
             found = digest_of(profile, path)
@@ -214,13 +253,17 @@ def prune(profile: Path, commands: list[str], dry_run: bool) -> str | None:
         if found is None:
             return "the build is not up to date; nothing removed"
         hashes, plain = found
-        # A program listed by its plain name is a hard link to the hashed
-        # one: that hash names its other files and its state.
+        # A program listed by its plain name is a copy of the hashed one (a
+        # hard link or a clone): that hash names its other files and its state.
         linked = ("deps/*", "examples/*", "build/*/*/*", "build/*/*/out/*")
         for path in (p for pattern in linked for p in profile.glob(pattern)):
             digest = digest_of(profile, path)
-            info = path.lstat()
-            if digest and (info.st_dev, info.st_ino) in plain:
+            if (
+                digest
+                and path.is_file()
+                and not path.is_symlink()
+                and any(same_file(path, uplifted) for uplifted in plain)
+            ):
                 hashes.add(digest)
     else:
         mine = set(own.values())
