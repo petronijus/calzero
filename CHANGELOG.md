@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-17
+
 ### Added
 
 - How dates are written, in Settings › General › Dates: `16 Dec 2026`,
