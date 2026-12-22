@@ -12,6 +12,9 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ### Changed
 
+- Scrolling a full day or week view takes less CPU: a column's events are
+  painted as one, their texts shaped only when they change, and those out
+  of sight are left out. They look and answer the mouse as before.
 - The rendering benchmark (`CALZERO_BENCH`) measures CPU on macOS too.
 
 ### Fixed

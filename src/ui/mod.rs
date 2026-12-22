@@ -9,6 +9,7 @@ mod art;
 mod ask;
 mod away;
 mod bench;
+mod blocks;
 mod calendar;
 mod clip;
 mod commands;

@@ -130,7 +130,7 @@ src/view/      views' logic without a window: periods (hidden days), occurrences
                and rows (settings.rs)
 src/main.rs    entry point; starts the GPUI app in src/ui/
 src/ui/        the window: data loading off the UI thread, poller, keymap,
-               time grid, month, sidebar, accounts and time zones dialogs,
+               time grid (blocks.rs paints a day's events as one element), month, sidebar, accounts and time zones dialogs,
                creating, selecting, dragging, copying and editing events,
                the question a change asks, the event panel (state to
                elements only), people.rs (guest suggestions, free/busy

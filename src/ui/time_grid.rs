@@ -17,6 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::civil::Date;
 
+use super::blocks::{Block, Blocks, Words};
 use super::calendar::{CalendarView, SCROLL_SETTLE};
 use super::create::{Ghost, LaneGhost};
 use super::style::{self, Palette, palette};
@@ -620,7 +621,13 @@ fn day_column(
     // Other people's time, under the user's own events.
     col = col.children(super::people::overlay_blocks(c.view, d, c.hour_px));
     let items = c.items;
-    col = col.children(blocks.iter().map(|b| block(c, b, &items[b.item], cx)));
+    if !blocks.is_empty() {
+        col = col.child(Blocks::new(
+            SharedString::from(format!("blocks-{d}")),
+            cx.weak_entity(),
+            blocks.iter().map(|b| block(c, b, &items[b.item])).collect(),
+        ));
+    }
     col = col.children(
         ghosts
             .iter()
@@ -726,119 +733,54 @@ fn selectable(e: Div, c: &Ctx, o: &Occurrence, cx: &mut Context<CalendarView>) -
     (e, selected)
 }
 
-/// A grip along an edge of an event's block.
-fn edge(o: &Occurrence, grip: Grip, cx: &mut Context<CalendarView>) -> Div {
-    let key = EventKey::of(o);
-    div()
-        .absolute()
-        .left_0()
-        .right_0()
-        .h(px(5.0))
-        .cursor(CursorStyle::ResizeUpDown)
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |v, ev: &MouseDownEvent, w, cx| {
-                v.event_press(key.clone(), ev, w, cx);
-                v.start_event_drag(key.clone(), grip, ev);
-                cx.stop_propagation();
-            }),
-        )
-}
-
-fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence, cx: &mut Context<CalendarView>) -> Div {
+/// How an event's block sits and looks ([`Blocks`] paints it).
+fn block(c: &Ctx, b: &TimedBlock, o: &Occurrence) -> Block {
     let px_per_min = c.hour_px / 60.0;
     let height = ((b.end - b.start) as f32 * px_per_min).max(style::MIN_BLOCK_PX) - 2.0;
-    let accent = style::accent(&c.view.snapshot, c.p, o);
-    let (outer, selected) = selectable(div(), c, o, cx);
-    let look = style::look(c.p, accent, o, selected);
-    let quiet = look.quiet;
-    let two_lines = height >= 2.0 * style::LINE_PX + 2.0;
-    // A part of an event that goes on across midnight has square corners
-    // where it is cut.
-    let (top_r, bottom_r) = (
-        if b.from_previous_day {
-            0.0
+    let selected = c.view.selection.contains(o);
+    let awaiting = style::awaiting(o, selected);
+    let look = style::look(c.p, style::accent(&c.view.snapshot, c.p, o), o, selected);
+    // Over another block: a rim of the background and a shadow part the two.
+    let over = b.placement.depth > 0 && !selected;
+    Block {
+        key: EventKey::of(o),
+        top: b.start as f32 * px_per_min + 1.0,
+        height,
+        placement: b.placement,
+        fill: look.fill,
+        edge: if over && !awaiting {
+            c.p.background
         } else {
-            style::RADIUS_PX
+            look.edge
         },
-        if b.into_next_day {
-            0.0
+        edge_px: if selected { 2.0 } else { 1.0 },
+        dashed: awaiting,
+        raised: over || selected,
+        opacity: if o.status == EventStatus::Tentative {
+            0.65
         } else {
-            style::RADIUS_PX
+            1.0
         },
-    );
-    outer
-        .absolute()
-        // A click on an event is the event's, never a new one; the wheel
-        // still scrolls the grid under it.
-        .block_mouse_except_scroll()
-        .top(px(b.start as f32 * px_per_min + 1.0))
-        .left(relative(b.placement.left))
-        .w(relative(b.placement.width()))
-        .h(px(height))
-        .pr(px(2.0))
-        .child(
-            div()
-                .size_full()
-                .px_1()
-                .overflow_hidden()
-                .rounded_tl(px(top_r))
-                .rounded_tr(px(top_r))
-                .rounded_bl(px(bottom_r))
-                .rounded_br(px(bottom_r))
-                .border_1()
-                .border_color(look.edge)
-                .bg(look.fill)
-                // Over another block: a rim of the background and a shadow
-                // part the two.
-                .when(b.placement.depth > 0 && !selected, |e| {
-                    e.border_color(c.p.background).shadow_sm()
-                })
-                .when(selected, |e| e.border_2().shadow_sm())
-                .when(style::awaiting(o, selected), |e| {
-                    e.border_color(look.edge).border_dashed()
-                })
-                .text_color(look.text)
-                .line_height(px(style::LINE_PX))
-                .when(o.status == EventStatus::Tentative, |e| e.opacity(0.65))
-                .when(o.declined, |e| e.line_through())
-                // One line of text, or as many as fit: one element for the
-                // title and the time, as every block is laid out each frame.
-                .when(!two_lines, |e| e.whitespace_nowrap())
-                .child(block_text(c, o, two_lines, quiet)),
-        )
-        // Its edges move its start and end; the body moves it.
-        .when(height >= 12.0 && !b.from_previous_day, |e| {
-            e.child(edge(o, Grip::Start, cx).top_0())
-        })
-        .when(height >= 12.0 && !b.into_next_day, |e| {
-            e.child(edge(o, Grip::End, cx).bottom_0())
-        })
+        from_previous_day: b.from_previous_day,
+        into_next_day: b.into_next_day,
+        words: words(c, o, height >= 2.0 * style::LINE_PX + 2.0, &look),
+    }
 }
 
 /// A block's title and, quieter, its time: under it or beside it.
-fn block_text(c: &Ctx, o: &Occurrence, two_lines: bool, quiet: Hsla) -> StyledText {
+fn words(c: &Ctx, o: &Occurrence, two_lines: bool, look: &style::Look) -> Words {
     let mut text = style::title(o);
-    let title = text.len();
+    let title_end = text.len();
     text.push_str(if two_lines { "\n" } else { "  " });
     text.push_str(&time_range(c, o));
-    let end = text.len();
-    StyledText::new(text).with_highlights([
-        (
-            0..title,
-            HighlightStyle {
-                font_weight: Some(FontWeight::MEDIUM),
-                ..Default::default()
-            },
-        ),
-        (
-            title..end,
-            HighlightStyle {
-                color: Some(quiet),
-                ..Default::default()
-            },
-        ),
-    ])
+    Words {
+        text: text.into(),
+        title_end,
+        wraps: two_lines,
+        struck: o.declined,
+        color: look.text,
+        quiet: look.quiet,
+    }
 }
 
 fn lane_bar(c: &Ctx, b: &Bar, o: &Occurrence, cx: &mut Context<CalendarView>) -> Div {
