@@ -10,6 +10,10 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Changed
+
+- The rendering benchmark (`CALZERO_BENCH`) measures CPU on macOS too.
+
 ### Fixed
 
 - The checks prune old builds out of `target/` again with cargo 1.100, and

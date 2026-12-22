@@ -909,6 +909,7 @@ dependencies = [
  "minisign-verify",
  "oo7",
  "rusqlite",
+ "rustix",
  "security-framework",
  "serde",
  "serde_json",

@@ -413,7 +413,8 @@ time per frame and the frame rate, then quits. Reminders stay quiet and
 nothing is written to Google. Run it where its window does not take your
 desk (a second Hyprland output, `hyprctl output create headless`): a
 window nobody sees is paced by the compositor, so read the CPU per frame,
-not the frame rate. `examples/load_spike.rs` times the event loads.
+not the frame rate. macOS in Low Power Mode draws 30 frames a second, each
+dearer on slower cores: compare builds only in the same mode. `examples/load_spike.rs` times the event loads.
 
 ## Screenshots and the demo store
 

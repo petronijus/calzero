@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use calzero::view::period::ViewKind;
 use gpui_kit::*;
+use rustix::time::{ClockId, clock_gettime};
 
 use super::calendar::CalendarView;
 
@@ -94,21 +95,8 @@ impl Bench {
 
 /// The process's CPU time so far, in milliseconds.
 fn cpu_ms() -> f64 {
-    let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
-        return 0.0;
-    };
-    // After the command name in parentheses: utime and stime are fields
-    // 14 and 15 (1-based), in clock ticks.
-    let rest = stat.rsplit_once(')').map_or("", |(_, r)| r);
-    let fields: Vec<&str> = rest.split_whitespace().collect();
-    let ticks = |i: usize| {
-        fields
-            .get(i)
-            .and_then(|f| f.parse::<f64>().ok())
-            .unwrap_or(0.0)
-    };
-    // Fields after ")" start at field 3; utime is 14 → index 11.
-    (ticks(11) + ticks(12)) * 1000.0 / 100.0
+    let t = clock_gettime(ClockId::ProcessCPUTime);
+    t.tv_sec as f64 * 1e3 + t.tv_nsec as f64 / 1e6
 }
 
 fn percentile(sorted: &[Duration], p: f64) -> f64 {
