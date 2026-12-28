@@ -6,13 +6,59 @@
 //! events are not meetings. One that is on now comes first.
 
 use jiff::tz::TimeZone;
-use jiff::{Span, Timestamp};
+use jiff::{SignedDuration, Span, Timestamp};
 use serde_json::{Value, json};
 
 use crate::event::EventTime;
 use crate::view::clock::Clock;
 use crate::view::dates::DateFormat;
 use crate::view::occurrence::Occurrence;
+
+/// What was worked out from the store, kept until the store changes or it
+/// grows old: what is ahead changes mostly with the clock alone.
+#[derive(Debug, Clone)]
+pub struct Kept<T> {
+    value: Option<(Timestamp, T)>,
+    changes: u64,
+}
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self {
+            value: None,
+            changes: 0,
+        }
+    }
+}
+
+impl<T> Kept<T> {
+    /// The store changed: to be read again.
+    pub fn changed(&mut self) {
+        self.value = None;
+        self.changes += 1;
+    }
+
+    /// What was read at most `keeps` before `now`. One from after `now`
+    /// (the clock was put back) is not fresh.
+    pub fn fresh(&self, now: Timestamp, keeps: SignedDuration) -> Option<&T> {
+        let (at, value) = self.value.as_ref()?;
+        let age = now.duration_since(*at);
+        (!age.is_negative() && age < keeps).then_some(value)
+    }
+
+    /// To be handed to [`Kept::keep`] with what a read starting now finds.
+    pub fn reading(&self) -> u64 {
+        self.changes
+    }
+
+    /// Keeps `value`, read as of `at`; not when the store changed since
+    /// the read began (`reading`).
+    pub fn keep(&mut self, at: Timestamp, value: T, reading: u64) {
+        if reading == self.changes {
+            self.value = Some((at, value));
+        }
+    }
+}
 
 /// A meeting for the bar: an occurrence with what its JSON adds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,6 +323,31 @@ mod tests {
             join: join.map(str::to_owned),
             calendar: "Work".into(),
         }
+    }
+
+    #[test]
+    fn kept_until_something_changes_or_it_grows_old() {
+        let hour = SignedDuration::from_hours(1);
+        let (at, soon) = (ts("2026-11-17T09:00:00Z"), ts("2026-11-17T09:59:59Z"));
+        let mut kept = Kept::default();
+        assert_eq!(kept.fresh(at, hour), None);
+        kept.keep(at, 1, kept.reading());
+        assert_eq!(kept.fresh(at, hour), Some(&1));
+        assert_eq!(kept.fresh(soon, hour), Some(&1));
+        assert_eq!(kept.fresh(ts("2026-11-17T10:00:00Z"), hour), None, "old");
+        assert_eq!(
+            kept.fresh(ts("2026-11-17T08:59:59Z"), hour),
+            None,
+            "clock back"
+        );
+        // A read that began before a change is not kept.
+        let reading = kept.reading();
+        kept.changed();
+        assert_eq!(kept.fresh(soon, hour), None);
+        kept.keep(soon, 2, reading);
+        assert_eq!(kept.fresh(soon, hour), None);
+        kept.keep(soon, 3, kept.reading());
+        assert_eq!(kept.fresh(soon, hour), Some(&3));
     }
 
     #[test]

@@ -178,7 +178,7 @@ pub fn occurrences(
             out.items.push(Occurrence::from_stored(e));
         }
     }
-    let masters = store.series_masters()?;
+    let masters = store.series_masters_after(from)?;
     // The exceptions that can replace an instance overlapping the range:
     // their original start lies within the range, or before it by as long
     // as the longest series' events last (and a day for all-day dates).
@@ -258,6 +258,16 @@ pub fn occurrences(
         ))
     });
     Ok(out)
+}
+
+/// The single out of offices on `cal` not over by `now`, soonest first.
+pub fn away_ahead(
+    store: &Store,
+    cal: CalendarKey,
+    now: Timestamp,
+) -> Result<Vec<Occurrence>, store::Error> {
+    let away = store.away_after(cal, now)?;
+    Ok(away.into_iter().map(Occurrence::from_stored).collect())
 }
 
 /// Whether calzero shows a calendar: as the user set it here, else as
@@ -381,7 +391,7 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        let keys = s.replace_calendar_list(ACCOUNT, &entries).unwrap();
+        let keys = s.replace_calendar_list(ACCOUNT, &entries).unwrap().keys;
         let pass = s.begin_sync(keys[0]).unwrap();
         s.apply(&pass, page).unwrap();
         s.finish_sync(pass, "token").unwrap();
@@ -663,7 +673,8 @@ mod tests {
                     entry("hidden", "owner", false, true, true),
                 ],
             )
-            .unwrap();
+            .unwrap()
+            .keys;
         let shown = shown_calendars(&s.calendars().unwrap());
         assert_eq!(shown, [keys[2], keys[1], keys[0]]);
     }

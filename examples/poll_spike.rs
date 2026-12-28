@@ -143,6 +143,7 @@ fn print_update(started: Instant, names: &HashMap<CalendarKey, String>, update: 
             account,
             calendar,
             error,
+            ..
         } => match calendar {
             Some(key) => println!("{at:>7.1?}    {:<40} failed: {error}", name(key)),
             None => println!("{at:>7.1?}  {account}: failed: {error}"),

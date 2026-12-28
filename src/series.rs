@@ -15,9 +15,9 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use jiff::civil::{Date, DateTime};
+use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ToSpan};
+use jiff::{SignedDuration, Timestamp, ToSpan};
 
 use crate::event::{EventTime, OriginalStart, day_bounds};
 use crate::recurrence::{self, Recurrence};
@@ -154,6 +154,42 @@ pub fn instances_between(
     Ok(out)
 }
 
+/// An instant every instance of a series has ended by, `None` when the
+/// series has no end or cannot be read (then a view must try to expand it,
+/// to say so). The store keeps it, so a view reads only the series that can
+/// still have an instance in its range.
+///
+/// It is an upper bound, not the exact end: two days of room cover every
+/// zone an all-day series is seen in and every offset of a timed one's own.
+/// A timed series without a zone of its own recurs in its calendar's, which
+/// may change after this was stored: it counts as endless (Google gives
+/// every series a zone).
+pub fn ended_by(recurrence: &[String], time: &EventTime) -> Option<Timestamp> {
+    let rules = Recurrence::parse(recurrence).ok()?;
+    let (last, lasts) = match time {
+        EventTime::Timed {
+            start,
+            end,
+            start_zone,
+            ..
+        } => {
+            let zone = TimeZone::get(start_zone.as_deref()?).ok()?;
+            (
+                rules.last_start(zone.to_datetime(*start))?,
+                end.duration_since(*start),
+            )
+        }
+        EventTime::AllDay { start, end } => (
+            rules.last_start(start.to_datetime(Time::midnight()))?,
+            end.to_datetime(Time::midnight())
+                .duration_since(start.to_datetime(Time::midnight())),
+        ),
+    };
+    let last = TimeZone::UTC.to_timestamp(last).ok()?;
+    let room = SignedDuration::from_hours(48);
+    last.checked_add(lasts).ok()?.checked_add(room).ok()
+}
+
 fn zone(name: Option<&str>) -> Result<TimeZone, Error> {
     match name {
         Some(n) => TimeZone::get(n).map_err(|_| Error::UnknownZone(n.to_owned())),
@@ -245,7 +281,7 @@ mod tests {
             "id": ACCOUNT, "summary": "P", "accessRole": "owner", "timeZone": "Europe/Prague",
         }))
         .unwrap();
-        let cal = s.replace_calendar_list(ACCOUNT, &[entry]).unwrap()[0];
+        let cal = s.replace_calendar_list(ACCOUNT, &[entry]).unwrap().keys[0];
         let pass = s.begin_sync(cal).unwrap();
         s.apply(&pass, page).unwrap();
         s.finish_sync(pass, "t").unwrap();
@@ -385,5 +421,105 @@ mod tests {
         assert_eq!(instance_base("w_Room"), "w_Room");
         assert_eq!(original_from_id("w", "x_20261109"), None);
         assert_eq!(original_from_id("w", "w_garbage"), None);
+    }
+
+    /// Every instance of each series, expanded over 40 years in the zones
+    /// at both ends of the world, has ended by its [`ended_by`], and that
+    /// is no more than a few days later.
+    #[test]
+    fn no_instance_ends_after_the_series_end() {
+        let zones = ["Europe/Prague", "Pacific/Kiritimati", "Pacific/Pago_Pago"];
+        let timed = |start: &str, hours: i64, zone: &str| {
+            let zone = TimeZone::get(zone).unwrap();
+            let start = zone.to_timestamp(start.parse().unwrap()).unwrap();
+            EventTime::Timed {
+                start,
+                end: start + hours.hours(),
+                start_zone: zone.iana_name().map(str::to_owned),
+                end_zone: None,
+            }
+        };
+        let mut times: Vec<EventTime> = vec![EventTime::AllDay {
+            start: date(2026, 1, 31),
+            end: date(2026, 2, 2),
+        }];
+        for zone in zones {
+            // Late and early on the 31st: another day, and another month,
+            // in UTC.
+            times.push(timed("2026-01-31T00:30", 1, zone));
+            times.push(timed("2026-01-31T23:30", 30, zone));
+        }
+        let ending: &[&[&str]] = &[
+            &["RRULE:FREQ=WEEKLY;UNTIL=20260601T120000Z"],
+            &["RRULE:FREQ=DAILY;INTERVAL=3;UNTIL=20260601"],
+            &["RRULE:FREQ=MONTHLY;UNTIL=20270131T235959"],
+            &["RRULE:FREQ=MONTHLY;COUNT=5"],
+            &["RRULE:FREQ=MONTHLY;BYDAY=-1FR;COUNT=7"],
+            &["RRULE:FREQ=WEEKLY;BYDAY=MO,SU;COUNT=9"],
+            &["RRULE:FREQ=YEARLY;COUNT=6"],
+            &["RRULE:FREQ=DAILY;COUNT=1"],
+            &["RRULE:FREQ=WEEKLY;COUNT=2", "RDATE;VALUE=DATE:20280229"],
+            &["RRULE:FREQ=WEEKLY;COUNT=2", "RDATE:20280229T233000Z"],
+            &["RDATE;TZID=America/New_York:20280229T233000"],
+            &["RRULE:FREQ=WEEKLY;COUNT=3", "EXDATE:20260207T233000Z"],
+        ];
+        let (from, to) = (ts("2020-01-01T00:00:00Z"), ts("2060-01-01T00:00:00Z"));
+        for time in &times {
+            for lines in ending {
+                let lines: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+                let by = ended_by(&lines, time).unwrap_or_else(|| panic!("{lines:?} ends"));
+                let mut master = stored(vec![weekly_standup()]).1;
+                (master.time, master.recurrence) = (time.clone(), lines.clone());
+                let none = SeriesExceptions::default();
+                let last = zones
+                    .iter()
+                    .flat_map(|z| {
+                        let zone = TimeZone::get(z).unwrap();
+                        let all = instances_between(&master, &none, from, to, &zone).unwrap();
+                        let ends = all.into_iter().map(move |i| match i.time {
+                            EventTime::Timed { end, .. } => end,
+                            EventTime::AllDay { end, .. } => {
+                                end.to_zoned(zone.clone()).unwrap().timestamp()
+                            }
+                        });
+                        ends.collect::<Vec<_>>()
+                    })
+                    .max()
+                    .unwrap();
+                assert!(last <= by, "{lines:?} {time:?}: {last} after {by}");
+                // (A rule's `UNTIL` may be a whole period after its last.)
+                let late = by.duration_since(last).as_hours() / 24;
+                assert!(late <= 34, "{lines:?} {time:?}: {late} days late");
+            }
+        }
+    }
+
+    #[test]
+    fn a_series_without_a_known_end_is_endless() {
+        let time = |zone: Option<&str>| EventTime::Timed {
+            start: ts("2026-01-05T08:00:00Z"),
+            end: ts("2026-01-05T09:00:00Z"),
+            start_zone: zone.map(str::to_owned),
+            end_zone: None,
+        };
+        let prague = time(Some("Europe/Prague"));
+        let end = |lines: &[&str], time: &EventTime| {
+            let lines: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+            ended_by(&lines, time)
+        };
+        let until = "RRULE:FREQ=WEEKLY;UNTIL=20260201T000000Z";
+        assert!(end(&[until], &prague).is_some());
+        // No end, or one of two rules without; lines or a zone that do not
+        // read; no zone of its own; a count nobody lives to see.
+        for (lines, time) in [
+            (&["RRULE:FREQ=WEEKLY"][..], &prague),
+            (&[until, "RRULE:FREQ=YEARLY"], &prague),
+            (&["RRULE:FREQ=NEVER"], &prague),
+            (&[until], &time(Some("Nowhere/Land"))),
+            (&[until], &time(None)),
+            (&["RRULE:FREQ=MINUTELY;COUNT=2000000000"], &prague),
+        ] {
+            assert_eq!(end(lines, time), None, "{lines:?}");
+        }
     }
 }

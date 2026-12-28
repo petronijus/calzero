@@ -53,7 +53,8 @@ fn store() -> (Store, Vec<CalendarKey>) {
     s.add_account(ME).expect("account");
     let keys = s
         .replace_calendar_list(ME, &[entry(ME), entry("team")])
-        .expect("calendars");
+        .expect("calendars")
+        .keys;
     let mut declined = timed(
         "declined",
         "2026-11-17T09:00:00+01:00",
@@ -878,6 +879,7 @@ fn someone_elses_calendar_leaves_the_list_on_the_second_click_only(cx: &mut Test
     let keys = h.library.with_store_mut(|s| {
         s.replace_calendar_list(ME, &[entry(ME), entry("team"), friend])
             .expect("calendars")
+            .keys
     });
     h.reload();
     let (team, friend) = (keys[1], keys[2]);
@@ -919,6 +921,7 @@ fn with_friend(h: &mut Harness) -> Vec<CalendarKey> {
     let keys = h.library.with_store_mut(|s| {
         s.replace_calendar_list(ME, &[entry(ME), entry("team"), friend])
             .expect("calendars")
+            .keys
     });
     h.reload();
     keys
@@ -4837,13 +4840,17 @@ fn reminders_come_once_when_due_and_a_call_a_minute_before(cx: &mut TestAppConte
         reminders: true,
         meeting_before: Some(1),
     };
-    let plan_at = |s: &str| library.reminders(instant(s), 30, &zone, alerts);
+    let plan_at = |s: &str| {
+        library
+            .reminders(instant(s), 30, &zone, alerts, &[])
+            .expect("plan")
+    };
     let (tx, _rx) = async_channel::unbounded();
     let mut look = |at: &str| {
         let plan = plan_at(at);
         let now = instant(at);
         let tx = tx.clone();
-        h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.show_due(plan, now, &tx, cx)));
+        h.cx.update(|_, cx| h.view.update(cx, |v, _| v.show_due(&plan, now, &tx)));
     };
     look("2026-11-19T09:40:00+01:00"); // the first look starts the clock
     look("2026-11-19T09:49:00+01:00");
@@ -4858,6 +4865,205 @@ fn reminders_come_once_when_due_and_a_call_a_minute_before(cx: &mut TestAppConte
             ("sync".to_string(), instant("2026-11-19T09:59:00+01:00")),
         ]
     );
+}
+
+#[gpui::test]
+fn reminders_are_picked_from_a_plan_kept_until_something_changes(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let reminding = |id: &str| {
+        let mut e = organised(id, "2026-11-18T12:00:00+01:00", "2026-11-18T12:30:00+01:00");
+        e["reminders"] =
+            json!({"useDefault": false, "overrides": [{"method": "popup", "minutes": 10}]});
+        e
+    };
+    let (tx, _rx) = async_channel::unbounded();
+    let look = |h: &mut Harness<'_>, at: &str| -> Vec<String> {
+        let tx = tx.clone();
+        h.cx.update(|_, cx| {
+            h.view.update(cx, |v, cx| {
+                v.fixed_now = Some(instant(at));
+                v.check_reminders(tx, cx);
+            })
+        });
+        h.cx.run_until_parked();
+        h.read(|v| v.reminders.shown.iter().map(|(t, _)| t.clone()).collect())
+    };
+    h.store_put(cal, reminding("first"));
+    h.reload();
+    assert!(look(&mut h, "2026-11-18T11:30:00+01:00").is_empty());
+    // Put in the store behind the view's back: the plan does not have it.
+    h.store_put(cal, reminding("second"));
+    assert_eq!(look(&mut h, "2026-11-18T11:50:10+01:00"), ["first"]);
+    // A reload plans again; what was shown is not shown again.
+    h.reload();
+    assert_eq!(look(&mut h, "2026-11-18T11:50:40+01:00"), ["first"]);
+    let mut third = reminding("third");
+    third["start"]["dateTime"] = "2026-11-18T12:01:00+01:00".into();
+    h.store_put(cal, third);
+    h.reload();
+    assert_eq!(
+        look(&mut h, "2026-11-18T11:51:10+01:00"),
+        ["first", "third"]
+    );
+    // Turned off in the settings, the plan is not the one asked for.
+    let mut fourth = reminding("fourth");
+    fourth["start"]["dateTime"] = "2026-11-18T12:02:00+01:00".into();
+    h.store_put(cal, fourth);
+    h.reload();
+    look(&mut h, "2026-11-18T11:51:40+01:00");
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.prefs.reminders = false));
+    assert_eq!(
+        look(&mut h, "2026-11-18T11:52:10+01:00"),
+        ["first", "third"]
+    );
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.prefs.reminders = true));
+    // An hour later the plan is made again, change or not.
+    let mut later = reminding("later");
+    later["start"]["dateTime"] = "2026-11-18T13:10:00+01:00".into();
+    later["end"]["dateTime"] = "2026-11-18T13:30:00+01:00".into();
+    h.store_put(cal, later);
+    assert_eq!(
+        look(&mut h, "2026-11-18T13:00:10+01:00"),
+        ["first", "third", "later"]
+    );
+}
+
+#[gpui::test]
+fn a_calendar_list_as_it_was_reads_nothing_again(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mut listed = |changed: bool| {
+        let before = h.read(|v| v.load_seq);
+        h.cx.update(|_, cx| {
+            h.view.update(cx, |v, cx| {
+                v.status
+                    .failures
+                    .insert((ME.into(), None), "no network".into());
+                let list = calzero::sync::CalendarList {
+                    calendars: Vec::new(),
+                    rejected: Vec::new(),
+                    changed,
+                };
+                let account = ME.into();
+                v.on_update(Update::CalendarList { account, list }, cx);
+                assert!(v.status.failures.is_empty(), "the account answers again");
+            })
+        });
+        h.cx.run_until_parked();
+        h.read(|v| v.load_seq) - before
+    };
+    assert_eq!(listed(false), 0);
+    assert_eq!(listed(true), 1);
+}
+
+#[gpui::test]
+fn a_pass_that_failed_halfway_shows_what_it_stored(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let start = "2026-11-19T10:00:00+01:00";
+    h.store_put(cal, organised("stored", start, "2026-11-19T10:30:00+01:00"));
+    let mut fail = |changed: bool| {
+        h.cx.update(|_, cx| {
+            h.view.update(cx, |v, cx| {
+                let update = Update::Failed {
+                    account: ME.into(),
+                    calendar: Some(cal),
+                    error: calzero::sync::Error::NotPolled { account: ME.into() },
+                    changed,
+                };
+                v.on_update(update, cx);
+            })
+        });
+        h.cx.run_until_parked();
+        h.ids().contains(&"stored".to_owned())
+    };
+    assert!(!fail(false), "nothing to read");
+    assert!(fail(true));
+}
+
+#[gpui::test]
+fn an_invitation_whose_event_is_over_leaves_the_inbox_by_the_clock(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let start = "2026-11-18T11:10:00+01:00";
+    let soon = invitation("soon", start, "2026-11-18T11:20:00+01:00", "needsAction");
+    h.store_put(cal, soon);
+    let view = h.view.clone();
+    h.cx.update(|_, cx| view.update(cx, |v, cx| v.refresh_invites(true, cx)));
+    h.cx.run_until_parked();
+    let listed =
+        |h: &mut Harness<'_>| -> bool { h.read(|v| v.invites.list.iter().any(|o| o.id == "soon")) };
+    assert!(listed(&mut h));
+    let mut tick = |at: &str| {
+        let now = instant(at);
+        h.cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.fixed_now = Some(now);
+                v.invites.forget_reading();
+                v.tick_clock(cx);
+            })
+        });
+        h.cx.run_until_parked();
+        listed(&mut h)
+    };
+    assert!(tick("2026-11-18T11:19:00+01:00"));
+    assert!(!tick("2026-11-18T11:20:00+01:00"));
+}
+
+#[gpui::test]
+fn an_invitation_read_too_soon_after_the_last_one_is_caught_up(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let listed =
+        |h: &mut Harness<'_>| -> bool { h.read(|v| v.invites.list.iter().any(|o| o.id == "late")) };
+    let tick = |h: &mut Harness<'_>| {
+        h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.tick_clock(cx)));
+        h.cx.run_until_parked();
+    };
+    // The inbox was read when the window opened: within the minute, the
+    // reload shows the event and puts the inbox off.
+    let (start, end) = ("2026-11-20T10:00:00+01:00", "2026-11-20T11:00:00+01:00");
+    h.store_put(cal, invitation("late", start, end, "needsAction"));
+    h.reload();
+    tick(&mut h);
+    assert!(!listed(&mut h));
+    // The minute over, the clock reads it with nothing new in the store.
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.invites.forget_reading()));
+    tick(&mut h);
+    assert!(listed(&mut h));
+}
+
+#[gpui::test]
+fn a_store_that_did_not_read_is_read_again_by_the_clock(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let (start, end) = ("2026-11-18T12:00:00+01:00", "2026-11-18T12:30:00+01:00");
+    let mut e = organised("soon", start, end);
+    e["reminders"] =
+        json!({"useDefault": false, "overrides": [{"method": "popup", "minutes": 10}]});
+    h.store_put(cal, e);
+    let (tx, _rx) = async_channel::unbounded();
+    let at = |h: &mut Harness<'_>, now: &str| -> (bool, bool, usize) {
+        let (now, tx) = (instant(now), tx.clone());
+        h.cx.update(|_, cx| {
+            h.view.update(cx, |v, cx| {
+                v.fixed_now = Some(now);
+                v.tick_clock(cx);
+                v.check_reminders(tx, cx);
+            })
+        });
+        h.cx.run_until_parked();
+        let there = h.ids().contains(&"soon".to_owned());
+        h.read(|v| (v.status.error.is_some(), there, v.reminders.shown.len()))
+    };
+    assert_eq!(at(&mut h, "2026-11-18T11:49:50+01:00"), (false, false, 0));
+    h.library.set_broken(true);
+    h.reload();
+    assert_eq!(at(&mut h, "2026-11-18T11:50:20+01:00"), (true, false, 0));
+    // It reads again: the events are there, and the reminder that came due
+    // meanwhile.
+    h.library.set_broken(false);
+    assert_eq!(at(&mut h, "2026-11-18T11:50:50+01:00"), (false, true, 1));
 }
 
 #[gpui::test]
@@ -7604,25 +7810,25 @@ fn the_bar_asks_the_running_app_what_is_next(cx: &mut TestAppContext) {
     assert!(!has(&first, "Just added"));
     // A change the app knows of shows at once, though it keeps the list.
     let cal = h.keys[0];
-    let mut added = timed(
-        "added",
-        "2026-11-18T15:00:00+01:00",
-        "2026-11-18T15:30:00+01:00",
-    );
-    added["summary"] = "Just added".into();
-    h.store_put(cal, added);
+    let ending = |id: &str, title: &str| {
+        let mut e = timed(id, "2026-11-18T10:30:00+01:00", "2026-11-18T11:03:00+01:00");
+        e["summary"] = title.into();
+        e
+    };
+    h.store_put(cal, ending("added", "Just added"));
     assert_eq!(ask(&mut h), first, "kept until something changes");
     h.reload();
     assert!(has(&ask(&mut h), "Just added"));
     // Over, it is gone without another read.
+    let mut unread = ending("unread", "Not read");
+    unread["end"]["dateTime"] = "2026-11-18T12:00:00+01:00".into();
+    h.store_put(cal, unread);
     h.cx.update(|_, cx| {
         h.view.update(cx, |v, _| {
-            v.fixed_now = Some("2026-11-18T14:31:00Z".parse().expect("now"));
-            let at = "2026-11-18T14:30:00Z".parse().expect("then");
-            let list = v.bar_meetings_for_test();
-            list.0 = at;
+            v.fixed_now = Some("2026-11-18T10:03:30Z".parse().expect("now"));
         })
     });
+    assert!(!has(&ask(&mut h), "Not read"));
     assert!(!has(&ask(&mut h), "Just added"));
 }
 

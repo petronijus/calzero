@@ -26,7 +26,7 @@ pub fn pending(items: &[Occurrence], now: Timestamp, zone: &TimeZone) -> Vec<usi
         .iter()
         .enumerate()
         .filter(|(_, o)| o.unanswered && !o.declined)
-        .filter(|(_, o)| end_of(o, zone) > now)
+        .filter(|(_, o)| !is_over(o, now, zone))
         .map(|(i, o)| (o.start(zone), i))
         .collect();
     order.sort();
@@ -38,6 +38,11 @@ pub fn pending(items: &[Occurrence], now: Timestamp, zone: &TimeZone) -> Vec<usi
         }
     }
     out
+}
+
+/// Whether the event is over by `now`.
+pub fn is_over(o: &Occurrence, now: Timestamp, zone: &TimeZone) -> bool {
+    end_of(o, zone) <= now
 }
 
 /// What an invitation is known by in the inbox: its calendar and its

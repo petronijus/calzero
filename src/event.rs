@@ -14,6 +14,7 @@
 //!   converted to instants (a holiday on 24 December is that date wherever
 //!   the viewer is).
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use jiff::Timestamp;
@@ -121,8 +122,55 @@ pub struct Event {
     pub edit: EditFacts,
     /// Its own colour (`colorId`, 1 to 11), over its calendar's.
     pub color_id: Option<String>,
+    /// Google's `eventType` (`outOfOffice`, `focusTime`, …).
+    pub event_type: Option<String>,
+    /// The other people invited (see [`guests`]).
+    pub guests: Vec<Guest>,
     /// The whole JSON object from the API.
     pub raw: Value,
+}
+
+/// Someone invited to an event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guest {
+    /// Lower case.
+    pub email: String,
+    pub name: Option<String>,
+}
+
+/// The people invited to an event besides the calendar itself and rooms,
+/// each once, by e-mail; one Google names no e-mail of is left out. Read
+/// leniently from the event's JSON, as [`EditFacts::of`] counts them.
+pub fn guests(raw: &Value) -> Vec<Guest> {
+    let list = raw.get("attendees").and_then(Value::as_array);
+    let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for a in list.into_iter().flatten().filter(|a| is_guest(a)) {
+        let text = |key| a.get(key).and_then(Value::as_str);
+        if let Some(email) = text("email") {
+            let name = out.entry(email.to_ascii_lowercase()).or_default();
+            if name.is_none() {
+                *name = text("displayName").map(str::to_owned);
+            }
+        }
+    }
+    out.into_iter()
+        .map(|(email, name)| Guest { email, name })
+        .collect()
+}
+
+/// Whether an attendee is another person: not the calendar itself, not a
+/// room.
+fn is_guest(attendee: &Value) -> bool {
+    !flag(attendee.get("self")) && !flag(attendee.get("resource"))
+}
+
+fn flag(v: Option<&Value>) -> bool {
+    v.and_then(Value::as_bool) == Some(true)
+}
+
+/// Google's `eventType` of an event, from its JSON.
+pub fn event_type(raw: &Value) -> Option<&str> {
+    raw.get("eventType").and_then(Value::as_str)
 }
 
 /// What an edit of an event needs to know about it: whether this copy is
@@ -140,16 +188,10 @@ pub struct EditFacts {
 impl EditFacts {
     /// Read leniently from an event's JSON: an odd value reads as absent.
     pub fn of(raw: &Value) -> Self {
-        let flag = |v: Option<&Value>| v.and_then(Value::as_bool) == Some(true);
         let guests = raw
             .get("attendees")
             .and_then(Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .filter(|a| !flag(a.get("self")) && !flag(a.get("resource")))
-                    .count()
-            })
-            .unwrap_or(0);
+            .map_or(0, |list| list.iter().filter(|a| is_guest(a)).count());
         Self {
             organizer_self: flag(raw.get("organizer").and_then(|o| o.get("self"))),
             guests_can_modify: flag(raw.get("guestsCanModify")),
@@ -261,6 +303,8 @@ impl Change {
                 .and_then(Value::as_str)
                 .filter(|c| !c.is_empty())
                 .map(str::to_owned),
+            event_type: event_type(&raw).map(str::to_owned),
+            guests: guests(&raw),
             raw,
         })))
     }

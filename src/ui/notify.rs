@@ -11,34 +11,52 @@
 //! too, with Yes / No / Maybe (answered as from the inbox: nobody
 //! e-mailed; a series asks this event or all first) and Open.
 //!
-//! What is due is worked out off the UI thread every half minute
-//! (`Library::reminders`, `calzero::upcoming::fires`); a reminder that
-//! came due while the machine slept is dropped after ten minutes. The
+//! The reminders ahead are planned off the UI thread (`Library::reminders`)
+//! and kept in memory; every half minute the ones due are picked from the
+//! plan (`calzero::upcoming::fires`). It is made again when the store
+//! changed or after an hour, so a quiet calendar costs no reads. A reminder
+//! that came due while the machine slept is dropped after ten minutes. The
 //! notification is `notify-send`, run on a thread of its own that waits
 //! for the button pressed; titles go to it as arguments, never through a
 //! shell, with markup characters escaped.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::time::Duration;
 
 use async_channel::Sender;
-use calzero::upcoming::fires;
+use calzero::upcoming::{Alerts, Kept, fires};
+use calzero::view::calls::CustomLink;
 use calzero::view::occurrence::Occurrence;
 use calzero::view::selection::EventKey;
 use gpui_kit::*;
-use jiff::{Span, Timestamp};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Span, Timestamp};
 
 use super::calendar::CalendarView;
 use super::data::Reminder;
 
 /// How often due reminders are looked for.
 pub const CHECK: Duration = Duration::from_secs(30);
-/// How far ahead reminders are planned.
+/// How far ahead reminders are looked for.
 const AHEAD_HOURS: i64 = 30;
+/// How long a plan is kept when nothing changes; it reaches this much
+/// further, so its last look sees as far as its first.
+const KEEPS_HOURS: i64 = 1;
+
+/// What a plan was made for: another needs a plan of its own.
+#[derive(Clone, PartialEq)]
+struct PlanFor {
+    zone: TimeZone,
+    alerts: Alerts,
+    links: Vec<CustomLink>,
+}
 
 /// What was shown, and what comes back.
 #[derive(Default)]
 pub struct Reminders {
+    /// The reminders ahead, as last planned.
+    plan: Kept<(PlanFor, Rc<[Reminder]>)>,
     sent: HashSet<(EventKey, i64)>,
     last: Option<Timestamp>,
     snoozed: Vec<(Timestamp, Reminder)>,
@@ -69,6 +87,13 @@ pub enum Pressed {
     Show(Occurrence),
 }
 
+impl Reminders {
+    /// The store changed: to be planned again.
+    pub fn changed(&mut self) {
+        self.plan.changed();
+    }
+}
+
 impl CalendarView {
     /// Looks for reminders due since the last look (off the UI thread)
     /// and shows them.
@@ -79,38 +104,76 @@ impl CalendarView {
         let Some(library) = self.library.clone() else {
             return;
         };
-        let now = Timestamp::now();
-        let zone = self.zone.clone();
-        let alerts = calzero::upcoming::Alerts {
-            reminders: self.prefs.reminders,
-            meeting_before: self.prefs.meeting_alert.minutes(),
+        let now = self.fixed_now.unwrap_or_else(Timestamp::now);
+        let made_for = PlanFor {
+            zone: self.zone.clone(),
+            alerts: Alerts {
+                reminders: self.prefs.reminders,
+                meeting_before: self.prefs.meeting_alert.minutes(),
+            },
+            links: self.calls.links.clone(),
         };
+        let keeps = SignedDuration::from_hours(KEEPS_HOURS);
+        if let Some((of, plan)) = self.reminders.plan.fresh(now, keeps)
+            && *of == made_for
+        {
+            let plan = plan.clone();
+            self.show_due(&plan, now, &pressed);
+            return;
+        }
+        let reading = self.reminders.plan.reading();
         self.reminders.task = Some(cx.spawn(async move |this, cx| {
-            let planned = cx
+            let (made_for, planned) = cx
                 .background_executor()
-                .spawn(async move { library.reminders(now, AHEAD_HOURS, &zone, alerts) })
+                .spawn(async move {
+                    let PlanFor {
+                        zone,
+                        alerts,
+                        links,
+                    } = &made_for;
+                    let hours = AHEAD_HOURS + KEEPS_HOURS;
+                    let planned = library.reminders(now, hours, zone, *alerts, links);
+                    (made_for, planned)
+                })
                 .await;
-            let _ = this.update(cx, |v, cx| {
+            let _ = this.update(cx, |v, _| {
                 v.reminders.task = None;
-                v.show_due(planned, now, &pressed, cx);
+                match planned {
+                    Ok(list) => {
+                        let list: Rc<[Reminder]> = list.into();
+                        let kept = (made_for, list.clone());
+                        v.reminders.plan.keep(now, kept, reading);
+                        v.show_due(&list, now, &pressed);
+                    }
+                    // The snoozed ones come back all the same; the next look
+                    // reads again, from where this one should have.
+                    Err(_) => {
+                        let last = v.reminders.last;
+                        v.show_due(&[], now, &pressed);
+                        v.reminders.last = last;
+                    }
+                }
             });
         }));
     }
 
+    /// Shows what of `planned` came due since the last look, and the
+    /// snoozed ones whose time has come. Nothing of an event that has
+    /// started.
     pub(super) fn show_due(
         &mut self,
-        planned: Vec<Reminder>,
+        planned: &[Reminder],
         now: Timestamp,
         pressed: &Sender<Pressed>,
-        _cx: &mut Context<Self>,
     ) {
         // The first look reaches back as far as a reminder may be late.
         let start = now.checked_sub(Span::new().minutes(10)).unwrap_or(now);
         let last = *self.reminders.last.get_or_insert(start);
         self.reminders.last = Some(now);
         let mut due: Vec<Reminder> = planned
-            .into_iter()
-            .filter(|r| fires(r.at, last, now))
+            .iter()
+            .filter(|r| r.start > now && fires(r.at, last, now))
+            .cloned()
             .collect();
         // Snoozed ones whose time has come.
         let (back, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.reminders.snoozed)

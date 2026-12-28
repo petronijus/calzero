@@ -7,8 +7,10 @@
 //! (`calzero::view::inbox::Seen`): what already waited the first time,
 //! and what was put aside, is not.
 //!
-//! The events are read off the UI thread: when the inbox opens, and after
-//! the views reload, at most once a minute. An answer goes as the panel's
+//! The events are read off the UI thread: when the inbox opens, and, at
+//! most once a minute, after the views reload, when a listed event is over
+//! and when a new day begins; a reading put off for the minute is caught up
+//! by the clock. An answer goes as the panel's
 //! does: on the account's own copy, nobody e-mailed, `Ctrl+Z` takes it
 //! back.
 
@@ -43,7 +45,18 @@ pub struct Invites {
     /// What is not listed (see the module notes); `None` until read.
     seen: Option<calzero::view::inbox::Seen>,
     read_at: Option<Instant>,
+    /// A reading was asked for and not begun, or it failed: the clock's
+    /// next tick asks again.
+    stale: bool,
     task: Option<Task<()>>,
+}
+
+#[cfg(test)]
+impl Invites {
+    /// As if the last reading were over a minute ago.
+    pub fn forget_reading(&mut self) {
+        self.read_at = None;
+    }
 }
 
 /// The open inbox: the chosen row.
@@ -60,6 +73,7 @@ impl CalendarView {
         if self.invites.task.is_some()
             || (!force && self.invites.read_at.is_some_and(|t| t.elapsed() < REFRESH))
         {
+            self.invites.stale = true;
             return;
         }
         let Some(library) = self.library.clone() else {
@@ -70,6 +84,7 @@ impl CalendarView {
         let end = today
             .checked_add(jiff::Span::new().days(AHEAD_DAYS))
             .unwrap_or(today);
+        self.invites.stale = false;
         self.invites.task = Some(cx.spawn(async move |this, cx| {
             let list = cx
                 .background_executor()
@@ -105,6 +120,7 @@ impl CalendarView {
                 .await;
             let _ = this.update(cx, |v, cx| {
                 v.invites.task = None;
+                v.invites.stale |= list.is_none();
                 if let Some((list, seen, updated)) = list {
                     v.invites.seen = Some(seen);
                     v.invites.list = Rc::new(list);
@@ -118,6 +134,14 @@ impl CalendarView {
                 cx.notify();
             });
         }));
+    }
+
+    /// Whether the invitations are to be read again with nothing new in the
+    /// store: a reading is still owed, or a listed event is over (its
+    /// series' next one takes its place).
+    pub(super) fn invites_due(&self) -> bool {
+        let over = |o| calzero::view::inbox::is_over(o, self.now, &self.zone);
+        self.invites.stale || self.invites.list.iter().any(over)
     }
 
     /// `I`: the inbox, or closed again.

@@ -55,8 +55,9 @@ use serde_json::Value;
 use crate::auth::{AccountClient, ClientKind};
 use crate::calendar::{AccessRole, CalendarEntry};
 use crate::event::{
-    Change, EditFacts, EventTime, OriginalStart, ParseError, Response, Status, day_bounds,
+    Change, EditFacts, EventTime, Guest, OriginalStart, ParseError, Response, Status, day_bounds,
 };
+use crate::series::ended_by;
 
 pub use schema::LATEST as SCHEMA_VERSION;
 
@@ -111,6 +112,15 @@ pub struct StoredCalendar {
     pub account: String,
     pub entry: CalendarEntry,
     pub prefs: CalendarPrefs,
+}
+
+/// What [`Store::replace_calendar_list`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredList {
+    /// The calendars' keys, in the order of the entries.
+    pub keys: Vec<CalendarKey>,
+    /// Whether the list differs from the one stored before.
+    pub changed: bool,
 }
 
 /// The app's own view of a calendar; never sent to Google.
@@ -243,6 +253,17 @@ pub enum Error {
     SyncBusy(CalendarKey),
     /// New events cannot go to a calendar the account may only read.
     ReadOnlyCalendar(CalendarKey),
+}
+
+impl Error {
+    /// Whether one stored value does not read (its text is broken), rather
+    /// than the store: the rows around it still do.
+    pub fn is_unreadable_value(&self) -> bool {
+        matches!(
+            self,
+            Error::Sqlite(rusqlite::Error::FromSqlConversionFailure(..))
+        )
+    }
 }
 
 impl fmt::Display for Error {
@@ -497,8 +518,8 @@ impl Store {
     /// Replaces an account's calendar list with a complete fresh one
     /// (every page of `calendarList.list`). Calendars already known keep
     /// their key, sync state and events; calendars missing from `entries`
-    /// are forgotten with their events. Returns the keys in `entries`'
-    /// order.
+    /// are forgotten with their events. A list equal to the stored one
+    /// writes nothing, so nobody has to read again.
     ///
     /// The list must be fetched with `showHidden=true`: Google leaves
     /// hidden calendars out otherwise, and they would be forgotten here.
@@ -506,7 +527,7 @@ impl Store {
         &mut self,
         account: &str,
         entries: &[CalendarEntry],
-    ) -> Result<Vec<CalendarKey>, Error> {
+    ) -> Result<StoredList, Error> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -517,6 +538,13 @@ impl Store {
             .optional()?;
         if known.is_none() {
             return Err(Error::UnknownAccount(account.to_owned()));
+        }
+        let stored = calendar_list(&tx, account)?;
+        if stored.iter().map(|(_, e)| e).eq(entries) {
+            return Ok(StoredList {
+                keys: stored.into_iter().map(|(key, _)| key).collect(),
+                changed: false,
+            });
         }
         let mut keys = Vec::with_capacity(entries.len());
         {
@@ -570,42 +598,29 @@ impl Store {
             params![account, keep],
         )?;
         tx.commit()?;
-        Ok(keys)
+        Ok(StoredList {
+            keys,
+            changed: true,
+        })
     }
 
     /// Every calendar, grouped by account (in the order the accounts were
     /// added), each account's in its calendar list order.
     pub fn calendars(&self) -> Result<Vec<StoredCalendar>, Error> {
-        let mut stmt = self.conn.prepare(
-            "SELECT c.cal, c.account, c.id, c.summary, c.summary_override, c.time_zone,
-                    c.access_role, c.background_color, c.foreground_color, c.is_primary,
-                    c.hidden, c.selected, c.etag, c.raw,
-                    p.shown, p.color, p.position, COALESCE(p.is_default, 0)
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {ENTRY_COLUMNS}, c.account, p.shown, p.color, p.position,
+                    COALESCE(p.is_default, 0)
              FROM calendars c JOIN accounts a ON a.email = c.account
              LEFT JOIN calendar_prefs p ON p.cal = c.cal
              ORDER BY a.added_utc, a.email, p.position IS NULL, p.position, c.list_order,
-                      c.cal",
-        )?;
+                      c.cal"
+        ))?;
         let rows = stmt.query_map([], |r| {
-            let role: String = r.get(6)?;
+            let (key, entry) = read_entry(r)?;
             Ok(StoredCalendar {
-                key: CalendarKey(r.get(0)?),
-                account: r.get(1)?,
-                entry: CalendarEntry {
-                    id: r.get(2)?,
-                    summary: r.get(3)?,
-                    summary_override: r.get(4)?,
-                    time_zone: r.get(5)?,
-                    access_role: AccessRole::parse(&role)
-                        .ok_or_else(|| corrupt(6, format!("access role `{role}`")))?,
-                    background_color: r.get(7)?,
-                    foreground_color: r.get(8)?,
-                    primary: r.get(9)?,
-                    hidden: r.get(10)?,
-                    selected: r.get(11)?,
-                    etag: r.get(12)?,
-                    raw: json(r, 13)?,
-                },
+                key,
+                account: r.get(13)?,
+                entry,
                 prefs: CalendarPrefs {
                     shown: r.get(14)?,
                     color: r.get(15)?,
@@ -894,13 +909,23 @@ impl Store {
 
     /// The masters of every recurring series that is not cancelled.
     pub fn series_masters(&self) -> Result<Vec<StoredEvent>, Error> {
+        self.series_masters_after(Timestamp::MIN)
+    }
+
+    /// The masters of the series that can have an instance ending at `from`
+    /// or later: all but the cancelled ones and those over by then
+    /// ([`crate::series::ended_by`]). Most series of a store of some years
+    /// are long over.
+    pub fn series_masters_after(&self, from: Timestamp) -> Result<Vec<StoredEvent>, Error> {
         let sql = format!(
-            "SELECT {EVENT_COLUMNS} FROM events e JOIN calendars c ON c.cal = e.cal
-             WHERE e.recurrence IS NOT NULL AND e.status IN ('confirmed', 'tentative')
+            "SELECT {EVENT_COLUMNS} FROM events e INDEXED BY events_series_end
+             JOIN calendars c ON c.cal = e.cal
+             WHERE e.recurrence IS NOT NULL AND e.series_end_utc >= ?1
+               AND e.status IN ('confirmed', 'tentative')
              ORDER BY e.cal, e.id"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map([], read_event)?;
+        let rows = stmt.query_map([from.as_second()], read_event)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -1051,32 +1076,21 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The single out of office events on `cal` that end after `at`, as id,
-    /// start and end (UTC seconds), soonest first.
-    pub fn away_after(
-        &self,
-        cal: CalendarKey,
-        at: Timestamp,
-    ) -> Result<Vec<(String, Timestamp, Timestamp)>, Error> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, start_utc, end_utc FROM events
-              WHERE cal = ?1 AND kind = 'timed' AND end_utc > ?2
-                AND recurrence IS NULL AND recurring_event_id IS NULL
-                AND status IN ('confirmed', 'tentative')
-                AND json_extract(raw, '$.eventType') = 'outOfOffice'
-              ORDER BY start_utc, id",
-        )?;
-        let rows = stmt.query_map(params![cal.0, at.as_second()], |r| {
-            Ok((r.get(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (id, start, end) = row?;
-            if let (Ok(s), Ok(e)) = (Timestamp::from_second(start), Timestamp::from_second(end)) {
-                out.push((id, s, e));
-            }
-        }
-        Ok(out)
+    /// The single out of office events on `cal` that end after `at`,
+    /// soonest first.
+    pub fn away_after(&self, cal: CalendarKey, at: Timestamp) -> Result<Vec<StoredEvent>, Error> {
+        let sql = format!(
+            "SELECT {EVENT_COLUMNS} FROM events e INDEXED BY events_away
+             JOIN calendars c ON c.cal = e.cal
+             WHERE e.cal = ?1 AND e.event_type = 'outOfOffice' AND e.end_utc > ?2
+               AND e.kind = 'timed'
+               AND e.recurrence IS NULL AND e.recurring_event_id IS NULL
+               AND e.status IN ('confirmed', 'tentative')
+             ORDER BY e.start_utc, e.id"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(params![cal.0, at.as_second()], read_event)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The full JSON Google sent for an event (the event panel's fields).
@@ -1084,7 +1098,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT raw FROM events WHERE cal = ?1 AND id = ?2",
+                "SELECT raw FROM event_json WHERE cal = ?1 AND id = ?2",
                 params![cal.0, id],
                 |r| json(r, 0),
             )
@@ -1096,16 +1110,10 @@ impl Store {
     /// themselves, not rooms, not cancelled events.
     pub fn people_met(&self, limit: usize) -> Result<Vec<crate::people::Found>, Error> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT lower(json_extract(a.value, '$.email')) AS email,
-                    max(json_extract(a.value, '$.displayName')),
-                    count(*), max(e.start_utc)
-               FROM events e, json_each(e.raw, '$.attendees') a
-              WHERE e.guests > 0 AND e.status != 'cancelled'
-                AND json_extract(a.value, '$.self') IS NOT 1
-                AND json_extract(a.value, '$.resource') IS NOT 1
-                AND email IS NOT NULL
-                AND email NOT IN (SELECT lower(email) FROM accounts)
-              GROUP BY email
+            "SELECT g.email, max(g.name), count(*), max(e.start_utc)
+               FROM event_guests g JOIN events e ON e.cal = g.cal AND e.id = g.id
+              WHERE g.email NOT IN (SELECT lower(email) FROM accounts)
+              GROUP BY g.email
               ORDER BY count(*) DESC, max(e.start_utc) DESC
               LIMIT ?1",
         )?;
@@ -1187,11 +1195,11 @@ fn migrate(conn: &mut Connection) -> Result<(), Error> {
             supported: SCHEMA_VERSION,
         });
     }
-    for (from, sql) in schema::MIGRATIONS.iter().enumerate().skip(found as usize) {
+    for (from, step) in schema::MIGRATIONS.iter().enumerate().skip(found as usize) {
         let to = from as u32 + 1;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if user_version(&tx)? < to {
-            tx.execute_batch(sql)?;
+            step.run(&tx)?;
             tx.pragma_update(None, "user_version", to)?;
         }
         tx.commit()?;
@@ -1247,7 +1255,8 @@ fn check_pass(tx: &Transaction<'_>, pass: &SyncPass) -> Result<Option<String>, E
     Ok(zone)
 }
 
-/// Every column of an `events` row, in the order [`EventRow`] binds them.
+/// An event as the store keeps it: its `events` row, its JSON and its
+/// guests.
 #[derive(Default)]
 struct EventRow<'a> {
     id: &'a str,
@@ -1264,6 +1273,8 @@ struct EventRow<'a> {
     start_date: Option<String>,
     end_date: Option<String>,
     recurrence: Option<String>,
+    /// Set with `recurrence`, and only then.
+    series_end_utc: Option<i64>,
     recurring_event_id: Option<&'a str>,
     original_start_utc: Option<i64>,
     original_start_date: Option<String>,
@@ -1271,6 +1282,8 @@ struct EventRow<'a> {
     self_response: Option<&'a str>,
     edit: EditFacts,
     color_id: Option<&'a str>,
+    event_type: Option<&'a str>,
+    guests: &'a [Guest],
     raw: &'a str,
 }
 
@@ -1279,11 +1292,11 @@ impl EventRow<'_> {
         let mut stmt = tx.prepare_cached(
             "INSERT OR REPLACE INTO events (cal, id, status, etag, updated, ical_uid, summary,
                  kind, start_utc, end_utc, start_zone, end_zone, start_date, end_date,
-                 recurrence, recurring_event_id, original_start_utc, original_start_date,
-                 parse_error, raw, sync_generation, self_response, organizer_self,
-                 guests_can_modify, guests, color_id, derived)
+                 recurrence, series_end_utc, recurring_event_id, original_start_utc,
+                 original_start_date, parse_error, sync_generation, self_response,
+                 organizer_self, guests_can_modify, guests, color_id, event_type, derived)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                 ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+                 ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
         )?;
         stmt.execute(params![
             pass.cal.0,
@@ -1301,19 +1314,29 @@ impl EventRow<'_> {
             self.start_date,
             self.end_date,
             self.recurrence,
+            self.series_end_utc,
             self.recurring_event_id,
             self.original_start_utc,
             self.original_start_date,
             self.parse_error,
-            self.raw,
             pass.generation,
             self.self_response,
             self.edit.organizer_self,
             self.edit.guests_can_modify,
             self.edit.guests,
             self.color_id,
+            self.event_type,
             DERIVED,
         ])?;
+        // The replaced row took its JSON and its guests with it.
+        tx.prepare_cached("INSERT INTO event_json (cal, id, raw) VALUES (?1, ?2, ?3)")?
+            .execute(params![pass.cal.0, self.id, self.raw])?;
+        let mut guest = tx.prepare_cached(
+            "INSERT INTO event_guests (cal, id, email, name) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for g in self.guests {
+            guest.execute(params![pass.cal.0, self.id, g.email, g.name])?;
+        }
         Ok(())
     }
 }
@@ -1396,6 +1419,8 @@ fn apply_one(
                 self_response: e.self_response.map(Response::as_str),
                 edit: e.edit,
                 color_id: e.color_id.as_deref(),
+                event_type: e.event_type.as_deref(),
+                guests: &e.guests,
                 raw: &raw_text,
                 ..EventRow::default()
             };
@@ -1420,6 +1445,8 @@ fn apply_one(
             }
             if e.is_series_master() {
                 row.recurrence = Some(Value::from(e.recurrence.clone()).to_string());
+                let end = ended_by(&e.recurrence, &e.time);
+                row.series_end_utc = Some(end.map_or(schema::ENDLESS, |t| t.as_second()));
             }
             (row.original_start_utc, row.original_start_date) =
                 original_start_columns(e.original_start);
@@ -1563,6 +1590,43 @@ fn read_event(r: &Row<'_>) -> rusqlite::Result<StoredEvent> {
         },
         color_id: r.get(22)?,
     })
+}
+
+const ENTRY_COLUMNS: &str = "c.cal, c.id, c.summary, c.summary_override, c.time_zone, \
+     c.access_role, c.background_color, c.foreground_color, c.is_primary, c.hidden, \
+     c.selected, c.etag, c.raw";
+
+/// A calendar list entry from [`ENTRY_COLUMNS`].
+fn read_entry(r: &Row<'_>) -> rusqlite::Result<(CalendarKey, CalendarEntry)> {
+    let role: String = r.get(5)?;
+    let entry = CalendarEntry {
+        id: r.get(1)?,
+        summary: r.get(2)?,
+        summary_override: r.get(3)?,
+        time_zone: r.get(4)?,
+        access_role: AccessRole::parse(&role)
+            .ok_or_else(|| corrupt(5, format!("access role `{role}`")))?,
+        background_color: r.get(6)?,
+        foreground_color: r.get(7)?,
+        primary: r.get(8)?,
+        hidden: r.get(9)?,
+        selected: r.get(10)?,
+        etag: r.get(11)?,
+        raw: json(r, 12)?,
+    };
+    Ok((CalendarKey(r.get(0)?), entry))
+}
+
+/// An account's calendar list as Google last sent it, in Google's order.
+fn calendar_list(
+    conn: &Connection,
+    account: &str,
+) -> rusqlite::Result<Vec<(CalendarKey, CalendarEntry)>> {
+    conn.prepare_cached(&format!(
+        "SELECT {ENTRY_COLUMNS} FROM calendars c WHERE c.account = ?1 ORDER BY c.list_order, c.cal"
+    ))?
+    .query_map([account], read_entry)?
+    .collect()
 }
 
 /// Fails with `UnknownCalendar` unless `cal` is in the store.

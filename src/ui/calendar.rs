@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use async_channel::Sender;
 use calzero::auth::AccountClient;
 use calzero::store::CalendarKey;
-use calzero::sync::PassOutcome;
 use calzero::sync::poller::Update;
 use calzero::sync::schedule::{AccountState, Activity, PollConfig, Target};
 use calzero::view::accounts::AccountsDialog;
@@ -284,6 +283,8 @@ pub struct CalendarView {
     pub(super) library: Option<Library>,
     pub(super) commands: Option<Sender<Command>>,
     loading: Option<Task<()>>,
+    /// The last load failed; the clock tries again.
+    load_failed: bool,
     reload_pending: bool,
     pub(super) status: Status,
     _tasks: Vec<Task<()>>,
@@ -560,6 +561,7 @@ impl CalendarView {
             library: None,
             commands: None,
             loading: None,
+            load_failed: false,
             reload_pending: false,
             status: Status::default(),
             _tasks: Vec::new(),
@@ -728,9 +730,12 @@ impl CalendarView {
 
     pub(super) fn on_update(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
-            Update::CalendarList { account, .. } => {
+            Update::CalendarList { account, list } => {
                 self.status.failures.remove(&(account, None));
-                self.reload(cx);
+                // Read every few minutes, and mostly as it was.
+                if list.changed {
+                    self.reload(cx);
+                }
             }
             Update::Pass {
                 account,
@@ -738,9 +743,7 @@ impl CalendarView {
                 outcome,
             } => {
                 self.status.failures.remove(&(account, Some(calendar)));
-                if let PassOutcome::Synced(stats) = outcome
-                    && stats.changed()
-                {
+                if outcome.changed() {
                     self.reload(cx);
                 }
             }
@@ -748,10 +751,14 @@ impl CalendarView {
                 account,
                 calendar,
                 error,
+                changed,
             } => {
                 self.status
                     .failures
                     .insert((account, calendar), error.to_string());
+                if changed {
+                    self.reload(cx);
+                }
             }
             Update::Account { account, state } => {
                 self.status.accounts.insert(account, state);
@@ -767,10 +774,9 @@ impl CalendarView {
     /// one runs follows it.
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         self.bar_meetings.changed();
+        self.reminders.changed();
         // Other people's time follows the days shown.
         self.ask_overlay(false, cx);
-        // The invitations, at most once a minute.
-        self.refresh_invites(false, cx);
         let Some(library) = self.library.clone() else {
             return;
         };
@@ -796,6 +802,7 @@ impl CalendarView {
                 .await;
             let _ = this.update(cx, |v, cx| {
                 v.loading = None;
+                v.load_failed = loaded.is_err();
                 match loaded {
                     Ok((snapshot, away)) => {
                         v.away_ahead = away;
@@ -819,6 +826,9 @@ impl CalendarView {
                 if std::mem::take(&mut v.reload_pending) {
                     v.reload(cx);
                 }
+                // The invitations, at most once a minute; after the views,
+                // which read the same store and are waited for.
+                v.refresh_invites(false, cx);
                 cx.notify();
             });
         }));
@@ -826,7 +836,15 @@ impl CalendarView {
 
     pub(super) fn tick_clock(&mut self, cx: &mut Context<Self>) {
         self.now = self.fixed_now.unwrap_or_else(Timestamp::now);
-        self.today = self.now.to_zoned(self.zone.clone()).date();
+        let day = std::mem::replace(&mut self.today, self.now.to_zoned(self.zone.clone()).date());
+        // A new day is one further to read.
+        if day != self.today || self.invites_due() {
+            self.refresh_invites(false, cx);
+        }
+        // The store did not read: nothing else may ask for it soon.
+        if self.load_failed && self.loading.is_none() {
+            self.reload(cx);
+        }
         cx.notify();
     }
 

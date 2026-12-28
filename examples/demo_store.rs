@@ -77,7 +77,7 @@ fn run(path: &std::path::Path) -> Result<(), BoxError> {
         .into_iter()
         .map(CalendarEntry::from_google)
         .collect::<Result<Vec<_>, _>>()?;
-    let keys = store.replace_calendar_list(ME, &entries)?;
+    let keys = store.replace_calendar_list(ME, &entries)?.keys;
     let pages = [
         mine(monday),
         studio(monday),

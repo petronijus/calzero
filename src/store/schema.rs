@@ -10,10 +10,19 @@
 //!
 //! - Never edit a migration that has shipped; append a new one.
 //! - A migration may only derive data from what is stored (the `raw` JSON
-//!   columns keep everything Google sent, so new typed columns can be
-//!   filled from them); it never needs the network.
+//!   keeps everything Google sent, so new typed columns can be filled from
+//!   it); it never needs the network. One that reads the JSON as the sync
+//!   does ([`Migration::Code`]) uses the sync's own reading, and SQL of its
+//!   own for the tables as they are at its version.
 //! - A database written by a newer calzero (higher version) is refused,
 //!   never downgraded.
+
+use jiff::Timestamp;
+use rusqlite::{Row, Transaction, params};
+use serde_json::Value;
+
+use crate::event::{EventTime, event_type, guests};
+use crate::series::ended_by;
 
 /// Version 1: accounts, their calendar lists with the per-calendar sync
 /// state, and events.
@@ -211,7 +220,217 @@ ALTER TABLE accounts ADD COLUMN client TEXT CHECK (client IN ('google', 'workspa
 ALTER TABLE accounts ADD COLUMN hosted_domain TEXT;
 "#;
 
-pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
+/// Version 7: a view reads a tenth of what it did (measured 2026-12-28 on
+/// a store of 10,800 events: the masters of all series took 5.7 MB of
+/// reads, a check of the reminders 11.5 MB).
+///
+/// - The JSON is in a table of its own (`event_json`). In the middle of an
+///   event's row it made the rows so long that SQLite kept most of each
+///   outside the table's own pages, and reading any column behind it walked
+///   through all of it. An ordinary table, not `WITHOUT ROWID`: that one
+///   keeps long rows badly (39 MB against 27 MB).
+/// - `series_end_utc`: an instant a series has ended by
+///   ([`crate::series::ended_by`]), [`ENDLESS`] when none is known; set for
+///   masters alone. A view reads only the series that reach it.
+/// - `event_type`: Google's `eventType`, with an index of the out of
+///   offices.
+/// - `event_guests`: the other people invited ([`crate::event::guests`]),
+///   for the guest field's suggestions.
+/// - The indexes no query used are gone (`events_timed`, `events_all_day`,
+///   `events_masters`, `events_ical_uid`).
+///
+/// An event's JSON and guests go with its row (`ON DELETE CASCADE`, also
+/// when `INSERT OR REPLACE` replaces it).
+const V7_TABLES: &str = r#"
+DROP INDEX events_timed;
+DROP INDEX events_all_day;
+DROP INDEX events_series;
+DROP INDEX events_masters;
+DROP INDEX events_ical_uid;
+DROP INDEX events_timed_end;
+DROP INDEX events_all_day_end;
+DROP INDEX events_exception_utc;
+DROP INDEX events_exception_date;
+ALTER TABLE events RENAME TO events_v6;
+
+CREATE TABLE events (
+    cal                 INTEGER NOT NULL REFERENCES calendars(cal) ON DELETE CASCADE,
+    id                  TEXT NOT NULL,
+    status              TEXT NOT NULL
+                        CHECK (status IN ('confirmed', 'tentative', 'cancelled', 'invalid')),
+    etag                TEXT,
+    updated             TEXT,
+    ical_uid            TEXT,
+    summary             TEXT,
+    kind                TEXT NOT NULL CHECK (kind IN ('timed', 'all_day', 'none', 'invalid')),
+    start_utc           INTEGER,
+    end_utc             INTEGER,
+    start_zone          TEXT,
+    end_zone            TEXT,
+    start_date          TEXT,
+    end_date            TEXT,
+    recurrence          TEXT,
+    series_end_utc      INTEGER,
+    recurring_event_id  TEXT,
+    original_start_utc  INTEGER,
+    original_start_date TEXT,
+    self_response       TEXT
+                        CHECK (self_response IN ('needsAction', 'declined', 'tentative', 'accepted')),
+    organizer_self      INTEGER NOT NULL DEFAULT 0 CHECK (organizer_self IN (0, 1)),
+    guests_can_modify   INTEGER NOT NULL DEFAULT 0 CHECK (guests_can_modify IN (0, 1)),
+    guests              INTEGER NOT NULL DEFAULT 0 CHECK (guests >= 0),
+    color_id            TEXT,
+    event_type          TEXT,
+    parse_error         TEXT,
+    derived             INTEGER NOT NULL DEFAULT 0,
+    sync_generation     INTEGER NOT NULL,
+    PRIMARY KEY (cal, id),
+    CHECK (kind != 'timed'
+           OR (start_utc IS NOT NULL AND end_utc IS NOT NULL AND end_utc >= start_utc)),
+    CHECK (kind != 'all_day'
+           OR (start_date IS NOT NULL AND end_date IS NOT NULL AND end_date >= start_date)),
+    CHECK ((kind = 'invalid') = (status = 'invalid')),
+    CHECK (kind != 'none' OR status = 'cancelled'),
+    CHECK ((recurrence IS NULL) = (series_end_utc IS NULL))
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE event_json (
+    cal INTEGER NOT NULL,
+    id  TEXT NOT NULL,
+    raw TEXT NOT NULL,
+    PRIMARY KEY (cal, id),
+    FOREIGN KEY (cal, id) REFERENCES events (cal, id) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE event_guests (
+    cal   INTEGER NOT NULL,
+    id    TEXT NOT NULL,
+    email TEXT NOT NULL,
+    name  TEXT,
+    PRIMARY KEY (cal, id, email),
+    FOREIGN KEY (cal, id) REFERENCES events (cal, id) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+"#;
+
+/// The end of a series that has none (or none calzero can tell).
+pub(super) const ENDLESS: i64 = i64::MAX;
+
+const V7_INDEXES: &str = r#"
+DROP TABLE events_v6;
+
+CREATE INDEX events_timed_end ON events (end_utc) WHERE kind = 'timed';
+CREATE INDEX events_all_day_end ON events (end_date) WHERE kind = 'all_day';
+CREATE INDEX events_series ON events (cal, recurring_event_id)
+    WHERE recurring_event_id IS NOT NULL;
+CREATE INDEX events_series_end ON events (series_end_utc) WHERE recurrence IS NOT NULL;
+CREATE INDEX events_exception_utc ON events (original_start_utc)
+    WHERE recurring_event_id IS NOT NULL AND original_start_utc IS NOT NULL;
+CREATE INDEX events_exception_date ON events (original_start_date)
+    WHERE recurring_event_id IS NOT NULL AND original_start_date IS NOT NULL;
+CREATE INDEX events_away ON events (cal, end_utc) WHERE event_type = 'outOfOffice';
+"#;
+
+/// Moves every event to version 7's tables, with what they add read from
+/// its JSON.
+fn v7(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(V7_TABLES)?;
+    {
+        let mut old = tx.prepare(
+            "SELECT cal, id, kind, start_utc, end_utc, start_zone, start_date, end_date,
+                 recurrence, raw FROM events_v6",
+        )?;
+        let mut event = tx.prepare(
+            "INSERT INTO events (cal, id, status, etag, updated, ical_uid, summary, kind,
+                 start_utc, end_utc, start_zone, end_zone, start_date, end_date, recurrence,
+                 series_end_utc, recurring_event_id, original_start_utc, original_start_date,
+                 self_response, organizer_self, guests_can_modify, guests, color_id,
+                 event_type, parse_error, derived, sync_generation)
+             SELECT cal, id, status, etag, updated, ical_uid, summary, kind,
+                 start_utc, end_utc, start_zone, end_zone, start_date, end_date, recurrence,
+                 ?3, recurring_event_id, original_start_utc, original_start_date,
+                 self_response, organizer_self, guests_can_modify, guests, color_id,
+                 ?4, parse_error, derived, sync_generation
+             FROM events_v6 WHERE cal = ?1 AND id = ?2",
+        )?;
+        let mut json = tx.prepare("INSERT INTO event_json (cal, id, raw) VALUES (?1, ?2, ?3)")?;
+        let mut guest =
+            tx.prepare("INSERT INTO event_guests (cal, id, email, name) VALUES (?1, ?2, ?3, ?4)")?;
+        let mut rows = old.query([])?;
+        while let Some(r) = rows.next()? {
+            let (cal, id, raw): (i64, String, String) = (r.get(0)?, r.get(1)?, r.get(9)?);
+            let kind: String = r.get(2)?;
+            // A deleted instance and an unreadable event have neither.
+            let read: Value = match kind.as_str() {
+                "timed" | "all_day" => serde_json::from_str(&raw).unwrap_or_default(),
+                _ => Value::Null,
+            };
+            let recurrence: Option<String> = r.get(8)?;
+            let end = match recurrence {
+                Some(lines) => Some(v7_series_end(r, &kind, &lines)?.unwrap_or(ENDLESS)),
+                None => None,
+            };
+            event.execute(params![cal, id, end, event_type(&read)])?;
+            json.execute(params![cal, id, raw])?;
+            for g in guests(&read) {
+                guest.execute(params![cal, id, g.email, g.name])?;
+            }
+        }
+    }
+    tx.execute_batch(V7_INDEXES)
+}
+
+/// The end of the series in row `r` of [`v7`]'s query; `None` when it has
+/// none, or does not read.
+fn v7_series_end(r: &Row<'_>, kind: &str, lines: &str) -> rusqlite::Result<Option<i64>> {
+    let Ok(lines) = serde_json::from_str::<Vec<String>>(lines) else {
+        return Ok(None);
+    };
+    let time = if kind == "timed" {
+        let at = |col| -> rusqlite::Result<_> { Ok(Timestamp::from_second(r.get(col)?).ok()) };
+        let (Some(start), Some(end)) = (at(3)?, at(4)?) else {
+            return Ok(None);
+        };
+        EventTime::Timed {
+            start,
+            end,
+            start_zone: r.get(5)?,
+            end_zone: None,
+        }
+    } else {
+        let day = |col| -> rusqlite::Result<_> { Ok(r.get::<_, String>(col)?.parse().ok()) };
+        let (Some(start), Some(end)) = (day(6)?, day(7)?) else {
+            return Ok(None);
+        };
+        EventTime::AllDay { start, end }
+    };
+    Ok(ended_by(&lines, &time).map(|t| t.as_second()))
+}
+
+/// One step from a schema version to the next.
+pub(super) enum Migration {
+    Sql(&'static str),
+    Code(fn(&Transaction<'_>) -> rusqlite::Result<()>),
+}
+
+impl Migration {
+    /// Runs it, in the transaction that also sets the new version.
+    pub fn run(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+        match self {
+            Migration::Sql(sql) => tx.execute_batch(sql),
+            Migration::Code(code) => code(tx),
+        }
+    }
+}
+
+pub(super) const MIGRATIONS: &[Migration] = &[
+    Migration::Sql(V1),
+    Migration::Sql(V2),
+    Migration::Sql(V3),
+    Migration::Sql(V4),
+    Migration::Sql(V5),
+    Migration::Sql(V6),
+    Migration::Code(v7),
+];
 
 /// The version a database has after every migration ran.
 pub const LATEST: u32 = MIGRATIONS.len() as u32;

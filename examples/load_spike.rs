@@ -49,7 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let singles = store.events_between(from, to, &zone)?;
     let a = t.elapsed();
     let t = Instant::now();
-    let masters = store.series_masters()?;
+    let masters = store.series_masters_after(from)?;
     let b = t.elapsed();
     let t = Instant::now();
     let d = today.checked_sub(30.days())?;

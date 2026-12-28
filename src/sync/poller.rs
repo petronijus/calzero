@@ -21,7 +21,7 @@ use async_io::Timer;
 use futures_lite::future;
 
 use super::schedule::{AccountState, Activity, PollConfig, Schedule, Target, Work};
-use super::{CalendarList, Error, PassOutcome, sync_calendar, sync_calendar_list};
+use super::{CalendarList, Error, FailedPass, PassOutcome, sync_calendar, sync_calendar_list};
 use crate::auth::AccountClient;
 use crate::event::EventTime;
 use crate::google::write::{Etag, SendUpdates};
@@ -201,19 +201,21 @@ pub enum WriteOp {
 pub enum Update {
     /// An account's calendar list was read and stored.
     CalendarList { account: String, list: CalendarList },
-    /// A pass over a calendar ended; the views re-read the store when its
-    /// stats say something changed ([`super::PassStats::changed`]).
+    /// A pass over a calendar ended; the views re-read the store when it
+    /// says something changed ([`PassOutcome::changed`]).
     Pass {
         account: String,
         calendar: CalendarKey,
         outcome: PassOutcome,
     },
     /// A step failed; `calendar` is `None` for the calendar list. The store
-    /// kept what it had.
+    /// kept what it had, and what a pass stored before it failed: then
+    /// `changed`, and the views re-read it.
     Failed {
         account: String,
         calendar: Option<CalendarKey>,
         error: Error,
+        changed: bool,
     },
     /// An account's state changed (it went unreachable, came back, or must
     /// sign in again).
@@ -332,6 +334,7 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
                                 account: email.clone(),
                                 calendar: None,
                                 error,
+                                changed: false,
                             },
                         )
                         .await?;
@@ -918,6 +921,7 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
                             account: account.clone(),
                             calendar: None,
                             error,
+                            changed: false,
                         }
                     }
                 }
@@ -936,12 +940,13 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
                             outcome,
                         }
                     }
-                    Err(error) => {
+                    Err(FailedPass { error, changed }) => {
                         self.schedule.calendar_failed(&account, key, &error, now);
                         Update::Failed {
                             account: account.clone(),
                             calendar: Some(key),
                             error,
+                            changed,
                         }
                     }
                 }

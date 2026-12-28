@@ -136,6 +136,9 @@ pub struct CalendarList {
     /// The account's calendars, in its list order.
     pub calendars: Vec<(CalendarKey, CalendarEntry)>,
     pub rejected: Vec<RejectedCalendar>,
+    /// Whether the store holds another list than before; the views need
+    /// not read again otherwise.
+    pub changed: bool,
 }
 
 /// What one pass over a calendar did.
@@ -179,6 +182,40 @@ pub enum PassOutcome {
     /// A newer pass took the calendar over; this one's results were
     /// discarded.
     Overtaken,
+}
+
+impl PassOutcome {
+    /// Whether the views should read the store again. A pass taken over
+    /// may have stored pages the newer one then finds unchanged. (The
+    /// poller runs one pass at a time, so the other is another program's, a
+    /// spike's; what that one stores on its own shows with a refresh.)
+    pub fn changed(&self) -> bool {
+        match self {
+            PassOutcome::Synced(stats) => stats.changed(),
+            PassOutcome::Busy => false,
+            PassOutcome::Overtaken => true,
+        }
+    }
+}
+
+/// A pass that failed.
+#[derive(Debug)]
+pub struct FailedPass {
+    pub error: Error,
+    /// Whether it had written to the store by then. The next try lists the
+    /// same events and finds them stored, unchanged, so only this one can
+    /// tell the views to read them.
+    pub changed: bool,
+}
+
+impl From<store::Error> for FailedPass {
+    /// One that failed before it wrote anything.
+    fn from(e: store::Error) -> Self {
+        Self {
+            error: e.into(),
+            changed: false,
+        }
+    }
 }
 
 /// One calendar's part of [`sync_account`].
@@ -228,10 +265,11 @@ pub async fn sync_calendar_list<T: Transport, C: Credentials>(
         .map(|c| (c.entry.id.clone(), c.entry))
         .collect();
     let (entries, rejected) = read_calendar_list(items, &mut stored);
-    let keys = store.replace_calendar_list(account, &entries)?;
+    let stored = store.replace_calendar_list(account, &entries)?;
     Ok(CalendarList {
-        calendars: keys.into_iter().zip(entries).collect(),
+        calendars: stored.keys.into_iter().zip(entries).collect(),
         rejected,
+        changed: stored.changed,
     })
 }
 
@@ -266,12 +304,16 @@ pub async fn sync_calendar<T: Transport, C: Credentials>(
     api: &mut CalendarApi<T, C>,
     key: CalendarKey,
     calendar_id: &str,
-) -> Result<PassOutcome, Error> {
+) -> Result<PassOutcome, FailedPass> {
     let mut pass = match store.begin_sync(key) {
         Err(store::Error::SyncBusy(_)) => return Ok(PassOutcome::Busy),
         other => other?,
     };
     let mut stats = PassStats::default();
+    let failed = |error, stats: &PassStats| FailedPass {
+        error,
+        changed: stats.changed(),
+    };
     match read_pages(store, api, calendar_id, &mut pass, &mut stats).await {
         Ok(End::Overtaken) => Ok(PassOutcome::Overtaken),
         Ok(End::SyncToken(token)) => {
@@ -282,7 +324,7 @@ pub async fn sync_calendar<T: Transport, C: Credentials>(
                     Ok(PassOutcome::Synced(stats))
                 }
                 Err(store::Error::StalePass(_)) => Ok(PassOutcome::Overtaken),
-                Err(e) => Err(e.into()),
+                Err(e) => Err(failed(e.into(), &stats)),
             }
         }
         Err(e) => {
@@ -290,7 +332,7 @@ pub async fn sync_calendar<T: Transport, C: Credentials>(
             // the lease fail as well, it simply runs out
             // (`store::PASS_LEASE`). A stale pass releases nothing.
             let _ = store.abandon_sync(pass);
-            Err(e)
+            Err(failed(e, &stats))
         }
     }
 }
@@ -424,7 +466,8 @@ pub async fn sync_account<T: Transport, C: Credentials>(
     let list = sync_calendar_list(store, account, api).await?;
     let mut calendars = Vec::with_capacity(list.calendars.len());
     for (key, entry) in list.calendars {
-        let result = match sync_calendar(store, api, key, &entry.id).await {
+        let result = sync_calendar(store, api, key, &entry.id).await;
+        let result = match result.map_err(|failed| failed.error) {
             Ok(outcome) => Ok(outcome),
             Err(Error::Api(e)) if !e.is_account_wide() => Err(e),
             Err(e) => return Err(e),

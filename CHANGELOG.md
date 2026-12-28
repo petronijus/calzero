@@ -10,11 +10,28 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Changed
+
+- calzero reads far less from the disk. The local store keeps each event's
+  JSON apart from what the views show, and knows when a repeating event has
+  ended, so a view no longer goes through every series there ever was: on a
+  store of 10,800 events a week, a month or the inbox loads in 2 ms instead
+  of 20. The store is converted on the first start (about a second) and
+  shrinks by a quarter; an older calzero cannot open it afterwards.
+- Reminders are planned once and kept in memory until something changes. They
+  were read from the disk again every half minute: 11.5 MB each time, over
+  30 GB a day.
+- A calendar list that comes back from Google unchanged is not written, and
+  the views do not read everything again after it.
+- After a change the calendar is drawn first; the inbox is read after it.
+- The people you have met, suggested as guests, are found five times faster.
+
 ### Fixed
 
 - On macOS a second calzero started beside the first. Now it brings the open
   one forward, as on Linux. Closing the window quits calzero there too; it
   went on running without one.
+- Events stored by a sync that then lost the network are shown at once.
 - The checks prune old builds out of `target/` again with cargo 1.100, and
   on macOS no longer remove the current build's examples.
 

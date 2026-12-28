@@ -22,7 +22,7 @@ use calzero::store::{self, CalendarKey, Store};
 use calzero::sync::poller;
 use calzero::view::calls::{Calls, CustomLink, KEY_CALLS};
 use calzero::view::color::Rgb;
-use calzero::view::occurrence::{Occurrences, is_shown, occurrences, shown_calendars};
+use calzero::view::occurrence::{Occurrences, away_ahead, is_shown, occurrences, shown_calendars};
 use calzero::view::period::start_of_day;
 use calzero::view::prefs::{KEY_MS_ACCOUNT, Prefs};
 use calzero::view::zones::{KEY_ZONES, Zones};
@@ -47,6 +47,86 @@ fn own_row(
                 && raw["recurringEventId"].as_str().is_none_or(|of| of == m)
         })
     }))
+}
+
+/// The event `id` as stored; one its series `master` generates (no row of
+/// its own) as its series.
+fn own_or_series(
+    store: &Store,
+    cal: CalendarKey,
+    id: &str,
+    master: Option<&str>,
+) -> Result<Option<serde_json::Value>, store::Error> {
+    match (own_row(store, cal, id, master)?, master) {
+        (None, Some(master)) => store.raw_event(cal, master),
+        (own, _) => Ok(own),
+    }
+}
+
+/// What [`Library::load`] reads.
+fn read_days(
+    store: &Store,
+    first: Date,
+    end: Date,
+    zone: &TimeZone,
+    show_declined: bool,
+) -> Result<Snapshot, store::Error> {
+    let stored = store.calendars()?;
+    let shown = shown_calendars(&stored);
+    let mut calendars = HashMap::new();
+    let mut rows = Vec::with_capacity(stored.len());
+    for c in &stored {
+        let color = c
+            .prefs
+            .color
+            .as_deref()
+            .or(c.entry.background_color.as_deref())
+            .and_then(Rgb::parse);
+        calendars.insert(c.key, CalendarStyle { color });
+        rows.push(CalendarRow {
+            key: c.key,
+            account: c.account.clone(),
+            name: c.entry.display_name().to_owned(),
+            color,
+            color_override: c.prefs.color.clone(),
+            shown: is_shown(c),
+            is_default: c.prefs.is_default,
+            can_write: c.entry.access_role.can_write(),
+            calendar_id: c.entry.id.clone(),
+            is_primary: c.entry.primary,
+            time_zone: c.entry.time_zone.clone(),
+            allows_meet: c.entry.allows_meet(),
+            can_unpin: !c.entry.primary
+                && c.entry.access_role != calzero::calendar::AccessRole::Owner,
+            etag: c.entry.etag.clone(),
+            person: c
+                .entry
+                .person()
+                .filter(|_| !c.entry.primary)
+                .map(str::to_ascii_lowercase),
+            default_reminders: c
+                .entry
+                .raw
+                .get("defaultReminders")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!([])),
+        });
+    }
+    let mut occurrences = occurrences(
+        store,
+        &shown,
+        start_of_day(first, zone),
+        start_of_day(end, zone),
+        zone,
+    )?;
+    if !show_declined {
+        occurrences.items.retain(|o| !o.declined);
+    }
+    Ok(Snapshot {
+        calendars,
+        rows,
+        occurrences,
+    })
 }
 
 /// What a time away meets ([`Library::away_meets`]).
@@ -314,6 +394,21 @@ impl Library {
         f(&store)
     }
 
+    /// Makes every read fail, or work again, for the UI tests.
+    #[cfg(test)]
+    pub fn set_broken(&self, broken: bool) {
+        if broken {
+            let store = self.store.clone();
+            let panicked = std::thread::spawn(move || {
+                let _held = store.lock();
+                std::panic::resume_unwind(Box::new(()));
+            });
+            let _ = panicked.join();
+        } else {
+            self.store.clear_poison();
+        }
+    }
+
     /// Runs `f` on the store with write access, for the UI tests' setup.
     #[cfg(test)]
     pub fn with_store_mut<R>(&self, f: impl FnOnce(&mut Store) -> R) -> R {
@@ -334,64 +429,7 @@ impl Library {
         let mut store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
         // One snapshot: a page the poller commits halfway through cannot
         // show an instance twice or not at all.
-        Ok(store.read_snapshot(|store| {
-            let stored = store.calendars()?;
-            let shown = shown_calendars(&stored);
-            let mut calendars = HashMap::new();
-            let mut rows = Vec::with_capacity(stored.len());
-            for c in &stored {
-                let color = c
-                    .prefs
-                    .color
-                    .as_deref()
-                    .or(c.entry.background_color.as_deref())
-                    .and_then(Rgb::parse);
-                calendars.insert(c.key, CalendarStyle { color });
-                rows.push(CalendarRow {
-                    key: c.key,
-                    account: c.account.clone(),
-                    name: c.entry.display_name().to_owned(),
-                    color,
-                    color_override: c.prefs.color.clone(),
-                    shown: is_shown(c),
-                    is_default: c.prefs.is_default,
-                    can_write: c.entry.access_role.can_write(),
-                    calendar_id: c.entry.id.clone(),
-                    is_primary: c.entry.primary,
-                    time_zone: c.entry.time_zone.clone(),
-                    allows_meet: c.entry.allows_meet(),
-                    can_unpin: !c.entry.primary
-                        && c.entry.access_role != calzero::calendar::AccessRole::Owner,
-                    etag: c.entry.etag.clone(),
-                    person: c
-                        .entry
-                        .person()
-                        .filter(|_| !c.entry.primary)
-                        .map(str::to_ascii_lowercase),
-                    default_reminders: c
-                        .entry
-                        .raw
-                        .get("defaultReminders")
-                        .cloned()
-                        .unwrap_or_else(|| serde_json::json!([])),
-                });
-            }
-            let mut occurrences = occurrences(
-                store,
-                &shown,
-                start_of_day(first, zone),
-                start_of_day(end, zone),
-                zone,
-            )?;
-            if !show_declined {
-                occurrences.items.retain(|o| !o.declined);
-            }
-            Ok(Snapshot {
-                calendars,
-                rows,
-                occurrences,
-            })
-        })?)
+        Ok(store.read_snapshot(|store| read_days(store, first, end, zone, show_declined))?)
     }
 
     /// The out of offices on the accounts' own calendars not over by `now`,
@@ -408,10 +446,7 @@ impl Library {
                 if !c.entry.primary || !c.entry.access_role.can_write() {
                     continue;
                 }
-                for (id, start, end) in store.away_after(c.key, now)? {
-                    let found = occurrences(store, &[c.key], start, end, zone)?;
-                    out.extend(found.items.into_iter().find(|o| o.id == id));
-                }
+                out.extend(away_ahead(store, c.key, now)?);
             }
             out.sort_by_key(|o| o.start(zone));
             Ok(out)
@@ -469,74 +504,64 @@ impl Library {
     /// The reminders of the shown calendars' events starting within the
     /// next `hours` (an all-day one at the start of its day): each popup
     /// reminder's moment, and a minute before a meeting with a call, with
-    /// what the notification says and the call to join. Blocking: call on the
-    /// background executor.
+    /// what the notification says and the call to join (one of the user's
+    /// own `links` too). Blocking: call on the background executor.
     pub fn reminders(
         &self,
         now: jiff::Timestamp,
         hours: i64,
         zone: &TimeZone,
         alerts: calzero::upcoming::Alerts,
-    ) -> Vec<Reminder> {
+        links: &[CustomLink],
+    ) -> Result<Vec<Reminder>, LoadError> {
         let today = now.to_zoned(zone.clone()).date();
-        let Ok(end) = today.checked_add(jiff::Span::new().days(hours / 24 + 2)) else {
-            return Vec::new();
-        };
-        let Ok(snapshot) = self.load(today, end, zone, false) else {
-            return Vec::new();
-        };
-        let defaults: HashMap<CalendarKey, serde_json::Value> = {
-            let store = self
-                .store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            store
-                .calendars()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|c| {
-                    (
-                        c.key,
-                        c.entry
-                            .raw
-                            .get("defaultReminders")
-                            .cloned()
-                            .unwrap_or_default(),
-                    )
-                })
-                .collect()
+        let days = jiff::Span::new().days(hours / 24 + 2);
+        let Ok(end) = today.checked_add(days) else {
+            return Ok(Vec::new());
         };
         let until = now
             .checked_add(jiff::Span::new().hours(hours))
             .unwrap_or(now);
-        let links = self.call_links();
-        let mut out = Vec::new();
-        for o in &snapshot.occurrences.items {
-            // An all-day event starts at the start of its day here.
-            let start = &o.start(zone);
-            if o.declined || *start <= now || *start > until {
-                continue;
+        let mut store = self.store.lock().map_err(|_| LoadError::Poisoned)?;
+        Ok(store.read_snapshot(|store| {
+            let days = read_days(store, today, end, zone, false)?;
+            let defaults: HashMap<CalendarKey, &serde_json::Value> = days
+                .rows
+                .iter()
+                .map(|r| (r.key, &r.default_reminders))
+                .collect();
+            let mut out = Vec::new();
+            for o in &days.occurrences.items {
+                // An all-day event starts at the start of its day here.
+                let start = o.start(zone);
+                if o.declined || start <= now || start > until {
+                    continue;
+                }
+                let raw = match own_or_series(store, o.cal, &o.id, o.master_id.as_deref()) {
+                    Ok(Some(raw)) => raw,
+                    Ok(None) => continue,
+                    // The other events' reminders still come.
+                    Err(e) if e.is_unreadable_value() => continue,
+                    Err(e) => return Err(e),
+                };
+                let defaults = defaults.get(&o.cal).copied();
+                let defaults = defaults.unwrap_or(&serde_json::Value::Null);
+                let join = calzero::view::panel::Details::with_links(&raw, links).join;
+                let timed_call =
+                    join.is_some() && matches!(o.time, calzero::event::EventTime::Timed { .. });
+                for (at, pops) in calzero::upcoming::plan(&raw, defaults, start, timed_call, alerts)
+                {
+                    out.push(Reminder {
+                        occurrence: o.clone(),
+                        at,
+                        start,
+                        join: join.clone(),
+                        meeting: pops == calzero::upcoming::Pops::Meeting,
+                    });
+                }
             }
-            let raw = self.raw_of(o.cal, &o.id, o.master_id.as_deref());
-            let Some(raw) = raw else {
-                continue;
-            };
-            let empty = serde_json::Value::Null;
-            let defaults = defaults.get(&o.cal).unwrap_or(&empty);
-            let join = calzero::view::panel::Details::with_links(&raw, &links).join;
-            let timed_call =
-                join.is_some() && matches!(o.time, calzero::event::EventTime::Timed { .. });
-            for (at, pops) in calzero::upcoming::plan(&raw, defaults, *start, timed_call, alerts) {
-                out.push(Reminder {
-                    occurrence: o.clone(),
-                    at,
-                    start: *start,
-                    join: join.clone(),
-                    meeting: pops == calzero::upcoming::Pops::Meeting,
-                });
-            }
-        }
-        out
+            Ok(out)
+        })?)
     }
 
     /// The people the stored events had as guests (the guest field's
@@ -570,10 +595,7 @@ impl Library {
         master: Option<&str>,
     ) -> Option<serde_json::Value> {
         let store = self.store.lock().ok()?;
-        own_row(&store, cal, id, master)
-            .ok()
-            .flatten()
-            .or_else(|| store.raw_event(cal, master?).ok().flatten())
+        own_or_series(&store, cal, id, master).ok().flatten()
     }
 
     /// A series' master as Google sent it, and its instances that were

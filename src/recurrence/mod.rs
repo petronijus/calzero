@@ -332,6 +332,44 @@ impl Recurrence {
         starts.dedup();
         Ok(starts)
     }
+
+    /// A moment no instance starts after, for a series whose master starts
+    /// at `start` on its wall clock: the latest of the master's own start,
+    /// each rule's `UNTIL` or `COUNT`-th occurrence, and the `RDATE`s.
+    /// `None` when a rule has no end, or one too costly to find.
+    ///
+    /// Zones are left out: every wall-clock time and UTC instant is taken
+    /// as it is written, so the true last start may be up to a day and a
+    /// half later. The caller leaves room for that.
+    pub fn last_start(&self, start: DateTime) -> Option<DateTime> {
+        let utc = |t: Timestamp| TimeZone::UTC.to_datetime(t);
+        let mut budget = Budget(COUNT_STEPS);
+        let mut last = start;
+        for rule in &self.rules {
+            last = last.max(match (rule.until, rule.count) {
+                (Some(Until::Instant(t)), _) => utc(t),
+                (Some(Until::Date(d)), _) => d.to_datetime(Time::MAX),
+                (Some(Until::Local(l)), _) => l,
+                (None, Some(_)) => {
+                    let whole = Window {
+                        start,
+                        lower: start,
+                        horizon: DateTime::MAX,
+                    };
+                    let mut all = Vec::new();
+                    expand_rule(rule, whole, &|_| true, &mut budget, &mut all).ok()?;
+                    all.last().copied().unwrap_or(start)
+                }
+                (None, None) => return None,
+            });
+        }
+        let dates = self.rdates.iter().map(|v| match v {
+            DateValue::Date(d) => d.to_datetime(Time::MAX),
+            DateValue::Instant(t) => utc(*t),
+            DateValue::Local(l, _) => *l,
+        });
+        dates.chain([last]).max()
+    }
 }
 
 impl Rule {
@@ -569,6 +607,11 @@ impl<'a> Effective<'a> {
 /// absurd rule (a `MINUTELY` series counted from 1900, every second of
 /// every day), which would otherwise freeze the app.
 const MAX_STEPS: u64 = 2_000_000;
+
+/// The most work finding the end of a series that counts its occurrences
+/// may take ([`Recurrence::last_start`]), in the same steps: a daily series
+/// of 30 000. It is done once for each version of an event stored.
+const COUNT_STEPS: u64 = 100_000;
 
 /// The most candidates one period may produce before `BYSETPOS`: a day of
 /// every minute is 1 440, a year of every day 366.

@@ -108,7 +108,8 @@ fn gone_token_resyncs_fully_and_sweeps_only_at_the_end() {
             ACCOUNT,
             &[CalendarEntry::from_google(list_entry(ACCOUNT)).unwrap()],
         )
-        .unwrap()[0];
+        .unwrap()
+        .keys[0];
     // A previous sync left "a" and the token "old".
     let pass = s.begin_sync(key).unwrap();
     s.apply(
@@ -281,8 +282,9 @@ fn offline_keeps_the_store_and_releases_the_pass() {
     let err = block_on(sync_account(&mut s, ACCOUNT, &mut api)).unwrap_err();
     assert!(matches!(err, Error::Api(ApiError::Network(_))));
     let key = the_key(&s, ACCOUNT);
-    let err = block_on(sync_calendar(&mut s, &mut api, key, ACCOUNT)).unwrap_err();
-    assert!(matches!(err, Error::Api(ApiError::Network(_))));
+    let failed = block_on(sync_calendar(&mut s, &mut api, key, ACCOUNT)).unwrap_err();
+    assert!(matches!(failed.error, Error::Api(ApiError::Network(_))));
+    assert!(!failed.changed, "nothing came");
 
     assert_eq!(week_ids(&s), ["a"]);
     assert_eq!(s.sync_token(key).unwrap().as_deref(), Some("s1"));
@@ -290,6 +292,41 @@ fn offline_keeps_the_store_and_releases_the_pass() {
         s.begin_sync(key).is_ok(),
         "the failed pass released its lease"
     );
+}
+
+#[test]
+fn a_pass_that_fails_after_a_page_says_that_it_stored_it() {
+    let online = Arc::new(Mutex::new(false));
+    let back = Arc::clone(&online);
+    // As Google sends it: with a version and a zone.
+    let mut a = timed(
+        "a",
+        "2026-11-16T09:00:00+01:00",
+        "2026-11-16T10:00:00+01:00",
+    );
+    a["etag"] = json!("\"1\"");
+    a["start"]["timeZone"] = json!("Europe/Prague");
+    let google = FakeGoogle::new(move |r| match r.path.as_str() {
+        "/users/me/calendarList" => ok(calendar_list(&[ACCOUNT])),
+        _ if r.param("pageToken").is_none() => ok(json!({"nextPageToken": "p2", "items": [a]})),
+        _ if *back.lock().unwrap() => ok(json!({"items": [], "nextSyncToken": "s1"})),
+        _ => Err(ureq::Error::HostNotFound),
+    });
+    let mut s = store();
+    let mut api = api(&google);
+    let list = block_on(sync_calendar_list(&mut s, ACCOUNT, &mut api)).unwrap();
+    assert!(list.changed);
+    let key = list.calendars[0].0;
+    let failed = block_on(sync_calendar(&mut s, &mut api, key, ACCOUNT)).unwrap_err();
+    assert!(failed.changed);
+    assert_eq!(week_ids(&s), ["a"]);
+    // The next try finds it stored: what the first one did not say, nobody
+    // would.
+    *online.lock().unwrap() = true;
+    let outcome = block_on(sync_calendar(&mut s, &mut api, key, ACCOUNT)).unwrap();
+    assert!(!outcome.changed(), "{outcome:?}");
+    let list = block_on(sync_calendar_list(&mut s, ACCOUNT, &mut api)).unwrap();
+    assert!(!list.changed);
 }
 
 #[test]

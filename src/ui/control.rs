@@ -10,12 +10,12 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use async_channel::{Receiver, Sender};
 use calzero::control::{Request, socket_path};
 use calzero::store::CalendarKey;
-use calzero::upcoming::{self, Meeting};
+use calzero::upcoming::{self, Kept, Meeting};
 use calzero::view::occurrence::Occurrence;
 use calzero::view::selection::EventKey;
 use calzero::view::zones::resolve;
 use gpui_kit::*;
-use jiff::{Span, Timestamp};
+use jiff::{SignedDuration, Span, Timestamp};
 use serde_json::Value;
 
 use super::calendar::CalendarView;
@@ -26,25 +26,12 @@ const BAR_AHEAD_HOURS: i64 = 18;
 /// A meeting this soon is the one `--join` opens.
 const JOIN_SOON_MINUTES: i64 = 15;
 
-/// How long the meetings read for the bar are kept when nothing changes.
-const BAR_KEEPS: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// How long the meetings read for the bar are kept when nothing changes:
+/// it asks every half minute.
+const BAR_KEEPS: SignedDuration = SignedDuration::from_mins(5);
 
-/// The meetings ahead, kept for the bar's next question: it asks every half
-/// minute, and what it is told changes mostly with the clock alone.
-#[derive(Default)]
-pub struct BarMeetings {
-    list: Option<(Timestamp, Vec<Meeting>)>,
-    /// Counts what makes `list` old, so a read begun before is not kept.
-    changes: u64,
-}
-
-impl BarMeetings {
-    /// The store changed: to be read again.
-    pub fn changed(&mut self) {
-        self.list = None;
-        self.changes += 1;
-    }
-}
+/// The meetings ahead, kept for the bar's next question.
+pub type BarMeetings = Kept<Vec<Meeting>>;
 
 /// A request and where its answer line goes.
 pub type Asked = (Request, Sender<String>);
@@ -211,11 +198,8 @@ impl CalendarView {
     /// off the UI thread.
     fn bar_asks(&mut self, reply: Sender<String>, cx: &mut Context<Self>) {
         let now = self.fixed_now.unwrap_or_else(Timestamp::now);
-        let fresh = self.bar_meetings.list.as_ref().is_some_and(|(at, _)| {
-            *at <= now && at.checked_add(BAR_KEEPS).is_ok_and(|until| now < until)
-        });
-        if fresh {
-            let _ = reply.try_send(self.bar_line(now));
+        if let Some(list) = self.bar_meetings.fresh(now, BAR_KEEPS) {
+            let _ = reply.try_send(self.bar_line(list, now));
             return;
         }
         let Some(library) = self.library.clone() else {
@@ -223,7 +207,7 @@ impl CalendarView {
             return;
         };
         let zone = self.zone.clone();
-        let changes = self.bar_meetings.changes;
+        let reading = self.bar_meetings.reading();
         let task = cx.spawn(async move |this, cx| {
             let read = cx
                 .background_executor()
@@ -232,11 +216,8 @@ impl CalendarView {
             let line = match read {
                 Ok(list) => this
                     .update(cx, |v, _| {
-                        v.bar_meetings.list = Some((now, list));
-                        let line = v.bar_line(now);
-                        if v.bar_meetings.changes != changes {
-                            v.bar_meetings.list = None;
-                        }
+                        let line = v.bar_line(&list, now);
+                        v.bar_meetings.keep(now, list, reading);
                         line
                     })
                     .unwrap_or_else(|_| "error: calzero is closing".into()),
@@ -247,23 +228,11 @@ impl CalendarView {
         task.detach();
     }
 
-    #[cfg(test)]
-    pub(super) fn bar_meetings_for_test(&mut self) -> &mut (Timestamp, Vec<Meeting>) {
-        self.bar_meetings.list.as_mut().expect("kept")
-    }
-
-    /// The kept meetings as the bar's line at `now`; those over are left
-    /// out.
-    fn bar_line(&mut self, now: Timestamp) -> String {
-        let list = match &mut self.bar_meetings.list {
-            Some((_, list)) => {
-                list.retain(|m| m.end > now);
-                list.as_slice()
-            }
-            None => &[],
-        };
+    /// The meetings in `list` not over by `now`, as the bar's line.
+    fn bar_line(&self, list: &[Meeting], now: Timestamp) -> String {
+        let ahead: Vec<Meeting> = list.iter().filter(|m| m.end > now).cloned().collect();
         upcoming::bar_json(
-            list,
+            &ahead,
             now,
             &self.zone,
             self.prefs.clock,

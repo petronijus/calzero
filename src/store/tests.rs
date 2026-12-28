@@ -23,7 +23,10 @@ fn entry(id: &str) -> CalendarEntry {
 fn store() -> (Store, CalendarKey) {
     let mut s = Store::open_in_memory().unwrap();
     s.add_account(ACCOUNT).unwrap();
-    let keys = s.replace_calendar_list(ACCOUNT, &[entry(ACCOUNT)]).unwrap();
+    let keys = s
+        .replace_calendar_list(ACCOUNT, &[entry(ACCOUNT)])
+        .unwrap()
+        .keys;
     (s, keys[0])
 }
 
@@ -42,6 +45,36 @@ fn sync(s: &mut Store, cal: CalendarKey, items: Vec<Value>, token: &str) -> Appl
     let report = s.apply(&pass, items).unwrap();
     s.finish_sync(pass, token).unwrap();
     report
+}
+
+/// A database file at an older schema `version` with one account and, when
+/// `calendar`, its calendar 1.
+fn old_database(version: usize, calendar: bool) -> (PathBuf, Connection) {
+    let dir = std::env::temp_dir().join(format!("calzero-v{version}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut conn = Connection::open(dir.join("calzero.sqlite3")).unwrap();
+    let tx = conn.transaction().unwrap();
+    for step in &schema::MIGRATIONS[..version] {
+        step.run(&tx).unwrap();
+    }
+    tx.pragma_update(None, "user_version", version as u32)
+        .unwrap();
+    tx.execute(
+        "INSERT INTO accounts (email, added_utc) VALUES (?1, 0)",
+        [ACCOUNT],
+    )
+    .unwrap();
+    if calendar {
+        tx.execute(
+            "INSERT INTO calendars (account, id, summary, access_role, is_primary, hidden,
+                 selected, raw, list_order, sync_token)
+             VALUES (?1, 'c', 'c', 'owner', 1, 0, 1, '{}', 0, 'token')",
+            [ACCOUNT],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    (dir, conn)
 }
 
 fn ids(events: &[StoredEvent]) -> Vec<&str> {
@@ -149,20 +182,9 @@ fn settings_round_trip_and_survive_a_reopen() {
 
 #[test]
 fn a_version_1_database_gains_settings_and_keeps_its_data() {
-    let dir = std::env::temp_dir().join(format!("calzero-v1-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("calzero.sqlite3");
-    {
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(schema::MIGRATIONS[0]).unwrap();
-        conn.pragma_update(None, "user_version", 1).unwrap();
-        conn.execute(
-            "INSERT INTO accounts (email, added_utc) VALUES (?1, 0)",
-            [ACCOUNT],
-        )
-        .unwrap();
-    }
-    let mut s = Store::open(&path).unwrap();
+    let (dir, conn) = old_database(1, false);
+    drop(conn);
+    let mut s = Store::open(&dir.join("calzero.sqlite3")).unwrap();
     assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
     assert_eq!(s.accounts().unwrap(), [ACCOUNT]);
     s.set_setting("k", "v").unwrap();
@@ -176,7 +198,8 @@ fn calendar_prefs_are_kept_per_calendar() {
     s.add_account(ACCOUNT).unwrap();
     let keys = s
         .replace_calendar_list(ACCOUNT, &[entry(ACCOUNT), entry("team"), entry("holidays")])
-        .unwrap();
+        .unwrap()
+        .keys;
     let prefs = |s: &Store| -> Vec<(CalendarKey, CalendarPrefs)> {
         s.calendars()
             .unwrap()
@@ -213,7 +236,8 @@ fn calendar_prefs_are_kept_per_calendar() {
             ACCOUNT,
             &[entry(ACCOUNT), entry("team"), entry("holidays"), reader],
         )
-        .unwrap();
+        .unwrap()
+        .keys;
     assert!(matches!(
         s.set_default_calendar(all[3]),
         Err(Error::ReadOnlyCalendar(_))
@@ -276,21 +300,8 @@ fn the_accounts_answer_is_stored_and_read_back() {
 
 #[test]
 fn version_3_derives_answers_from_stored_events() {
-    let dir = std::env::temp_dir().join(format!("calzero-v2-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("calzero.sqlite3");
+    let (dir, conn) = old_database(2, true);
     {
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(schema::MIGRATIONS[0]).unwrap();
-        conn.execute_batch(schema::MIGRATIONS[1]).unwrap();
-        conn.pragma_update(None, "user_version", 2).unwrap();
-        conn.execute_batch(&format!(
-            "INSERT INTO accounts (email, added_utc) VALUES ('{ACCOUNT}', 0);
-             INSERT INTO calendars (account, id, summary, access_role, is_primary, hidden,
-                 selected, raw, list_order)
-             VALUES ('{ACCOUNT}', 'c', 'c', 'owner', 1, 0, 1, '{{}}', 0);"
-        ))
-        .unwrap();
         let insert = |id: &str, raw: &str| {
             conn.execute(
                 "INSERT INTO events (cal, id, status, kind, start_utc, end_utc, raw, sync_generation)
@@ -314,7 +325,8 @@ fn version_3_derives_answers_from_stored_events() {
         );
         insert("none", r#"{}"#);
     }
-    let s = Store::open(&path).unwrap();
+    drop(conn);
+    let s = Store::open(&dir.join("calzero.sqlite3")).unwrap();
     let answers: Vec<(String, Option<String>)> = s
         .conn
         .prepare("SELECT id, self_response FROM events ORDER BY id")
@@ -461,7 +473,8 @@ fn calendar_list_replacement_keeps_keys_and_drops_missing_calendars() {
     );
     let keys = s
         .replace_calendar_list(ACCOUNT, &[entry("holidays"), entry(ACCOUNT)])
-        .unwrap();
+        .unwrap()
+        .keys;
     assert_eq!(keys[1], cal, "a known calendar keeps its key");
     assert_eq!(s.sync_token(cal).unwrap().as_deref(), Some("t1"));
     let listed: Vec<_> = s
@@ -977,13 +990,15 @@ fn a_forgotten_calendar_key_is_never_reused() {
     let (mut s, first) = store();
     let keys = s
         .replace_calendar_list(ACCOUNT, &[entry(ACCOUNT), entry("second")])
-        .unwrap();
+        .unwrap()
+        .keys;
     assert_eq!(keys[0], first);
     // Forget the calendar with the highest key, then add another one.
     s.replace_calendar_list(ACCOUNT, &[entry(ACCOUNT)]).unwrap();
     let again = s
         .replace_calendar_list(ACCOUNT, &[entry(ACCOUNT), entry("third")])
-        .unwrap();
+        .unwrap()
+        .keys;
     assert!(again[1] > keys[1], "{} reused {}", again[1], keys[1]);
 }
 
@@ -1136,22 +1151,8 @@ fn an_unchanged_or_older_version_leaves_the_stored_event_alone() {
 
 #[test]
 fn version_4_derives_edit_facts_from_stored_events() {
-    let dir = std::env::temp_dir().join(format!("calzero-v3-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("calzero.sqlite3");
+    let (dir, conn) = old_database(3, true);
     {
-        let conn = Connection::open(&path).unwrap();
-        for m in &schema::MIGRATIONS[..3] {
-            conn.execute_batch(m).unwrap();
-        }
-        conn.pragma_update(None, "user_version", 3).unwrap();
-        conn.execute_batch(&format!(
-            "INSERT INTO accounts (email, added_utc) VALUES ('{ACCOUNT}', 0);
-             INSERT INTO calendars (account, id, summary, access_role, is_primary, hidden,
-                 selected, raw, list_order)
-             VALUES ('{ACCOUNT}', 'c', 'c', 'owner', 1, 0, 1, '{{}}', 0);"
-        ))
-        .unwrap();
         let insert = |id: &str, raw: &str| {
             conn.execute(
                 "INSERT INTO events (cal, id, status, kind, start_utc, end_utc, raw, sync_generation)
@@ -1174,7 +1175,8 @@ fn version_4_derives_edit_facts_from_stored_events() {
         );
         insert("none", r#"{}"#);
     }
-    let s = Store::open(&path).unwrap();
+    drop(conn);
+    let s = Store::open(&dir.join("calzero.sqlite3")).unwrap();
     let facts: Vec<(String, bool, bool, u32, Option<String>)> = s
         .conn
         .prepare(
@@ -1243,4 +1245,269 @@ fn people_met_are_the_guests_of_stored_events_most_often_first() {
         vec![("anna@x.cz", Some("Anna"), 2), ("bob@x.cz", None, 1)]
     );
     assert_eq!(met[0].last_met, Some(ts("2026-11-17T09:00:00Z")));
+}
+
+/// Every kind of row version 7 derives something for.
+fn page_of_every_kind() -> Vec<Value> {
+    let series = |id: &str, rule: &str| {
+        let mut e = timed(id, "2026-01-05T09:00:00+01:00", "2026-01-05T10:00:00+01:00");
+        e["start"]["timeZone"] = json!("Europe/Prague");
+        e["recurrence"] = json!([rule]);
+        e
+    };
+    let mut met = timed(
+        "met",
+        "2026-11-17T10:00:00+01:00",
+        "2026-11-17T11:00:00+01:00",
+    );
+    met["attendees"] = json!([
+        {"email": "me@x.cz", "self": true, "responseStatus": "accepted"},
+        {"email": "Anna@X.cz", "displayName": "Anna"},
+        {"email": "anna@x.cz"},
+        {"email": "room@resource.calendar.google.com", "resource": true},
+        {"displayName": "No address"},
+        "odd",
+    ]);
+    let mut away = timed(
+        "away",
+        "2026-11-19T00:00:00+01:00",
+        "2026-11-20T00:00:00+01:00",
+    );
+    away["eventType"] = json!("outOfOffice");
+    let mut birthday = all_day("birthday", "2026-11-18", "2026-11-19");
+    birthday["recurrence"] = json!(["RRULE:FREQ=YEARLY;COUNT=3"]);
+    let mut zoneless = series("zoneless", "RRULE:FREQ=WEEKLY;UNTIL=20260201T000000Z");
+    zoneless["start"] = json!({"dateTime": "2026-01-05T09:00:00+01:00"});
+    vec![
+        met,
+        away,
+        birthday,
+        zoneless,
+        series("endless", "RRULE:FREQ=WEEKLY"),
+        series("over", "RRULE:FREQ=WEEKLY;UNTIL=20260201T000000Z"),
+        series("counted", "RRULE:FREQ=WEEKLY;COUNT=4"),
+        series("unreadable", "RRULE:FREQ=NEVER"),
+        json!({"id": "over_20260112T080000Z", "status": "cancelled", "recurringEventId": "over",
+            "originalStartTime": {"dateTime": "2026-01-12T09:00:00+01:00"}}),
+        json!({"id": "broken", "start": {"dateTime": "nonsense"}, "end": {"date": "2026-11-18"}}),
+    ]
+}
+
+/// Every row of the tables an event is stored in, as text.
+fn event_tables(conn: &Connection) -> Vec<String> {
+    let mut out = Vec::new();
+    for table in ["events", "event_json", "event_guests"] {
+        let mut stmt = conn
+            .prepare(&format!("SELECT * FROM {table} ORDER BY cal, id, 3"))
+            .unwrap();
+        let names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
+        let mut rows = stmt.query([]).unwrap();
+        while let Some(r) = rows.next().unwrap() {
+            let row: Vec<String> = names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| format!("{n}={:?}", r.get_ref(i).unwrap()))
+                .collect();
+            out.push(format!("{table}: {}", row.join(" ")));
+        }
+    }
+    out
+}
+
+#[test]
+fn version_7_stores_old_events_as_a_sync_would() {
+    let (dir, conn) = old_database(6, true);
+    // The same events as this version stores them, put back into the old
+    // table with nothing version 7 adds.
+    let synced = {
+        let mut s = Store::open(&dir.join("synced.sqlite3")).unwrap();
+        s.add_account(ACCOUNT).unwrap();
+        let mut c = entry("c");
+        c.time_zone = None;
+        let cal = s.replace_calendar_list(ACCOUNT, &[c]).unwrap().keys[0];
+        sync(&mut s, cal, page_of_every_kind(), "token");
+        event_tables(&s.conn)
+    };
+    conn.execute_batch(&format!(
+        "ATTACH '{}' AS new;
+         INSERT INTO events (cal, id, status, etag, updated, ical_uid, summary, kind, start_utc,
+             end_utc, start_zone, end_zone, start_date, end_date, recurrence, recurring_event_id,
+             original_start_utc, original_start_date, parse_error, raw, sync_generation,
+             self_response, organizer_self, guests_can_modify, guests, color_id, derived)
+         SELECT cal, id, status, etag, updated, ical_uid, summary, kind, start_utc,
+             end_utc, start_zone, end_zone, start_date, end_date, recurrence, recurring_event_id,
+             original_start_utc, original_start_date, parse_error, raw, sync_generation,
+             self_response, organizer_self, guests_can_modify, guests, color_id, derived
+         FROM new.events JOIN new.event_json USING (cal, id);
+         DETACH new;",
+        dir.join("synced.sqlite3").display()
+    ))
+    .unwrap();
+    drop(conn);
+
+    let s = Store::open(&dir.join("calzero.sqlite3")).unwrap();
+    assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+    let migrated = event_tables(&s.conn);
+    assert_eq!(migrated, synced);
+    assert_eq!(migrated.len(), 10 + 10 + 1, "events, their JSON, one guest");
+    // The calendar goes on from its token, and nothing is left behind.
+    let cal = s.calendars().unwrap()[0].key;
+    assert_eq!(s.sync_token(cal).unwrap().as_deref(), Some("token"));
+    let of = |what: &str| -> i64 {
+        let sql = format!("SELECT count(*) FROM {what}");
+        s.conn.query_row(&sql, [], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(of("sqlite_schema WHERE name = 'events_v6'"), 0);
+    assert_eq!(of("pragma_foreign_key_check"), 0);
+    drop(s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_view_reads_only_the_series_that_reach_it() {
+    let (mut s, cal) = store();
+    sync(&mut s, cal, page_of_every_kind(), "t1");
+    let after = |s: &Store, at: &str| -> Vec<String> {
+        let masters = s.series_masters_after(ts(at)).unwrap();
+        masters.into_iter().map(|m| m.id).collect()
+    };
+    let all = [
+        "birthday",
+        "counted",
+        "endless",
+        "over",
+        "unreadable",
+        "zoneless",
+    ];
+    assert_eq!(after(&s, "2026-01-05T00:00:00Z"), all);
+    // The one that cannot be read stays, for the view to say so; the one in
+    // its calendar's zone too, since that zone may change.
+    assert_eq!(
+        after(&s, "2026-03-01T00:00:00Z"),
+        ["birthday", "endless", "unreadable", "zoneless"]
+    );
+    assert_eq!(
+        after(&s, "2029-01-01T00:00:00Z"),
+        ["endless", "unreadable", "zoneless"]
+    );
+    // A series taken further is read further.
+    let mut longer = page_of_every_kind().swap_remove(5);
+    assert_eq!(longer["id"], "over");
+    longer["recurrence"] = json!(["RRULE:FREQ=WEEKLY;UNTIL=20270201T000000Z"]);
+    sync(&mut s, cal, vec![longer], "t2");
+    assert!(after(&s, "2026-12-01T00:00:00Z").contains(&"over".into()));
+}
+
+#[test]
+fn an_events_json_and_guests_change_and_go_with_it() {
+    let (mut s, cal) = store();
+    sync(&mut s, cal, page_of_every_kind(), "t1");
+    let guests = |s: &Store| -> Vec<String> {
+        let met = s.people_met(10).unwrap();
+        met.into_iter().map(|f| f.email).collect()
+    };
+    assert_eq!(guests(&s), ["anna@x.cz"]);
+    let mut other = page_of_every_kind().swap_remove(0);
+    other["attendees"] = json!([{"email": "bob@x.cz"}]);
+    sync(&mut s, cal, vec![other.clone()], "t2");
+    assert_eq!(guests(&s), ["bob@x.cz"]);
+    assert!(!Error::UnknownCalendar(cal).is_unreadable_value());
+    s.conn
+        .execute("UPDATE event_json SET raw = '{' WHERE id = 'away'", [])
+        .unwrap();
+    assert!(s.raw_event(cal, "away").unwrap_err().is_unreadable_value());
+    assert_eq!(s.raw_event(cal, "met").unwrap(), Some(other));
+
+    let gone = json!({"id": "met", "status": "cancelled"});
+    assert_eq!(sync(&mut s, cal, vec![gone], "t3").deleted, 1);
+    assert!(guests(&s).is_empty());
+    assert_eq!(s.raw_event(cal, "met").unwrap(), None);
+    // A sweep and a forgotten account leave nothing either.
+    let left = |s: &Store| -> (i64, i64) {
+        let sql = "SELECT (SELECT count(*) FROM events), (SELECT count(*) FROM event_json)";
+        s.conn
+            .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+    };
+    let pass = s.begin_full_sync(cal).unwrap();
+    s.apply(&pass, page_of_every_kind()).unwrap();
+    s.finish_sync(pass, "t4").unwrap();
+    assert_eq!(left(&s), (10, 10));
+    let pass = s.begin_full_sync(cal).unwrap();
+    s.apply(&pass, page_of_every_kind().split_off(8)).unwrap();
+    assert_eq!(s.finish_sync(pass, "t5").unwrap(), 8);
+    assert_eq!(left(&s), (2, 2));
+    s.remove_account(ACCOUNT).unwrap();
+    assert_eq!(left(&s), (0, 0));
+}
+
+#[test]
+fn out_of_offices_ahead_are_read_by_their_kind() {
+    let (mut s, cal) = store();
+    let away = |id: &str, start: &str, end: &str| {
+        let mut e = timed(id, start, end);
+        e["eventType"] = json!("outOfOffice");
+        e
+    };
+    sync(
+        &mut s,
+        cal,
+        vec![
+            away(
+                "late",
+                "2026-12-24T00:00:00+01:00",
+                "2026-12-28T00:00:00+01:00",
+            ),
+            away(
+                "on",
+                "2026-11-16T00:00:00+01:00",
+                "2026-11-20T00:00:00+01:00",
+            ),
+            away(
+                "over",
+                "2026-11-02T00:00:00+01:00",
+                "2026-11-03T00:00:00+01:00",
+            ),
+            timed(
+                "work",
+                "2026-11-19T09:00:00+01:00",
+                "2026-11-19T10:00:00+01:00",
+            ),
+        ],
+        "t1",
+    );
+    let now = ts("2026-11-18T10:00:00Z");
+    assert_eq!(ids(&s.away_after(cal, now).unwrap()), ["on", "late"]);
+}
+
+#[test]
+fn an_unchanged_calendar_list_writes_nothing() {
+    let (mut s, _) = store();
+    let list = [entry(ACCOUNT), entry("team")];
+    let first = s.replace_calendar_list(ACCOUNT, &list).unwrap();
+    assert!(first.changed, "one was added");
+    let writes = |s: &Store| -> i64 {
+        s.conn
+            .query_row("SELECT total_changes()", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = writes(&s);
+    let again = s.replace_calendar_list(ACCOUNT, &list).unwrap();
+    assert_eq!((again.changed, &again.keys), (false, &first.keys));
+    assert_eq!(writes(&s), before);
+    // Another order, another field of the JSON, one gone: each a change.
+    let turned = [entry("team"), entry(ACCOUNT)];
+    let turned = s.replace_calendar_list(ACCOUNT, &turned).unwrap();
+    assert!(turned.changed);
+    assert_eq!(turned.keys, [first.keys[1], first.keys[0]]);
+    let mut reminds = entry(ACCOUNT);
+    reminds.raw["defaultReminders"] = json!([{"method": "popup", "minutes": 5}]);
+    let list = [entry("team"), reminds];
+    assert!(s.replace_calendar_list(ACCOUNT, &list).unwrap().changed);
+    assert!(!s.replace_calendar_list(ACCOUNT, &list).unwrap().changed);
+    assert!(
+        s.replace_calendar_list(ACCOUNT, &list[..1])
+            .unwrap()
+            .changed
+    );
 }
