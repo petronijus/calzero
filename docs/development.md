@@ -401,6 +401,7 @@ Personal overrides go into `lefthook-local.yml` (gitignored).
 | `docs-check` names a path or recipe that is right in context (another repo's file, a future file in a plan) | write the reference so it cannot be misread, or put `<!-- docs-check: ignore -->` on that line (above a code fence: the whole block); docs that record history go to `EXCLUDE` in `tools/dev/docs-check.py` |
 | `rust-toolchain.toml` seems ignored | Arch's `rust` package has no rustup; the file only matters on rustup machines. `just doctor` checks the minimum version |
 | macOS asks for the login password several times when calzero starts | the Keychain, once per token, for a program it does not know: choose "Always Allow". After every build again: the binary is not signed (`codesign -dr - target/debug/calzero`), see [macOS](#macos). |
+| `just run` ends at once and the installed calzero comes forward | one calzero runs per user (its lock is in `$XDG_RUNTIME_DIR`, on macOS in `~/Library/Application Support/calzero`): quit the installed one first. A build with a newer store schema converts the store, and the installed older one cannot open it any more |
 | `gpui-component` and `gpui` versions do not line up | `gpui-kit` 1.x pins the official `gpui` exactly (`=0.3.0`); the dev-dependency on `gpui` in `Cargo.toml` must name the same version |
 
 ## Rendering benchmark

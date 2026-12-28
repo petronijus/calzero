@@ -12,6 +12,9 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ### Fixed
 
+- On macOS a second calzero started beside the first. Now it brings the open
+  one forward, as on Linux. Closing the window quits calzero there too; it
+  went on running without one.
 - The checks prune old builds out of `target/` again with cargo 1.100, and
   on macOS no longer remove the current build's examples.
 

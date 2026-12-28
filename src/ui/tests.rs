@@ -1861,6 +1861,23 @@ fn the_waiting_event_is_not_deleted_at_google_and_holds_quit_once(cx: &mut TestA
     assert_eq!(body(&next_insert_parked(&mut h))["summary"], "Sync");
 }
 
+#[gpui::test]
+fn closing_the_window_is_held_once_as_ctrl_q_is(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let close = |h: &mut Harness<'_>| -> bool {
+        h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.may_quit("Closing", cx)))
+    };
+    assert!(close(&mut h), "nothing waits");
+    let _go = waiting_for_teams(&mut h);
+    assert!(!close(&mut h));
+    let notice = h.read(|v| v.status.notice.clone().unwrap());
+    assert!(
+        notice.ends_with("Closing again quits without it"),
+        "{notice}"
+    );
+    assert!(close(&mut h));
+}
+
 fn next_insert_parked(h: &mut Harness) -> calzero::sync::poller::Write {
     h.cx.run_until_parked();
     next_insert(h)

@@ -79,7 +79,7 @@ pub fn prepare() -> Result<Moved, Refusal> {
     Ok(moved)
 }
 
-/// chronos' single-instance lock (`$XDG_RUNTIME_DIR/chronos.lock`), taken
+/// chronos' single-instance lock (`chronos.lock` in the runtime directory), taken
 /// and held: `Ok(None)` when there is no such file or no runtime
 /// directory, `Err` when a chronos holds it.
 fn hold_former_lock() -> Result<Option<std::fs::File>, Refusal> {
@@ -98,7 +98,7 @@ fn hold_former_lock() -> Result<Option<std::fs::File>, Refusal> {
 }
 
 /// A process named chronos, for what the lock cannot see: builds from
-/// before the lock existed, and macOS, which has no runtime directory.
+/// before the lock existed, and those on macOS, where it had none.
 /// `false` when `pgrep` is missing.
 fn former_process_runs() -> bool {
     std::process::Command::new("pgrep")

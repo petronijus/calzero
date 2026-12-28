@@ -1154,7 +1154,7 @@ pub(crate) fn data_home(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBu
 /// Creates `dir` (and missing parents) and makes `dir` itself owner-only,
 /// also when it already existed with looser permissions. Owner-only on the
 /// directory also covers the `-wal` and `-shm` files SQLite creates later.
-fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn make_private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new()
         .recursive(true)

@@ -12,7 +12,7 @@
 //!   alone, or with `all` to every event of its series (Google Calendar's
 //!   "All events", which also replaces answers given to single events).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A request to the running app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,8 +93,8 @@ pub fn response(word: &str) -> Option<&'static str> {
     })
 }
 
-/// Where the socket is: in `XDG_RUNTIME_DIR` (a per-user directory only
-/// its owner can enter); `None` without one, and then there is no single
+/// Where the socket is: in the runtime directory (one per user, which only
+/// they can enter); `None` without one, and then there is no single
 /// instance.
 pub fn socket_path() -> Option<PathBuf> {
     runtime_dir().map(|d| d.join("calzero.sock"))
@@ -106,17 +106,38 @@ pub fn lock_path() -> Option<PathBuf> {
     runtime_dir().map(|d| d.join("calzero.lock"))
 }
 
-/// `XDG_RUNTIME_DIR` when it is what it should be: absolute, the user's
-/// own, and closed to everyone else (mode 0700).
+/// The directory for them: `XDG_RUNTIME_DIR`, or, on macOS, which sets
+/// none, calzero's own (`own_runtime_dir`); only one that is absolute, the
+/// user's own and closed to everyone else (mode 0700).
 pub(crate) fn runtime_dir() -> Option<PathBuf> {
+    let set = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let dir = set.filter(|d| is_private_dir(d));
+    #[cfg(target_os = "macos")]
+    let dir = dir.or_else(|| own_runtime_dir(&PathBuf::from(std::env::var_os("HOME")?)));
+    dir
+}
+
+fn is_private_dir(dir: &Path) -> bool {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
-    if !dir.is_absolute() {
-        return None;
+    dir.is_absolute()
+        && std::fs::metadata(dir).is_ok_and(|meta| {
+            meta.is_dir()
+                && meta.uid() == rustix::process::getuid().as_raw()
+                && meta.permissions().mode() & 0o077 == 0
+        })
+}
+
+/// `~/Library/Application Support/calzero`, made when it is missing. Not
+/// the user's temporary directory: macOS deletes what nobody touched there
+/// for three days, the lock of a calzero open for longer too, and the next
+/// one started would not see the first.
+#[cfg(target_os = "macos")]
+fn own_runtime_dir(home: &Path) -> Option<PathBuf> {
+    let dir = home.join("Library/Application Support/calzero");
+    if home.is_absolute() {
+        crate::store::make_private_dir(&dir).ok()?;
     }
-    let meta = std::fs::metadata(&dir).ok()?;
-    let me = std::fs::metadata("/proc/self").ok()?.uid();
-    (meta.is_dir() && meta.uid() == me && meta.permissions().mode() & 0o077 == 0).then_some(dir)
+    is_private_dir(&dir).then_some(dir)
 }
 
 /// Sends `request` to the running app and returns its answer line; `Err`
@@ -124,7 +145,7 @@ pub(crate) fn runtime_dir() -> Option<PathBuf> {
 pub fn send(request: &Request) -> std::io::Result<String> {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
-    let path = socket_path().ok_or_else(|| std::io::Error::other("no XDG_RUNTIME_DIR"))?;
+    let path = socket_path().ok_or_else(|| std::io::Error::other("no runtime directory"))?;
     let mut stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
     stream.write_all(format!("{}\n", request.to_line()).as_bytes())?;
@@ -177,5 +198,28 @@ mod tests {
                 .contains("`this` or `all`")
         );
         assert!(Request::parse("rm -rf /").unwrap_err().contains("unknown"));
+    }
+
+    #[test]
+    fn only_a_directory_closed_to_everyone_else_holds_the_lock() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("calzero-runtime-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o755);
+        assert!(!is_private_dir(&dir), "others may enter");
+        mode(0o700);
+        assert!(is_private_dir(&dir));
+        assert!(!is_private_dir(&dir.join("missing")));
+        assert!(!is_private_dir(Path::new("relative")));
+        #[cfg(target_os = "macos")]
+        {
+            let own = own_runtime_dir(&dir).unwrap();
+            assert_eq!(own, dir.join("Library/Application Support/calzero"));
+            assert!(is_private_dir(&own));
+            assert_eq!(own_runtime_dir(&dir), Some(own), "found again");
+            assert_eq!(own_runtime_dir(Path::new("relative")), None);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

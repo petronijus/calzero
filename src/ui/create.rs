@@ -756,17 +756,25 @@ impl CalendarView {
         true
     }
 
-    /// `Ctrl+Q`: a new event waiting for its Teams meeting would be lost,
-    /// so the first press says so.
+    /// `Ctrl+Q`.
     pub(super) fn quit(&mut self, cx: &mut Context<Self>) {
+        if self.may_quit("Ctrl+Q", cx) {
+            cx.quit();
+        }
+    }
+
+    /// Whether calzero ends now, asked to by `how` (`Ctrl+Q`, or its window
+    /// closed): a new event waiting for its Teams meeting would be lost, so
+    /// the first time only says so.
+    pub(super) fn may_quit(&mut self, how: &str, cx: &mut Context<Self>) -> bool {
         if let Some(waits) = self.quit_waits()
             && !std::mem::replace(&mut self.quit_held, true)
         {
-            self.status.notice = Some(format!("{waits}; Ctrl+Q again quits without it"));
+            self.status.notice = Some(format!("{waits}; {how} again quits without it"));
             cx.notify();
-            return;
+            return false;
         }
-        cx.quit();
+        true
     }
 
     /// What quitting now would leave undone or half done (an update's

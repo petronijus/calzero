@@ -856,6 +856,10 @@ pub fn run() -> i32 {
     // The Lucide icons the event card draws (`icons/<name>.svg`).
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
+        // On macOS too, where an app outlives its windows otherwise: one
+        // without its window could not be brought forward, and holding the
+        // lock it would keep the next calzero from starting.
+        .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
             // The components (the "go to date" field) follow the views' dark
@@ -885,6 +889,12 @@ pub fn run() -> i32 {
                 let view = cx.new(|cx| CalendarView::new(zone, window, cx));
                 let focus = view.read(cx).focus_handle(cx);
                 window.focus(&focus, cx);
+                // Closing the window quits, so it asks as `Ctrl+Q` does.
+                let closing = view.downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    let quits = closing.update(cx, |v, cx| v.may_quit("Closing", cx));
+                    quits.unwrap_or(true)
+                });
                 view
             });
             // The window opens asynchronously; requests that came first wait
