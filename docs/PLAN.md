@@ -100,9 +100,9 @@ in the private overlay (`private/research/`, see [`research/`](research/README.m
   last the database to `calzero.sqlite3`; the avatar cache likewise. Only
   renames, never a delete, and a crash at any step is finished by the next
   start. Not while a chronos runs (its lock, held during the move, or a
-  process named chronos: macOS has no runtime directory, older builds no
-  lock); a failed move stops the start rather than open an empty store, and
-  a chronos store left beside an existing calzero one is reported. Refresh
+  process named chronos: on macOS and in older builds it had no lock); a
+  failed move stops the start rather than open an empty store, and a
+  chronos store left beside an existing calzero one is reported. Refresh
   tokens move one by one when first read: stored as calzero's item, then
   the chronos item removed (if that is refused, the next load retries);
   keyring operations run one at a time, so a sign-out cannot be undone by
@@ -788,7 +788,9 @@ The two things that can sink the project are checked before anything else.
 - [x] Single instance and an Arch package built from this repo.
   - Single instance: a second `calzero` brings the running window forward
     through the control socket (`$XDG_RUNTIME_DIR/calzero.sock`,
-    owner-only) and ends at once (checked live: 14 ms).
+    owner-only) and ends at once (checked live: 14 ms). On macOS, which
+    sets no such directory, both are in `~/Library/Application
+    Support/calzero` (2026-12-28).
   - Arch package: `just package` builds `packaging/arch` from the
     checkout with the OAuth clients (the package is never committed or
     published). Built 2026-11-17.
@@ -937,6 +939,19 @@ series, 16 calendars), release build:
   second; no driver setting tried stops it) and about 0.1 % calzero, mostly
   polling. The bar's process every half minute (15 ms of CPU) is gone: the
   running app answers from the meetings it keeps.
+- 2026-12-28, on the MacBook (0.19.0, up for 68 h, a store of 10,800 events
+  and 871 series): the app had read about 200 GB from the disk. Every half
+  minute the reminders read 11.5 MB, since the masters of all series were
+  read for any range (1,419 pages), each row with its JSON in the middle.
+  Schema V7 keeps the JSON (`event_json`) and the guests (`event_guests`)
+  in tables of their own and an upper bound of each series' end
+  (`series::ended_by`); the reminders are planned in memory
+  (`upcoming::Kept`); an unchanged calendar list writes nothing and reloads
+  nothing. Now: a load 1.2–1.9 ms for any range (was 17–23 ms), the masters
+  113 pages, the people met 26 ms (was 140 ms), and no read at all in a
+  minute at rest (demo mode on a copy of the store, so without polling).
+  The migration takes a second; 720 months in three zones read the same
+  from the bounded and the unbounded store.
 - Left as it is: polling. With focus every calendar is asked every 10 s
   (16 calendars, about 80 requests a minute, holiday calendars hourly),
   without it every minute. Small `syncToken` reads, far under Google's
