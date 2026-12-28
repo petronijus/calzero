@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-28
+
 ### Changed
 
 - calzero reads far less from the disk. The local store keeps each event's
