@@ -679,6 +679,10 @@ impl CalendarView {
                 self.microsoft_link(cx);
                 return;
             }
+            Effect::Open(Link::Clients) => {
+                self.remove_clients(forward, cx);
+                return;
+            }
             Effect::Open(link) => {
                 if let Some(s) = self.settings.take() {
                     window.focus(&s.back, cx);
@@ -689,7 +693,7 @@ impl CalendarView {
                     Link::Away => self.open_away(false, window, cx),
                     Link::Shortcuts => self.open_commands(true, window, cx),
                     Link::About => self.open_about(window, cx),
-                    Link::Microsoft => {}
+                    Link::Microsoft | Link::Clients => {}
                 }
                 return;
             }
@@ -858,8 +862,13 @@ impl CalendarView {
         cx.notify();
     }
 
-    /// `Delete` on a call link's row.
+    /// `Delete` on a call link's row, or on the user's own clients'.
     pub(super) fn settings_remove(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let on = self.settings.as_ref().map(|s| (s.section, s.at));
+        if on.and_then(|(section, at)| section.rows().get(at)) == Some(&Row::OwnClients) {
+            self.ask_to_remove_clients(cx);
+            return;
+        }
         let Some(at) = self
             .settings
             .as_ref()
@@ -880,6 +889,50 @@ impl CalendarView {
                 self.ms_message(format!("{} ({}) was removed.", was.name, was.url), cx);
             }
         }
+    }
+
+    /// `Delete` on the row of the user's own OAuth clients: says what
+    /// removing them does. `Enter` then does it ([`Self::remove_clients`]):
+    /// another key, so one held down never answers its own question.
+    fn ask_to_remove_clients(&mut self, cx: &mut Context<Self>) {
+        let none = self.no_clients();
+        self.ms_message(none.unwrap_or(REMOVE_CLIENTS), cx);
+    }
+
+    /// Why there are none of the user's own clients to show, if so.
+    fn no_clients(&self) -> Option<&'static str> {
+        let none = self.account_ops.clients().is_empty();
+        none.then(|| match self.status.problems.contains_key(&None) {
+            true => CLIENTS_UNREAD,
+            false => NO_CLIENTS,
+        })
+    }
+
+    /// `Enter` on that row: removes them once asked to, else says how to.
+    fn remove_clients(&mut self, enter: bool, cx: &mut Context<Self>) {
+        let asked = |s: &SettingsDialog| s.message.as_deref() == Some(REMOVE_CLIENTS);
+        let asked = self.settings.as_ref().is_some_and(asked);
+        if let Some(none) = self.no_clients() {
+            self.ms_message(none, cx);
+            return;
+        }
+        if !asked || !enter {
+            self.ms_message(HOW_TO_CHANGE_CLIENTS, cx);
+            return;
+        }
+        self.ms_message("Removing…", cx);
+        let forget = self.account_ops.forget_clients();
+        cx.spawn(async move |this, cx| {
+            let done = cx.background_executor().spawn(forget).await;
+            let _ = this.update(cx, |v, cx| match done {
+                Ok(()) => {
+                    v.ms_message("Removed.", cx);
+                    v.clients_changed(cx);
+                }
+                Err(e) => v.ms_message(format!("Not removed: {e}"), cx),
+            });
+        })
+        .detach();
     }
 
     /// Enter on the Microsoft account row: connect an account, or disconnect
@@ -921,7 +974,7 @@ impl CalendarView {
         }
         if !self.ms_ops.configured() {
             self.ms_message(
-                "This build has no Microsoft app, so Teams conferencing is off.",
+                "No Microsoft app for Teams meetings: calzero --import-clients <file> brings yours.",
                 cx,
             );
             return;
@@ -1508,6 +1561,15 @@ fn calls_page(
         })
 }
 
+/// What the row of the user's own clients says when there are none, when
+/// `Enter` is pressed on the ones there are, and before it removes them.
+const NO_CLIENTS: &str = "None here; calzero --import-clients <file> brings yours.";
+const CLIENTS_UNREAD: &str = "Not known: the keyring could not be read.";
+const HOW_TO_CHANGE_CLIENTS: &str =
+    "calzero --import-clients <file> replaces them; Delete removes them.";
+const REMOVE_CLIENTS: &str = "Accounts signed in with them stop syncing until they are imported \
+                              again. Enter removes them.";
+
 /// A row's value, with the live connection state filled in for the Microsoft
 /// account row (which the library-side [`Row::value`] cannot know).
 fn row_value(view: &CalendarView, row: Row, cx: &App) -> String {
@@ -1516,6 +1578,13 @@ fn row_value(view: &CalendarView, row: Row, cx: &App) -> String {
             Some(account) => format!("{account} · Enter to disconnect"),
             None if view.ms_busy => "Working…".to_owned(),
             None => "Not connected · Enter to connect".to_owned(),
+        },
+        Row::OwnClients => match view.account_ops.clients().names() {
+            names if names.is_empty() => match view.no_clients() {
+                Some(CLIENTS_UNREAD) => CLIENTS_UNREAD.into(),
+                _ => row.value(&view.prefs),
+            },
+            names => format!("{} · Delete removes them", names.join(", ")),
         },
         Row::CallProvider => view
             .calls

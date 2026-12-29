@@ -131,6 +131,10 @@ impl CalendarView {
                 let _ = reply.try_send("ok".into());
             }
             Request::Next => self.bar_asks(reply, cx),
+            Request::Clients => {
+                self.clients_changed(cx);
+                let _ = reply.try_send("ok".into());
+            }
             Request::Answer {
                 calendar,
                 event_id,

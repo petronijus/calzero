@@ -34,14 +34,14 @@ input for the design, not a spec to copy.
 - **Keyboard first.** Every user-facing action has a shortcut in the
   keymap, and an entry in the command menu once it exists (phase 4).
 - **Secrets.** OAuth tokens only in the Secret Service keyring; no tokens
-  in logs. No OAuth client, key or app id is in the repo, not even
-  calzero's own Google client (project `calzero-app`): every one (the
-  owner's, a Workspace's, Mapy.com, Microsoft Entra, calzero's) is
-  injected at build time from the environment or a build script,
-  `private/build-env.sh` for the owner's build and `private/release-env.sh`
-  for the official packages (`docs/development.md`, "Building your own
-  calzero" and "Releasing"). `.gitleaks.toml` refuses a Google client
-  secret in a commit.
+  in logs. No OAuth client, key or app id is in the repo. Only calzero's own
+  Google client is ever compiled in, into the official packages
+  (`private/release-env.sh`); anybody's own, a Workspace's included, is read
+  from the keyring at run time (`src/clients.rs`; the owner's come from
+  `private/clients.sh`). `.gitleaks.toml` refuses a Google client secret.
+- **Nothing public names the owner's employer or Workspace**: code, tests
+  (`work.example`), docs, commits, release notes, packages;
+  `tools/dev/private-words.py` refuses the words of `private/words.txt`.
 - No Notion (or any other product's) branding, icons or assets.
 - All code, comments, docs, logs, commit messages and UI strings are in
   English.
@@ -57,7 +57,7 @@ input for the design, not a spec to copy.
 | `just ci` | full gate: `just check` plus an optimised build |
 | `just fmt` | format everything (`tools/dev/format.sh`) |
 | `just test` | unit tests only |
-| `just run` | run the app (debug build, OAuth clients from the build environment); accounts are added in the app (`A`) |
+| `just run` | run the app (debug build); accounts are added in the app (`A`) |
 | `just demo` | open calzero on a throwaway store of fictional calendars (`examples/demo_store.rs`, `CALZERO_DEMO=1`), for screenshots |
 | `just sign-in-spike [google\|workspace]` | sign a real Google account in (phase 0 spike; default `google`) |
 | `just sync-spike [e-mail…]` | sync signed-in accounts into the local store (phase 1 spike) |
@@ -65,12 +65,13 @@ input for the design, not a spec to copy.
 | `just write-spike <e-mail> <calendar> <second calendar>` | insert, patch, move, etag conflicts and delete on two test calendars (phase 2 spike) |
 | `just description-spike <e-mail> <calendar>` | formatted descriptions at Google: written as the card writes them, read back, compared, deleted (a test calendar) |
 | `just reminders-spike <e-mail> <calendar>` | a test calendar's default reminders at Google: set, stale-etag 412, none clears, put back (phase 6 spike) |
-| `just package` | build the Arch package (`tools/dev/package.sh`, OAuth clients from the build environment); version from the last release tag |
+| `just package` | build the Arch package (`tools/dev/package.sh`); version from the last release tag |
 | `just package-public [--on <host>]` | the official Linux packages for a GitHub release (`tools/dev/package-public.sh`): deb, rpm, Arch, tar.gz for x86_64 and aarch64 in a Debian 12 container; on a release tag, only calzero's own client from `private/release-env.sh` |
-| `just package-macos`, `just publish-release <tag>` | a notarized universal `.dmg`, on a Mac or the macOS build VM it borrows and returns (`just build-vm down` after a broken run); then `packaging/release/<tag>/` onto the GitHub release with one signed `SHA256SUMS`, the apt, dnf and pacman repositories onto `calzero-packages`' Pages, and your own build into your own repository (`just own-repo <tag>`); on a Mac, `just own-macos <tag>` installs your own build as `/Applications/calzero.app` (no update key) |
+| `just package-macos`, `just publish-release <tag>` | a notarized universal `.dmg`, on a Mac or the macOS build VM it borrows and returns (`just build-vm down` after a broken run); then `packaging/release/<tag>/` onto the GitHub release with one signed `SHA256SUMS` and the apt, dnf and pacman repositories onto `calzero-packages`' Pages |
 | `just install` | `sudo pacman -U` the newest package built |
 | `just release <version>` | cut a release: bump, changelog, `just ci`, commit, tag, package; pushes nothing; refuses new features with an unchanged README (`--readme-reviewed`) |
-| `just build` | optimised build (`target/release/calzero`, OAuth clients from the build environment) |
+| `just build` | optimised build (`target/release/calzero`) |
+| `just import-clients [calzero]` | keep your own OAuth clients (`private/clients.sh`) in the keyring for calzero (`tools/dev/import-clients.sh`) |
 | `just doctor` | check this machine against the pins below |
 
 There is no hosted CI. `just ci` is the CI, run on the Omarchy desktop. A
@@ -86,6 +87,7 @@ src/auth.rs    Google sign-in: PKCE + loopback redirect, refresh, revoke
 src/avatars.rs guests' photos fetched from Google's photo hosts into ~/.cache/calzero
 src/browsers.rs installed browsers (XDG desktop entries), the command that opens a link in one
 src/calendar.rs calendar list entries (calendarList) parsed from Google
+src/clients.rs the user's own OAuth clients and API keys: parsed, kept in the keyring, `current()`
 src/event.rs   events parsed from Google: instants + zones, all-day dates
 src/google/    Calendar API: authorized reads with retries and backoff; writes
                (write.rs: insert/patch/delete/move, If-Match, sendUpdates);
@@ -105,7 +107,7 @@ src/oauth.rs   the shared OAuth 2.0 PKCE + loopback core (RFC 8252, 7636):
                the loopback redirect server and PKCE, used by auth.rs
                (Google) and ms/auth.rs (Microsoft)
 src/people.rs  guest suggestions ranking, free/busy, suggested times
-src/places.rs  address suggestions from Mapy.com's suggest (key compiled in)
+src/places.rs  address suggestions from Mapy.com's suggest (the user's key)
 src/recurrence/ RFC 5545 RRULE/RDATE/EXDATE expansion on the wall clock
 src/secrets.rs OAuth refresh tokens in the Secret Service keyring
 src/series.rs  a series' instances for a view range, minus its exceptions
@@ -152,20 +154,18 @@ examples/      the demo store (fictional calendars for screenshots,
                writes, descriptions at Google, who a guest is in the People sources, how long the views'
                event loads take)
 tools/dev/     formatter, docs check, README check, commit-msg check, toolchain doctor,
-               with-oauth.sh (OAuth clients, the Workspace, the Mapy.com key
-               and the Microsoft Entra app ids from the environment or
-               `private/build-env.sh` into the build),
+               import-clients.sh, private-words.py (what must not be public),
                macos-run.sh (cargo's runner on macOS: signs, then runs),
                prune-target.py (one build kept in target/, after checks),
                package.sh (the Arch package), stage.sh (every package's
                layout), package-public.sh + linux-build.sh (official Linux
                packages), package-macos.sh + macos-build.sh + vm-lease.sh
-               (the .dmg), publish-release.py + repo-build.sh (signed SHA256SUMS, apt, dnf and pacman repositories), own-repo.sh, own-macos.sh, event-art.sh (the card's pictures), release.py
+               (the .dmg), publish-release.py + repo-build.sh (signed SHA256SUMS, apt, dnf and pacman repositories), event-art.sh (the card's pictures), release.py
 CHANGELOG.md   what changed in each release
 packaging/     arch/ PKGBUILD, linux/ build container + nfpm.yaml, release/ (ignored)
 docs/          PLAN.md (phases, status), development.md, research/
 private/       the owner's private overlay: its own git repo, gitignored
-               here, absent in a fresh clone (build-env.sh, accounts.md,
+               here, absent in a fresh clone (clients.sh, words.txt, accounts.md,
                research/); nothing public depends on it
 ```
 

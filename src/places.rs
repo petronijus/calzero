@@ -2,18 +2,15 @@
 //! `suggest` (REST API v1, `https://api.mapy.com/v1/suggest`).
 //!
 //! Only the typed text leaves the machine, with the API key in the
-//! `X-Mapy-Api-Key` header (never in the URL). The key is compiled in from
-//! `CALZERO_MAPY_API_KEY` (the build environment, `tools/dev/with-oauth.sh`); a build
-//! without it suggests nothing and the location field works as before.
+//! `X-Mapy-Api-Key` header (never in the URL). The key is the user's
+//! ([`crate::clients`]); without one nothing is suggested and the location
+//! field is plain text.
 //! Opening a location in maps needs none of this (`view::panel::
 //! location_link`).
 
 use serde_json::Value;
 
 use crate::http;
-
-/// The Mapy.com API key this build carries, if any.
-pub const API_KEY: Option<&str> = option_env!("CALZERO_MAPY_API_KEY");
 
 const SUGGEST_URL: &str = "https://api.mapy.com/v1/suggest";
 

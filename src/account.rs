@@ -13,6 +13,7 @@ use std::time::Duration;
 use futures_lite::FutureExt as _;
 
 use crate::auth::{self, ClientKind, OAuthClient, SignIn};
+use crate::clients;
 use crate::secrets::{self, RefreshToken, TokenStore};
 
 /// How long the user has to finish Google's consent screen.
@@ -74,13 +75,13 @@ pub struct SignedIn {
     pub missing_scopes: Vec<&'static str>,
 }
 
-/// Starts a sign-in with the build's client of `kind`: the consent URL to
+/// Starts a sign-in with the client for `kind`: the consent URL to
 /// open, and the listener waiting for the browser. `again` names the
 /// account that signs in again, pre-selected on Google's page; its `kind`
-/// is the client it signed in with before
-/// ([`ClientKind::for_known_account`]).
+/// is that of the client it signed in with
+/// before.
 pub fn start(kind: ClientKind, again: Option<&str>) -> Result<SignIn, Error> {
-    let client = OAuthClient::built_in(kind)?;
+    let client = clients::current().oauth(kind)?;
     Ok(SignIn::start(client, again)?)
 }
 
@@ -376,12 +377,9 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_the_build_lacks_is_refused_and_named() {
-        // A work account whose client this build does not have is never
-        // signed in with another one.
-        if OAuthClient::built_in(ClientKind::Workspace).is_ok() {
-            return;
-        }
+    fn a_kind_without_a_client_is_refused_and_named() {
+        // A work account whose client nobody imported is never signed in
+        // with another one.
         let Err(Error::Auth(auth::Error::NotConfigured(kind))) =
             start(ClientKind::Workspace, Some("someone@work.example"))
         else {

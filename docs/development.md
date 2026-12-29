@@ -58,24 +58,30 @@ there; `just doctor` checks the minimum version instead.
 just setup
 ```
 
-## Building your own calzero
+## Clients of your own
 
-No OAuth client is in the source. calzero's official packages (GitHub
-releases, `just package-public`, see [Releasing](#releasing)) carry its own
-client, a Desktop app of the Google Cloud project `calzero-app` (External,
-In production); until Google has verified the app, its first consent shows
-the "unverified app" screen (Advanced › Go to calzero) and it is capped at
-100 users. A build from source signs Google accounts in with a client of
-your own (step 1): without `CALZERO_GOOGLE_CLIENT_ID` and `_SECRET` it
-builds and runs, and adding a Google account says what it lacks.
+calzero is one program for everybody. The official packages (GitHub
+releases, `just package-public`, see [Releasing](#releasing)) carry one
+OAuth client, calzero's own: a Desktop app of the Google Cloud project
+`calzero-app` (External, In production). Until Google has verified it, its
+first consent shows the "unverified app" screen (Advanced › Go to calzero)
+and it is capped at 100 users.
 
-A Desktop client's secret is not confidential once it ships (RFC 8252,
-section 8.5; PKCE protects each sign-in), but it still stays out of a
-public repository: `.gitleaks.toml` refuses one in a commit.
+Whatever else you need, you bring at run time; nothing is built again, and
+your calzero updates like anybody's:
 
-Step 2 is optional: a Workspace's Internal app, address suggestions and
-Teams meetings. Tokens stay with the client that issued them, so after
-switching clients each account signs in again.
+- a client for a **Google Workspace** that blocks third-party apps
+  (`access_not_configured`) and trusts an Internal app of its organisation;
+- a **Microsoft Entra app**, for Teams meetings;
+- a **Mapy.com key**, for address suggestions;
+- a **Google client** in place of calzero's: a build from source carries
+  none, so there you need one (step 1).
+
+They live in the system keyring (`src/clients.rs`), never in a file of
+calzero's, in the source or in a binary. A token works only with the client
+that got it, so calzero remembers which one each account signed in with and
+uses that one: an account signed in with calzero's client goes on with it
+after you import yours.
 
 ### 1. Your own Google Cloud project
 
@@ -108,25 +114,41 @@ switching clients each account signs in again.
 
 The consent screen lets the user untick any of the optional three.
 
-### 2. Build variables
+A Workspace's Internal app is made the same way with **Internal**, in a
+project of that organisation.
 
-`tools/dev/with-oauth.sh <command>` runs a cargo command with these in its
-environment, and `option_env!` compiles them into the binary. Every one is
-optional.
+### 2. Bring them
 
-| Variable | Enables |
+Write them as `NAME=value` lines, as in a shell's environment file (`#`
+comments, `export` and quotes are fine), and hand them over once per
+computer:
+
+```sh
+calzero --import-clients clients.txt   # or - for the standard input
+```
+
+| Name | Enables |
 |---|---|
 | `CALZERO_GOOGLE_CLIENT_ID`, `CALZERO_GOOGLE_CLIENT_SECRET` | your own client for any Google account (step 1) instead of calzero's |
 | `CALZERO_GOOGLE_WORKSPACE_DOMAINS` | a second kind, "Workspace": the domains (comma or space separated) whose accounts it signs in |
-| `CALZERO_GOOGLE_WORKSPACE_NAME` | how the accounts dialog names that Workspace |
-| `CALZERO_GOOGLE_WORKSPACE_CLIENT_ID`, `_SECRET` | the Internal app's Desktop client for that Workspace |
+| `CALZERO_GOOGLE_WORKSPACE_NAME` | how the accounts dialog names that Workspace (optional) |
+| `CALZERO_GOOGLE_WORKSPACE_CLIENT_ID`, `CALZERO_GOOGLE_WORKSPACE_CLIENT_SECRET` | the Internal app's Desktop client for that Workspace |
 | `CALZERO_MAPY_API_KEY` | address suggestions under the location field (a free [Mapy.com](https://developer.mapy.com/) key); without it the field is plain text |
 | `CALZERO_MS_CLIENT_ID`, `CALZERO_MS_TENANT_ID` | Microsoft Teams meetings for `E J`; without them only Google Meet is offered |
 
-Why a second, Workspace kind: a Workspace may block third-party apps it has
-not configured (`access_not_configured`), while it trusts an Internal app
-of its own organisation. Make that app as in step 1 with **Internal**, in a
-project of that organisation. Everybody else needs no client of their own.
+An import replaces what was there, so give all of them each time; it checks
+them first and says what is missing, by name only. A running calzero takes
+them over at once, each account connecting again with its client. Settings ›
+Accounts › "Your own clients" names the ones there are, and `Delete` there or
+`calzero --forget-clients` removes them. The accounts signed in with a removed
+or replaced client stop syncing and say so, but keep their tokens: importing
+it again brings them back without a new sign-in. Trash the file afterwards.
+
+From a password manager: a script that exports the names, `private/clients.sh`
+in the checkout (gitignored; `CALZERO_CLIENTS_ENV` names another one), and
+`just import-clients` (`tools/dev/import-clients.sh`) runs it and pipes them
+over, so they are never in a file. The script must not print them; it stops
+the import by returning non-zero, and so does a name it leaves empty.
 
 The Microsoft app is a single-tenant "mobile and desktop" registration in
 your Microsoft Entra tenant, public client flows allowed, redirect URI
@@ -134,68 +156,34 @@ your Microsoft Entra tenant, public client flows allowed, redirect URI
 `OnlineMeetings.ReadWrite` and `User.Read`. A tenant whose user-consent
 policy blocks apps needs an administrator to grant consent once.
 
-Export the variables in your shell, or put them in `private/build-env.sh`
-(gitignored, sourced by `with-oauth.sh`; `CALZERO_BUILD_ENV` names another
-file). That script may fetch the secrets from a password manager; it must
-not print them, and it fails the build by returning non-zero (say, a
-client it must have and could not load):
-
-```sh
-export CALZERO_GOOGLE_CLIENT_ID=… CALZERO_GOOGLE_CLIENT_SECRET=…
-```
-
-### 3. Build and run
+### 3. From source
 
 | Command | Does |
 |---|---|
-| `just run` | debug build with the variables, starts the app; add accounts with `A` |
+| `just run` | debug build, starts the app; add accounts with `A` |
 | `just sign-in-spike [google\|workspace]` | signs one account in from the terminal, to check the client |
-| `just package` then `just install` | the Arch package with the variables, then `pacman -U` |
-| `just build` | an optimised binary with them (`target/release/calzero`) |
+| `just package` then `just install` | the Arch package, then `pacman -U` |
+| `just build` | an optimised binary (`target/release/calzero`) |
 
-The client secret ends up in the binary. Google accepts that for a Desktop
-client: such a secret is not confidential, and the tokens it helps get stay
-in the Secret Service keyring. Keep it out of the repo and of logs anyway,
-and do not publish the binary if the secret is yours alone to spend.
+A build carries a Google client only when `CALZERO_GOOGLE_CLIENT_ID` and
+`CALZERO_GOOGLE_CLIENT_SECRET` are in its environment, which is how the
+official packages get calzero's; no other name is ever compiled in. A
+Desktop client's secret is not confidential once it ships (RFC 8252, section
+8.5; PKCE protects each sign-in), but it stays out of a public repository
+anyway: `.gitleaks.toml` refuses one in a commit. A build from source never
+looks for updates (it lacks the update key's public half).
 
-### 4. Your own updates
+### What must stay private
 
-A build from source never looks for updates, and the official packages
-carry only calzero's client. To get each release as your own build (on
-Arch), keep a pacman repository of your own builds:
-
-1. Once: a directory pacman's download user can read, owned by you
-   (`sudo install -d -o $USER -m 755 /srv/calzero`), named in the build
-   environment (`export CALZERO_OWN_REPO=/srv/calzero`).
-2. For a release: `just own-repo vX.Y.Z` (`tools/dev/own-repo.sh`) builds
-   the tag in a clean git worktree of its own (`packaging/own/checkout/`,
-   gitignored) with your build environment and the update key's public half
-   (`CALZERO_UPDATE_PUBKEY`, `private/release-env.sh`), signs it with the
-   repositories' key (`private/signing-env.sh`) and adds it to
-   `$CALZERO_OWN_REPO/<arch>/`. `just publish-release` runs it by itself
-   when the build environment names the directory.
-3. Once: in `/etc/pacman.conf`, the `[calzero]` section reads that
-   directory instead of the public repository:
-
-   ```ini
-   [calzero]
-   SigLevel = Required
-   Server = file:///srv/calzero/$arch
-   ```
-
-The build carries the update key, so it looks for releases like an
-official one, and the update bar offers `sudo pacman -Syu` for any
-`[calzero]` section, whatever its server.
-
-On a Mac, `just own-macos vX.Y.Z` (`tools/dev/own-macos.sh`) builds the
-tag in the same clean worktree as a universal `calzero.app` with your
-build environment (`tools/dev/macos-build.sh --own`), signs it with your
-Developer ID certificate and installs it as `/Applications/calzero.app`
-(a running calzero is quit, the app it replaces goes to the Trash). It
-carries no update key: an app that updates itself would turn into the
-official build and lose your clients, so each release is `just own-macos`
-again. The Keychain asks once per account for the new signature ("Always
-Allow").
+This repository, its history and the packages are public; who their author
+works for is not. `private/words.txt`, a list in the private overlay, holds
+the words that would say it (an employer, a Workspace's domain), and
+`tools/dev/private-words.py` refuses them: in what a commit adds and in its
+message, once more in every commit and tag a push sends out (git hooks,
+`lefthook.yml` and `.lefthook/pre-push/`), in
+the official packages when they are built, and in a release's notes before
+they are published. The script names no such word. In a clone without the
+list commits and pushes pass, but nothing is packaged or published.
 
 ## Checks
 
@@ -204,7 +192,7 @@ Allow").
 | `just check` | `just fmt-check`, `just lint` (clippy, warnings are errors), `just lint-docs`, `just test` | pre-push hook; Claude Code Stop hook |
 | `just lint-docs` | `tools/dev/docs-check.py`: every `just` recipe, relative link, heading anchor, repo path in inline code and `@import` the docs name exists; AGENTS.md and CLAUDE.md within 200 lines. `tools/dev/readme-check.py`: every key the README's "Why calzero" list and "Features" and "Keys" tables name is in the keymap, and each "Features" row stays one short line | pre-commit hook, `just check` |
 | `just test` | `cargo test --locked`, including the headless UI tests (`src/ui/tests.rs`: GPUI's test platform, an in-memory store, no window on the desktop) | in `just check` |
-| `just build` | `tools/dev/with-oauth.sh cargo build --locked --release` | in `just ci` |
+| `just build` | `cargo build --locked --release` | in `just ci` |
 | `just ci` | all of the above | before a commit that is meant to be pushed |
 | `just prune`, `just prune-release` | `tools/dev/prune-target.py`: removes from `target/debug` and `target/release` what the current build does not use, so one build is kept; cargo lists what that is, and everything stays while cargo works or the build is not up to date | by themselves after `just check` and `just ci` (`just package` does the same in `target/dist`); dependencies build with line tables only (`Cargo.toml`, `[profile.dev.package."*"]`) |
 
@@ -226,9 +214,8 @@ git tag `vX.Y.Z` and a `CHANGELOG.md` section. Write the notes under
 2. It bumps `Cargo.toml` and `Cargo.lock`, turns Unreleased into
    `## [X.Y.Z] - <date>`, and runs `just ci`.
 3. It commits `chore(dev): release vX.Y.Z`, makes an annotated tag `vX.Y.Z`
-   and runs `just package` (on a Mac, which has no makepkg, it names
-   `just own-macos vX.Y.Z` instead). A failure before the commit restores the three
-   files.
+   and runs `just package` (not on a Mac, which has no makepkg). A failure
+   before the commit restores the three files.
 4. Nothing is pushed. Install with `just install` (`sudo pacman -U` of the
    newest package) and publish with `git push --follow-tags`, each on your
    word.

@@ -212,9 +212,9 @@ pub(crate) fn lists_repository(dir: &Path, extra: Option<&Path>) -> bool {
 }
 
 /// Whether pacman.conf (or a file in `dir`, which it may include) has a
-/// `[calzero]` repository: calzero's own on GitHub Pages, or one a builder
-/// keeps of their own builds (`tools/dev/own-repo.sh`), wherever its server
-/// is. Either way `pacman -Syu` brings the update.
+/// `[calzero]` repository: calzero's own on GitHub Pages, or somebody's
+/// mirror, wherever its server is. Either way `pacman -Syu` brings the
+/// update.
 pub(crate) fn pacman_lists_repository(dir: &Path, conf: &Path) -> bool {
     let names = |path: &Path| {
         std::fs::read_to_string(path).is_ok_and(|text| {

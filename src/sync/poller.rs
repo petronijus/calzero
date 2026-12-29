@@ -26,6 +26,7 @@ use crate::auth::AccountClient;
 use crate::event::EventTime;
 use crate::google::write::{Etag, SendUpdates};
 use crate::google::{ApiError, CalendarApi, Credentials, Transport};
+use crate::secrets::RefreshToken;
 use crate::store::{CalendarKey, Store};
 use serde_json::Value;
 
@@ -229,6 +230,13 @@ pub enum Update {
         request: u64,
         result: Result<(), Error>,
     },
+    /// An account's token, of which nobody had noted the client that got
+    /// it, worked with the one it says now: to be noted
+    /// (`TokenStore::note_issuer`).
+    TokenWorked {
+        account: String,
+        refresh: RefreshToken,
+    },
     /// An account asked to be forgotten is no longer polled, and its data
     /// is deleted unless `result` says otherwise.
     Forgotten {
@@ -245,6 +253,9 @@ pub struct Poller<T, C> {
     store: Store,
     schedule: Schedule,
     apis: HashMap<String, CalendarApi<T, C>>,
+    /// Accounts whose token does not say which client got it: the first
+    /// answer from Google proves it is the one they are asked with.
+    unnoted: HashMap<String, RefreshToken>,
     /// The versions this poller's own writes made of each event: the etag
     /// a write was based on, and the one Google answered with. A user who
     /// changes an event twice before the first answer arrives sends the
@@ -268,6 +279,7 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
             store,
             schedule: Schedule::new(config, activity),
             apis: HashMap::new(),
+            unnoted: HashMap::new(),
             own_versions: HashMap::new(),
             calls_pending: HashMap::new(),
         }
@@ -342,6 +354,9 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
                     }
                 };
                 self.schedule.add_account(&email, calendars, now);
+                self.unnoted.remove(&email);
+                self.unnoted
+                    .extend(api.unnoted().map(|token| (email.clone(), token)));
                 self.apis.insert(email.clone(), api);
                 send(
                     updates,
@@ -952,7 +967,12 @@ impl<T: Transport, C: Credentials> Poller<T, C> {
                 }
             }
         };
+        let worked = !matches!(update, Update::Failed { .. });
         send(updates, update).await?;
+        if worked && let Some(refresh) = self.unnoted.remove(&account) {
+            let account = account.clone();
+            send(updates, Update::TokenWorked { account, refresh }).await?;
+        }
         let after = self.schedule.account_state(&account).cloned();
         if let Some(state) = after.filter(|after| !same_state(before.as_ref(), after)) {
             send(updates, Update::Account { account, state }).await?;
@@ -1172,6 +1192,37 @@ mod tests {
                 other => panic!("unexpected request {other}"),
             }
         })
+    }
+
+    #[test]
+    fn a_token_whose_client_nobody_noted_is_reported_once_it_works() {
+        let (commands, updates, handle) = start();
+        let google = google(Arc::new(Mutex::new(true)));
+        let with = |id: &str, revoked| FakeCredentials {
+            unnoted: Some(RefreshToken::new("r").issued_to(id)),
+            revoked,
+            ..FakeCredentials::default()
+        };
+        // Until the account's state is news (refused) or the token works.
+        let worked = || {
+            loop {
+                match next(&updates) {
+                    Update::TokenWorked { refresh, .. } => {
+                        break refresh.client_id().map(Into::into);
+                    }
+                    Update::Account {
+                        state: AccountState::NeedsSignIn,
+                        ..
+                    } => break None::<String>,
+                    _ => {}
+                }
+            }
+        };
+        add(&commands, &google, with("not its own", true));
+        assert_eq!(worked(), None);
+        add(&commands, &google, with("its own", false));
+        assert_eq!(worked().as_deref(), Some("its own"));
+        stop(commands, handle);
     }
 
     #[test]

@@ -12,9 +12,8 @@
 3. `just ci` on the result.
 4. Commits `chore(dev): release vX.Y.Z` and tags `vX.Y.Z` (annotated, the
    release's notes as its message).
-5. Builds your package: on Linux the Arch package (`just package`),
-   version X.Y.Z, its commit inside; on a Mac, which has no makepkg, it
-   names `just own-macos vX.Y.Z` instead, which builds the local tag.
+5. On Linux, builds the Arch package (`just package`), version X.Y.Z, its
+   commit inside; a Mac has no makepkg.
 
 Nothing leaves the machine: installing (`just install`) and publishing
 (`git push --follow-tags`) are their own steps. A failure before the
@@ -133,9 +132,7 @@ def main() -> None:
     run("git", "commit", "-m", f"chore(dev): release v{version}")
     run("git", "tag", "-a", f"v{version}", "-m", f"calzero {version}\n\n{notes}")
     if sys.platform == "darwin":
-        print(
-            f"\ncalzero {version} is tagged.\n  install:  just own-macos v{version}\n  publish:  git push --follow-tags"
-        )
+        print(f"\ncalzero {version} is tagged.\n  publish:  git push --follow-tags")
         return
     run("just", "package")
     print(f"\ncalzero {version} is tagged and packaged.\n  install:  just install\n  publish:  git push --follow-tags")

@@ -61,6 +61,10 @@ vars=$(
     exported "${CALZERO_RELEASE_ENV:-$repo/private/release-env.sh}"
     exported "${CALZERO_NOTARY_ENV:-$repo/private/notary-env.sh}"
 )
+# What must not be in the app, for the build's check: the VM has no
+# private overlay.
+words=$(tools/dev/private-words.py --require --pattern)
+vars+=$'\n'"CALZERO_PRIVATE_PATTERN=$words"
 vars+=$'\n'"CALZERO_VERSION=${tag#v}"
 vars+=$'\n'"CALZERO_COMMIT=$(git rev-parse --short HEAD)"
 vars+=$'\n'"CALZERO_COMMIT_DATE=$(TZ=Europe/Prague git show -s --format=%cd --date=short-local HEAD)"
@@ -70,7 +74,7 @@ if [[ $(uname -s) == Darwin ]]; then
     (
         while IFS='=' read -r name value; do
             [[ -n $name ]] && export "$name=$value"
-        done <<<"$vars"
+        done < <(printf '%s\n' "$vars")
         tools/dev/macos-build.sh "$out" $notarize_flag
     )
     ls -l "$out"

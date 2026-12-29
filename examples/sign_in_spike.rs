@@ -1,9 +1,7 @@
 //! Phase 0 spike: sign a real Google account in through `calzero::auth`, on
 //! GPUI's executors, and prove the tokens work.
 //!
-//!   tools/dev/with-oauth.sh cargo run --example sign_in_spike -- google
-//!   tools/dev/with-oauth.sh cargo run --example sign_in_spike -- workspace
-//!   (or: just sign-in-spike workspace)
+//!   just sign-in-spike [google|workspace]
 //!
 //! Opens Google's consent page in the browser, waits for the redirect,
 //! stores the refresh token in the keyring under the account's e-mail (as
@@ -76,10 +74,17 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let client = match OAuthClient::built_in(kind) {
+    let clients = match async_io::block_on(calzero::clients::load()) {
+        Ok(clients) => clients,
+        Err(e) => {
+            eprintln!("your own OAuth clients could not be read: {e}");
+            std::process::exit(1);
+        }
+    };
+    let client = match clients.oauth(kind) {
         Ok(client) => client,
         Err(e) => {
-            eprintln!("{e}; build through tools/dev/with-oauth.sh");
+            eprintln!("{e}");
             std::process::exit(1);
         }
     };

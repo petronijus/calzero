@@ -2,15 +2,13 @@
 #
 # calzero built from this repository's checkout (not from a release
 # tarball): `just package` (tools/dev/package.sh) runs makepkg on a copy of
-# this file in packaging/arch/build/, with the checkout in CALZERO_REPO and
-# the OAuth clients in the environment (tools/dev/with-oauth.sh), so the
-# package can sign accounts in and this file stays as committed.
+# this file in packaging/arch/build/, with the checkout in CALZERO_REPO, so
+# this file stays as committed. It carries no OAuth client: accounts sign in
+# with the ones in the keyring (`calzero --import-clients`).
 #
 # The version is the release's: `0.9.0` built on the tag v0.9.0,
 # `0.9.0.r3.gabc1234` three commits after it, `.dirty` with uncommitted
-# changes (see src/version.rs and `just release`). The package carries the
-# builder's desktop OAuth clients, whose secrets Google does not treat as
-# confidential.
+# changes (see src/version.rs and `just release`).
 
 pkgname=calzero
 # The app was called chronos until 2026-11-19: this package takes its place.
@@ -55,26 +53,6 @@ build() {
     local repo
     repo=$(_repo)
     cd "$repo"
-    # A package signs Google accounts in with the client the environment
-    # names (no client is in the source): the builder's own, or calzero's
-    # for an official package (`just package-public`). A package without
-    # one could sign nobody in, half a client (an id without its secret)
-    # is a broken build environment, and a Workspace without its client
-    # cannot sign its accounts in: the package refuses all three rather
-    # than install over a working one.
-    local var missing=()
-    local vars=(CALZERO_GOOGLE_CLIENT_{ID,SECRET})
-    if [[ -n ${CALZERO_GOOGLE_WORKSPACE_DOMAINS:-} ]]; then
-        vars+=(CALZERO_GOOGLE_WORKSPACE_CLIENT_{ID,SECRET})
-    fi
-    for var in ${vars[@]+"${vars[@]}"}; do
-        [[ -n ${!var:-} ]] || missing+=("$var")
-    done
-    if ((${#missing[@]})); then
-        error "OAuth client variables missing from the environment: ${missing[*]}"
-        error "Build with \`just package\`; docs/development.md says where they come from."
-        return 1
-    fi
     # On a release tag the crate says the same version (`just release`
     # moves both).
     local tag

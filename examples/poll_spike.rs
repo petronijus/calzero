@@ -60,6 +60,7 @@ async fn run(duration: Duration) -> Result<(), BoxError> {
     let (commands, command_rx) = async_channel::unbounded();
     let (update_tx, updates) = async_channel::unbounded();
     let keyring = TokenStore::connect().await?;
+    calzero::clients::load().await?;
     // The client each account signed in with, as the app's store keeps it.
     let known = Store::open_read_only(&Store::default_path()?)
         .and_then(|s| s.account_clients())
@@ -69,7 +70,8 @@ async fn run(duration: Duration) -> Result<(), BoxError> {
             println!("{email}: no refresh token in the keyring; skipped");
             continue;
         };
-        let client = OAuthClient::for_account(email, known.get(email.as_str()).map(|c| c.kind))?;
+        let client =
+            OAuthClient::for_account(email, known.get(email.as_str()).map(|c| c.kind), &refresh)?;
         commands
             .send(Command::AddAccount {
                 email: email.clone(),
@@ -107,6 +109,7 @@ fn print_update(started: Instant, names: &HashMap<CalendarKey, String>, update: 
     let at = started.elapsed();
     match update {
         Update::Account { account, state } => println!("{at:>7.1?}  {account}: {state:?}"),
+        Update::TokenWorked { account, .. } => println!("{at:>7.1?}  {account}: its token works"),
         Update::Written { request, result } => {
             println!("{at:>7.1?}  write {request}: {result:?}")
         }

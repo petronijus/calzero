@@ -53,9 +53,9 @@ ci: check build && prune-release
 
 # ── everyday ─────────────────────────────────────────────────────────────
 
-# Optimised build (target/release/calzero), OAuth clients from the build environment
+# Optimised build (target/release/calzero)
 build:
-    tools/dev/with-oauth.sh cargo build --locked --release
+    cargo build --locked --release
 
 # Remove from target/debug what the current build does not use (after every check)
 prune:
@@ -67,9 +67,9 @@ prune:
 prune-release:
     tools/dev/prune-target.py target/release "cargo build --locked --release"
 
-# Run the app (debug build, OAuth clients from the build environment); arguments go to calzero
+# Run the app (debug build); arguments go to calzero
 run *args:
-    tools/dev/with-oauth.sh cargo run --locked -- {{args}}
+    cargo run --locked -- {{args}}
 
 # Open calzero on a throwaway store of fictional calendars (examples/demo_store.rs), for screenshots; nothing reaches Google
 demo:
@@ -88,31 +88,35 @@ demo:
 
 # Sign a real Google account in (phase 0 spike); kind: google or workspace
 sign-in-spike kind="google":
-    tools/dev/with-oauth.sh cargo run --locked --example sign_in_spike -- {{kind}}
+    cargo run --locked --example sign_in_spike -- {{kind}}
 
 # Sync signed-in accounts into the local store (phase 1 spike); no e-mails = every stored account
 sync-spike *emails:
-    tools/dev/with-oauth.sh cargo run --locked --example sync_spike -- {{emails}}
+    cargo run --locked --example sync_spike -- {{emails}}
 
 # Run the poller against the signed-in accounts for a while (phase 1 spike)
 poll-spike seconds="120":
-    tools/dev/with-oauth.sh cargo run --locked --example poll_spike -- {{seconds}}
+    cargo run --locked --example poll_spike -- {{seconds}}
 
 # Write to two test calendars end to end: insert, patch, move, etag conflicts, delete (phase 2 spike)
 write-spike email calendar second:
-    tools/dev/with-oauth.sh cargo run --locked --example write_spike -- {{email}} {{calendar}} {{second}}
+    cargo run --locked --example write_spike -- {{email}} {{calendar}} {{second}}
 
 # Formatted descriptions at Google: written, read back, compared, deleted (a test calendar, no guests)
 description-spike email calendar:
-    tools/dev/with-oauth.sh cargo run --locked --example description_spike -- {{email}} {{calendar}}
+    cargo run --locked --example description_spike -- {{email}} {{calendar}}
 
 # A test calendar's default reminders at Google: set, stale-etag 412, none clears, restored (phase 6 spike)
 reminders-spike email calendar:
-    tools/dev/with-oauth.sh cargo run --locked --example reminders_spike -- {{email}} {{calendar}}
+    cargo run --locked --example reminders_spike -- {{email}} {{calendar}}
 
 # ── desktop ──────────────────────────────────────────────────────────────
 
-# Build the Arch package from this checkout, OAuth clients from the build environment (packaging/arch); version from the last release tag
+# Keep your own OAuth clients (private/clients.sh) in the keyring for calzero: the installed one, or the one named
+import-clients *calzero:
+    tools/dev/import-clients.sh {{calzero}}
+
+# Build the Arch package from this checkout (packaging/arch); version from the last release tag
 package:
     tools/dev/package.sh
     tools/dev/prune-target.py target/dist
@@ -129,14 +133,6 @@ package-macos *args:
 [positional-arguments]
 publish-release tag *args:
     tools/dev/publish-release.py "$@"
-
-# Your own build of a release (clients from the build environment) into your own signed pacman repository, $CALZERO_OWN_REPO
-own-repo tag:
-    tools/dev/own-repo.sh {{tag}}
-
-# Your own build of a release as a Mac app (clients from the build environment), installed in /Applications
-own-macos tag:
-    tools/dev/own-macos.sh {{tag}}
 
 # Write the AUR package calzero-bin for a published release into packaging/aur/ and commit it there (pushing is yours)
 aur-update tag:

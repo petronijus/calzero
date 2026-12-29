@@ -4,14 +4,16 @@
 //! desktop.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use async_channel::Receiver;
+use async_channel::{Receiver, Sender};
 use calzero::account::SignedIn;
-use calzero::auth::{ClientKind, OAuthClient, Workspace};
+use calzero::auth::{AccountClient, ClientKind, OAuthClient, Workspace};
 use calzero::calendar::CalendarEntry;
+use calzero::clients::Clients;
 use calzero::secrets::RefreshToken;
 use calzero::store::{CalendarKey, Store};
 use calzero::sync::poller::Update;
@@ -20,6 +22,7 @@ use calzero::view::accounts::{Message, Phase, Row};
 use calzero::view::color::CALENDAR_PALETTE;
 use calzero::view::period::ViewKind;
 use calzero::view::prefs::Prefs;
+use calzero::view::settings::Section;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
 use jiff::civil::date;
@@ -27,7 +30,10 @@ use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
 use super::calendar::CalendarView;
-use super::data::{AccountOps, BoxFuture, Command, Library, MsOps, PendingConnect, PendingSignIn};
+use super::data::{
+    AccountOps, Added, BoxFuture, Command, Library, MsOps, PendingConnect, PendingSignIn, Unpolled,
+    Why,
+};
 
 const ME: &str = "me@example.com";
 
@@ -94,6 +100,16 @@ struct FakeAccounts {
     revoke_fails: bool,
     wait_for_cancel: bool,
     cancelled: Arc<AtomicBool>,
+    /// The user's own OAuth clients.
+    clients: RefCell<Arc<Clients>>,
+    /// The accounts connected again, each time.
+    connects: RefCell<Vec<Vec<String>>>,
+    /// Connecting again leaves every account out for this reason.
+    left_out: Option<(Why, String)>,
+    /// Connecting again waits for this.
+    connect_held: Option<Receiver<()>>,
+    /// The clients noted beside tokens.
+    noted: RefCell<Vec<(String, RefreshToken)>>,
 }
 
 const NEW: &str = "new@example.com";
@@ -136,6 +152,45 @@ impl AccountOps for FakeAccounts {
                 })
             }),
         })
+    }
+
+    fn connect(
+        &self,
+        accounts: Vec<String>,
+        _clients: HashMap<String, AccountClient>,
+        _commands: Sender<Command>,
+    ) -> BoxFuture<(Vec<Unpolled>, Vec<Added>)> {
+        self.connects.borrow_mut().push(accounts.clone());
+        let left_out = self.left_out.clone();
+        let held = self.connect_held.clone();
+        Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.recv().await;
+            }
+            let unpolled = left_out.map(|(why, problem)| {
+                let out = |a| Unpolled {
+                    account: Some(a),
+                    why,
+                    problem: problem.clone(),
+                };
+                accounts.into_iter().map(out).collect()
+            });
+            (unpolled.unwrap_or_default(), Vec::new())
+        })
+    }
+
+    fn note_issuer(&self, account: String, refresh: RefreshToken) -> BoxFuture<Result<(), String>> {
+        self.noted.borrow_mut().push((account, refresh));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn clients(&self) -> Arc<Clients> {
+        self.clients.borrow().clone()
+    }
+
+    fn forget_clients(&self) -> BoxFuture<Result<(), String>> {
+        self.clients.take();
+        Box::pin(async { Ok(()) })
     }
 
     fn sign_out(&self, account: String, revoke: bool) -> BoxFuture<Result<(), String>> {
@@ -620,13 +675,251 @@ fn an_account_is_added_from_the_dialog(cx: &mut TestAppContext) {
     );
 }
 
+/// A Workspace's client of the user's own, as an import brings it.
+fn own_clients() -> RefCell<Arc<Clients>> {
+    let lines = "CALZERO_GOOGLE_WORKSPACE_DOMAINS=work.example\n\
+                 CALZERO_GOOGLE_WORKSPACE_NAME=Example\n\
+                 CALZERO_GOOGLE_WORKSPACE_CLIENT_ID=id\n\
+                 CALZERO_GOOGLE_WORKSPACE_CLIENT_SECRET=secret\n";
+    RefCell::new(Arc::new(Clients::parse(lines).expect("clients")))
+}
+
+/// `calzero --import-clients`, or `--forget-clients`, beside the window.
+fn clients_changed(h: &mut Harness) {
+    let (tx, rx) = async_channel::bounded(1);
+    h.cx.update(|window, cx| {
+        let request = calzero::control::Request::Clients;
+        h.view
+            .update(cx, |v, cx| v.on_request(request, tx, window, cx))
+    });
+    h.cx.run_until_parked();
+    assert_eq!(rx.try_recv().as_deref(), Ok("ok"));
+}
+
 #[gpui::test]
-fn a_build_without_a_workspace_offers_one_google_sign_in(cx: &mut TestAppContext) {
-    // The tests build without CALZERO_GOOGLE_WORKSPACE_*, as anybody's
-    // build without the private overlay: one "add" row, any Google account.
-    if calzero::auth::Workspace::built_in().is_some() {
-        return;
+fn an_imported_workspace_is_offered_beside_any_google_account(cx: &mut TestAppContext) {
+    let accounts = FakeAccounts {
+        clients: own_clients(),
+        ..FakeAccounts::default()
+    };
+    let mut h = open_with(cx, accounts);
+    h.keys("a");
+    let rows = h.read(|v| v.account_rows());
+    assert!(rows.ends_with(&[
+        Row::Add(ClientKind::Google),
+        Row::Add(ClientKind::Workspace)
+    ]));
+}
+
+#[gpui::test]
+fn changed_clients_connect_every_account_again(cx: &mut TestAppContext) {
+    let accounts = FakeAccounts {
+        left_out: Some((Why::NoClient, "no OAuth client".into())),
+        ..FakeAccounts::default()
+    };
+    let mut h = open_with(cx, accounts);
+    clients_changed(&mut h);
+    assert_eq!(*h.accounts.connects.borrow(), [vec![ME.to_owned()]]);
+    // Left without a client, it is asked about no more with the one before,
+    // and says why; it is still there.
+    let Ok(Command::RemoveAccount { email }) = h.commands.try_recv() else {
+        panic!("the account is not polled any more");
+    };
+    assert_eq!(email, ME);
+    assert!(h.commands.try_recv().is_err(), "its data stays");
+    h.read(|v| {
+        assert_eq!(v.status.account_order, [ME]);
+        assert_eq!(
+            v.status.problems.get(&Some(ME.to_owned())).unwrap(),
+            "no OAuth client"
+        );
+        assert!(v.status.accounts_ready && !v.clients_stale);
+    });
+}
+
+#[gpui::test]
+fn an_account_the_keyring_did_not_read_for_goes_on_and_is_tried_again(cx: &mut TestAppContext) {
+    let accounts = FakeAccounts {
+        left_out: Some((Why::Unread { again: true }, "keyring busy".into())),
+        ..FakeAccounts::default()
+    };
+    let mut h = open_with(cx, accounts);
+    clients_changed(&mut h);
+    assert!(h.commands.try_recv().is_err(), "polled as before");
+    assert!(h.read(|v| v.status.problems.contains_key(&Some(ME.to_owned()))));
+    let mut tries_after = |secs| {
+        h.cx.executor()
+            .advance_clock(std::time::Duration::from_secs(secs));
+        h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.tick_clock(cx)));
+        h.cx.run_until_parked();
+        h.accounts.connects.borrow().len()
+    };
+    // After a minute, then after two.
+    assert_eq!([59, 2, 61, 60].map(&mut tries_after), [1, 2, 2, 3]);
+}
+
+#[gpui::test]
+fn a_dismissed_keyring_is_left_alone(cx: &mut TestAppContext) {
+    let accounts = FakeAccounts {
+        left_out: Some((Why::Unread { again: false }, "dismissed".into())),
+        ..FakeAccounts::default()
+    };
+    let mut h = open_with(cx, accounts);
+    clients_changed(&mut h);
+    h.read(|v| assert!(v.unread.next.is_none() && v.status.accounts_ready));
+}
+
+#[gpui::test]
+fn an_account_signed_out_while_it_connected_does_not_come_back(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            let gone = Unpolled {
+                account: Some("gone@example.com".into()),
+                why: Why::NoToken,
+                problem: "not signed in".into(),
+            };
+            v.accounts_connected(vec![gone], Vec::new(), cx);
+        })
+    });
+    h.read(|v| {
+        assert!(!v.status.accounts.contains_key("gone@example.com"));
+        assert!(v.status.problems.is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_token_that_worked_is_noted_with_its_client(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let refresh = RefreshToken::new("r").issued_to("id");
+    let update = Update::TokenWorked {
+        account: ME.into(),
+        refresh: refresh.clone(),
+    };
+    h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.on_update(update, cx)));
+    assert_eq!(*h.accounts.noted.borrow(), [(ME.to_owned(), refresh)]);
+}
+
+#[gpui::test]
+fn events_can_be_made_while_the_keyring_is_read_again(cx: &mut TestAppContext) {
+    let (answer, held) = async_channel::bounded(1);
+    let accounts = FakeAccounts {
+        connect_held: Some(held),
+        left_out: Some((Why::NoClient, "no OAuth client".into())),
+        ..FakeAccounts::default()
+    };
+    let mut h = open_with(cx, accounts);
+    clients_changed(&mut h);
+    h.read(|v| assert!(v.connecting && v.status.accounts_ready));
+    // Another sign-in, or a sign-out, waits; one that had begun ends now.
+    h.keys("a down enter");
+    assert!(h.accounts.sign_ins.borrow().is_empty());
+    h.keys("escape");
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.signed_in_since.push(ME.into())));
+    answer.try_send(()).unwrap();
+    h.cx.run_until_parked();
+    // What was read is from before it: nothing is disconnected by it, and
+    // the accounts connect once more.
+    assert_eq!(h.accounts.connects.borrow().len(), 2);
+    assert!(h.commands.try_recv().is_err());
+}
+
+#[gpui::test]
+fn a_row_says_not_syncing_only_for_an_account_left_out(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let left_out = |h: &mut Harness<'_>| h.read(|v| super::accounts::left_out(&v.status, ME));
+    assert!(!left_out(&mut h));
+    let problem = |h: &mut Harness<'_>| {
+        h.cx.update(|_, cx| {
+            h.view
+                .update(cx, |v, _| v.status.problems.insert(None, "locked".into()))
+        })
+    };
+    problem(&mut h);
+    assert!(left_out(&mut h), "at the start");
+    h.cx.update(|_, cx| {
+        h.view
+            .update(cx, |v, _| v.status.connected.insert(ME.into()))
+    });
+    assert!(!left_out(&mut h), "goes on with what it had");
+}
+
+#[gpui::test]
+fn changed_clients_wait_for_a_sign_in_under_way(cx: &mut TestAppContext) {
+    let accounts = FakeAccounts {
+        wait_for_cancel: true,
+        ..FakeAccounts::default()
+    };
+    let mut h = open_with(cx, accounts);
+    h.keys("a down enter");
+    clients_changed(&mut h);
+    assert!(h.accounts.connects.borrow().is_empty());
+    h.keys("escape");
+    let tick = |h: &mut Harness<'_>| {
+        h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.tick_clock(cx)));
+        h.cx.run_until_parked();
+    };
+    tick(&mut h);
+    tick(&mut h);
+    assert_eq!(h.accounts.connects.borrow().len(), 1, "caught up, once");
+}
+
+#[gpui::test]
+fn a_keyring_that_did_not_read_is_asked_again_before_a_sign_in(cx: &mut TestAppContext) {
+    // Signed in now, the account could get a token of another client than
+    // the user's own, which nobody could read.
+    let mut h = open(cx);
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| {
+            v.status.problems.insert(None, "keyring locked".into());
+        })
+    });
+    h.keys("a down enter");
+    assert!(h.accounts.sign_ins.borrow().is_empty());
+    let Some(Message::Failed(why)) = message(&mut h) else {
+        panic!("the dialog says why");
+    };
+    assert!(why.contains("keyring locked"), "{why}");
+    assert_eq!(h.accounts.connects.borrow().len(), 1);
+    // It reads now: the next try signs in.
+    h.keys("enter");
+    assert_eq!(h.accounts.sign_ins.borrow().len(), 1);
+}
+
+#[gpui::test]
+fn the_settings_name_the_users_own_clients_and_remove_them_once_confirmed(cx: &mut TestAppContext) {
+    let accounts = FakeAccounts {
+        clients: own_clients(),
+        ..FakeAccounts::default()
+    };
+    let mut h = open_with(cx, accounts);
+    h.cx.update(|window, cx| {
+        h.view.update(cx, |v, cx| {
+            v.open_settings_at(Section::Accounts, window, cx)
+        })
+    });
+    let said = |h: &mut Harness<'_>| h.read(|v| v.settings.as_ref().unwrap().message.clone());
+    let there = |h: &Harness<'_>| h.accounts.clients.borrow().names();
+    // A key held down asks, or says how, but never answers.
+    for held in ["down enter enter enter", "delete delete delete left"] {
+        h.keys(held);
+        assert!(said(&mut h).is_some());
+        assert_eq!(there(&h), ["Example Workspace"]);
     }
+    h.keys("delete");
+    assert!(said(&mut h).unwrap().contains("Enter removes them"));
+    h.keys("enter");
+    assert_eq!(said(&mut h).as_deref(), Some("Removed."));
+    assert!(there(&h).is_empty());
+    assert_eq!(h.accounts.connects.borrow().len(), 1, "without them now");
+    h.keys("enter");
+    assert!(said(&mut h).unwrap().contains("--import-clients"));
+}
+
+#[gpui::test]
+fn without_a_workspace_of_ones_own_there_is_one_google_sign_in(cx: &mut TestAppContext) {
+    // Nobody imported a Workspace's client here, and no build carries one:
+    // one "add" row, any Google account.
     let mut h = open(cx);
     h.keys("a");
     let adds: Vec<_> = h

@@ -52,9 +52,10 @@ in the private overlay (`private/research/`, see [`research/`](research/README.m
   account of the Workspace's domains takes the Workspace client again
   later. Revised 2026-11-29: the kinds were `Personal` and `Acme` with the
   work domain hard-coded; they are now `ClientKind::Google` (any account)
-  and `ClientKind::Workspace`, whose domains, name and client are build
-  variables, so the repo can be public (see the 2026-11-29 decision below
-  and [`development.md`](development.md#building-your-own-calzero)).
+  and `ClientKind::Workspace`, whose domains, name and client the user
+  brings (build variables until 2026-12-28), so the repo can be public (see
+  the 2026-11-29 and 2026-12-28 decisions below and
+  [`development.md`](development.md#clients-of-your-own)).
 - 2026-11-13 — New meetings must show up within seconds, not on the next
   poll. Google push (`events.watch`) needs a public HTTPS endpoint, so a
   small relay (Proxmox VM behind a Cloudflare tunnel, per the deploy
@@ -117,9 +118,9 @@ in the private overlay (`private/research/`, see [`research/`](research/README.m
   the best data for Czech addresses. Google Places needs a billing
   account, the public Photon instance is for demos only, Nominatim forbids
   autocomplete. Only the typed text is sent, the key in the
-  `X-Mapy-Api-Key` header. The key is compiled in from
-  `CALZERO_MAPY_API_KEY` (`tools/dev/with-oauth.sh`); a build without it
-  has no address suggestions. Opening a
+  `X-Mapy-Api-Key` header. The key was compiled in from
+  `CALZERO_MAPY_API_KEY`; since 2026-12-28 it is the user's, imported.
+  Without one there are no address suggestions. Opening a
   location stays a plain Google Maps link (`E G`), no API.
   - [x] Create the Mapy.com key (done 2026-11-22): project "calzero"
     (id 23981), Basic tariff, paid consumption off, no payment method;
@@ -129,8 +130,8 @@ in the private overlay (`private/research/`, see [`research/`](research/README.m
   configuration, not code: `ClientKind::Google` signs any account in,
   `ClientKind::Workspace` is offered only when the build names a Workspace
   (`CALZERO_GOOGLE_WORKSPACE_DOMAINS`, `_NAME`, own client id and secret).
-  `tools/dev/with-oauth.sh` reads the variables from the environment and
-  from a build script, `$CALZERO_BUILD_ENV` or `private/build-env.sh`, the
+  A wrapper (`with-oauth.sh`, until 2026-12-28) read the variables from the
+  environment and from a build script in `private/`, the
   owner's gitignored overlay (its own git repo); the public tooling no
   longer knows a password manager. The owner's account specifics and the
   research note on the replaced app live in that overlay. Variable
@@ -146,6 +147,31 @@ in the private overlay (`private/research/`, see [`research/`](research/README.m
   push (the client, the research note, the owner's work domain and names
   removed); the original is the private `calzero-history` repo and a
   bundle in the overlay.
+
+- 2026-12-28 — One calzero for everybody: the clients that are somebody's
+  own are read at run time, not compiled in (replaces the build variables
+  of 2026-11-21 and 2026-11-29, and the own builds of each release, which
+  lagged behind and could not update themselves). A build carries at most
+  calzero's own Google client. A Workspace's internal app, a Microsoft app,
+  a Mapy.com key or another Google client come from `calzero
+  --import-clients`: `NAME=value` lines, checked, kept as one keyring item
+  (`src/clients.rs`), read when the app starts and again when it is told
+  they changed. Not a plug-in: these are values, and code loaded into the
+  app would see every token.
+  - A refresh token works only with the client that got it, and asked with
+    another it looks revoked. So that client's id is kept beside the token
+    in the keyring, with the token's fingerprint (an item of its own, so an
+    older calzero still reads the token; for older tokens from the first
+    time they work), and no other is ever tried. If the clients cannot be
+    read, no account is connected, the keyring is asked again later, and a
+    sign-in asks it first.
+  - Without its client an account stays, with its events and its token, and
+    stops syncing; importing the client again brings it back.
+  - The own builds and their tooling are gone (`own-macos`, `own-repo`,
+    `with-oauth.sh`); the owner installs and updates the official packages.
+  - What must not be public (an employer, a Workspace's domain) is listed in
+    the private overlay; `tools/dev/private-words.py` refuses it in commits,
+    packages and release notes.
 
 - 2026-12-01 — The description is formatted text, edited as it looks
   (`RichField` on gpui-component's editor, its text decorations drawing
@@ -194,9 +220,9 @@ The two things that can sink the project are checked before anything else.
   every scope granted, refresh token stored in the keyring and refreshed,
   6 calendars listed (2 owner, 4 reader). Revoke is unit-tested only; it
   runs live with sign-out in the app.
-- [x] **Client secret at build time.** `tools/dev/with-oauth.sh` puts the
-  clients into the build environment (from `private/build-env.sh` or the
-  caller's environment since 2026-11-29);
+- [x] **Client secret at build time.** A wrapper, `with-oauth.sh`, put the
+  clients into the build environment (until 2026-12-28, when they became
+  the user's own, read at run time);
   `option_env!` compiles them in (`just run`, `just sign-in-spike`). Left:
   the same for the Arch package build (phase 5).
 - [x] **Google client out of Testing.** The External project published to

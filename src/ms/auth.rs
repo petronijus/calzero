@@ -2,9 +2,9 @@
 //! authorization-code flow with PKCE and a loopback redirect (the shared
 //! [`crate::oauth`] core), plus refresh-token rotation.
 //!
-//! The public client (id and tenant) is compiled in from the build
-//! environment (see [`MsApp::built_in`]): a desktop/native app registration
-//! in the builder's Microsoft 365 tenant, single-tenant, with the delegated
+//! The public client (id and tenant) is the user's to bring
+//! ([`crate::clients`]): a desktop/native app registration
+//! in their Microsoft 365 tenant, single-tenant, with the delegated
 //! Graph scopes below and "Allow public client flows" on. There is no client
 //! secret (a public client has none). The refresh token then goes into the
 //! keyring; access tokens live only in memory.
@@ -36,12 +36,6 @@ pub const SCOPES: [&str; 5] = [
 /// granted scopes by their short names.
 const MEETINGS_SCOPE: &str = "OnlineMeetings.ReadWrite";
 
-/// The app registration this build carries (client and tenant ids), if any.
-/// Neither is a secret — a public client has no secret and these ship in the
-/// binary — but they are injected at build time, never committed.
-const CLIENT_ID: Option<&str> = option_env!("CALZERO_MS_CLIENT_ID");
-const TENANT_ID: Option<&str> = option_env!("CALZERO_MS_TENANT_ID");
-
 /// A Microsoft 365 app registration: the public client id and the tenant it
 /// is registered in.
 #[derive(Clone)]
@@ -58,15 +52,11 @@ impl MsApp {
         }
     }
 
-    /// The app compiled into this build, or [`Error::NotConfigured`] when it
-    /// was built without the Microsoft ids (no Teams conferencing).
-    pub fn built_in() -> Result<Self, Error> {
-        match (CLIENT_ID, TENANT_ID) {
-            (Some(id), Some(tenant)) if !id.is_empty() && !tenant.is_empty() => {
-                Ok(Self::new(id, tenant))
-            }
-            _ => Err(Error::NotConfigured),
-        }
+    /// The user's app ([`crate::clients`]), or [`Error::NotConfigured`]
+    /// without one (no Teams conferencing).
+    pub fn current() -> Result<Self, Error> {
+        let clients = crate::clients::current();
+        clients.microsoft().cloned().ok_or(Error::NotConfigured)
     }
 
     pub fn client_id(&self) -> &str {
@@ -113,7 +103,7 @@ pub struct Tokens {
 
 #[derive(Debug)]
 pub enum Error {
-    /// This build has no Microsoft app registration (no Teams conferencing).
+    /// The user brought no Microsoft app registration (no Teams conferencing).
     NotConfigured,
     /// The loopback listener or a browser connection failed.
     Io(io::Error),
@@ -144,9 +134,9 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::NotConfigured => {
-                f.write_str("this build has no Microsoft app for Teams conferencing")
-            }
+            Error::NotConfigured => f.write_str(
+                "no Microsoft app for Teams meetings; import yours with calzero --import-clients",
+            ),
             Error::Io(e) => write!(f, "sign-in listener: {e}"),
             Error::Http(e) => write!(f, "Microsoft could not be reached: {e}"),
             Error::Denied(reason) => write!(f, "Microsoft did not grant access ({reason})"),
@@ -600,12 +590,12 @@ mod tests {
     }
 
     #[test]
-    fn built_in_is_the_app_or_a_not_configured_error() {
-        // Whether the ids are compiled in depends on the build's env; either
-        // way `built_in` only ever gives the app or `NotConfigured`.
-        assert!(matches!(
-            MsApp::built_in(),
-            Ok(_) | Err(Error::NotConfigured)
-        ));
+    fn without_an_app_of_the_users_teams_says_how_to_bring_one() {
+        // The tests import no clients, and no build carries an app.
+        let Err(e) = MsApp::current() else {
+            panic!("a Microsoft app nobody imported");
+        };
+        assert!(matches!(e, Error::NotConfigured));
+        assert!(e.to_string().contains("--import-clients"), "{e}");
     }
 }

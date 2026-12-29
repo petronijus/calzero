@@ -127,7 +127,7 @@ impl Section {
                 Row::AwayNew,
                 Row::AwayExisting,
             ],
-            Section::Accounts => &[Row::OpenAccounts],
+            Section::Accounts => &[Row::OpenAccounts, Row::OwnClients],
             Section::Shortcuts => &[Row::OpenShortcuts],
             Section::About => &[Row::OpenAbout, Row::UpdateCheck],
         }
@@ -165,6 +165,8 @@ pub enum Row {
     AutoMeet,
     MicrosoftAccount,
     OpenAccounts,
+    /// The user's own OAuth clients (`crate::clients`).
+    OwnClients,
     OpenAway,
     AwayOffer,
     AwayNew,
@@ -200,6 +202,8 @@ pub enum Effect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Link {
     Accounts,
+    /// The user's own OAuth clients: `Delete` removes them, once confirmed.
+    Clients,
     Away,
     Shortcuts,
     About,
@@ -237,6 +241,7 @@ impl Row {
             Row::AutoMeet => "Automatic call",
             Row::MicrosoftAccount => "Microsoft account",
             Row::OpenAccounts => "Accounts",
+            Row::OwnClients => "Your own clients",
             Row::OpenAway => "Set out of office",
             Row::AwayOffer => "Offer it",
             Row::AwayNew => "New invitations",
@@ -330,6 +335,8 @@ impl Row {
             // window (it knows what is connected); this is the fallback.
             Row::MicrosoftAccount => "Not connected · Enter to connect".into(),
             Row::OpenAccounts => "Add, sign in again, sign out · Enter (A)".into(),
+            // The ones there are are filled in by the window.
+            Row::OwnClients => "None".into(),
             Row::OpenAway => "Enter (Shift+O)".into(),
             Row::AwayOffer => on_off(
                 p.away_offer,
@@ -382,6 +389,7 @@ impl Row {
             Row::AutoMeet => "automatic video call meet conferencing",
             Row::MicrosoftAccount => "teams office 365 outlook connect",
             Row::OpenAccounts => "google sign in out accounts",
+            Row::OwnClients => "oauth client workspace internal app teams mapy api key import",
             Row::OpenAway => "out of office vacation holiday",
             Row::AwayOffer => "vacation holiday day off",
             Row::AwayNew => "decline invitations away",
@@ -430,6 +438,11 @@ impl Row {
             Row::MicrosoftAccount => {
                 Some("A Microsoft 365 account, so E J can create Microsoft Teams meetings.")
             }
+            Row::OwnClients => Some(
+                "OAuth clients and keys used beside calzero's own: for a Workspace that blocks it, \
+                 Teams meetings, address suggestions. calzero --import-clients <file> brings \
+                 them into the keyring.",
+            ),
             Row::AwayOffer => Some(
                 "English, Czech and German names (dovolená, Urlaub, sick, …), all day or for hours. \
                  Only offered, under the toolbar: Shift+O opens it for that event, Alt+H hides it.",
@@ -574,6 +587,7 @@ impl Row {
             }
             Row::MicrosoftAccount => Effect::Open(Link::Microsoft),
             Row::OpenAccounts => Effect::Open(Link::Accounts),
+            Row::OwnClients => Effect::Open(Link::Clients),
             Row::OpenAway => Effect::Open(Link::Away),
             Row::OpenShortcuts => Effect::Open(Link::Shortcuts),
             Row::OpenAbout => Effect::Open(Link::About),

@@ -58,6 +58,7 @@ fn check(step: &str, ok: bool) -> Result<(), BoxError> {
 
 async fn run(email: &str, first: &str, second: &str) -> Result<(), BoxError> {
     let keyring = TokenStore::connect().await?;
+    calzero::clients::load().await?;
     // The client each account signed in with, as the app's store keeps it.
     let known = Store::open_read_only(&Store::default_path()?)
         .and_then(|s| s.account_clients())
@@ -66,7 +67,7 @@ async fn run(email: &str, first: &str, second: &str) -> Result<(), BoxError> {
         .load(email)
         .await?
         .ok_or("no refresh token for that account in the keyring")?;
-    let client = OAuthClient::for_account(email, known.get(email).map(|c| c.kind))?;
+    let client = OAuthClient::for_account(email, known.get(email).map(|c| c.kind), &refresh)?;
     let mut api = GoogleCalendar::connect(client, refresh);
     let id = new_event_id()?;
 

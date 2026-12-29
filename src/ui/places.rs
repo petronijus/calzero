@@ -79,7 +79,8 @@ impl CalendarView {
         };
         let typed = field.read(cx).value().trim().to_owned();
         f.asked += 1;
-        let (Some(key), Some(query)) = (places::API_KEY, places::query_of(&typed)) else {
+        let clients = calzero::clients::current();
+        let (Some(_), Some(query)) = (clients.mapy_key(), places::query_of(&typed)) else {
             f.close();
             cx.notify();
             return;
@@ -88,6 +89,9 @@ impl CalendarView {
         let lang = places::user_language();
         f._ask = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
+            let Some(key) = clients.mapy_key() else {
+                return;
+            };
             let answer = places::suggest(key, &query, lang).await;
             let _ = this.update(cx, |v, cx| match &event {
                 Some(event) => v.places_answered(event, asked, answer, cx),

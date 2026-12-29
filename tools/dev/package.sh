@@ -6,8 +6,8 @@
 # committed PKGBUILD stays as it is. The package lands in packaging/arch/
 # ($CALZERO_PKGDEST names another directory: `just package-public` builds
 # into packaging/arch/public/), where the last two are kept.
-# The OAuth clients come from the build environment (with-oauth.sh); the
-# PKGBUILD refuses to build without them.
+# It carries no OAuth client: whoever installs it brings their own
+# (`calzero --import-clients`, docs/development.md).
 set -euo pipefail
 
 repo=$(git rev-parse --show-toplevel)
@@ -18,7 +18,7 @@ cd "$build"
 dest=${CALZERO_PKGDEST:-$repo/packaging/arch}
 mkdir -p "$dest"
 export CALZERO_REPO="$repo" PKGDEST="$dest"
-"$repo/tools/dev/with-oauth.sh" makepkg --force --cleanbuild --nodeps "$@"
+makepkg --force --cleanbuild --nodeps "$@"
 
 # The newest package and the one before it, to go back to; the rest is
 # moved to the trash.

@@ -13,6 +13,11 @@
 //! - `calzero --update` — looks for a newer release and, for an install
 //!   that updates itself (the macOS app, the tar.gz), installs it; for a
 //!   package, says the package manager's command (`calzero::update`).
+//! - `calzero --import-clients <file>` — keeps OAuth clients and keys of
+//!   the user's own (`NAME=value` lines; `-` reads them from the standard
+//!   input) in the keyring, in place of the ones there, and has a running
+//!   calzero take them over (`calzero::clients`);
+//!   `calzero --forget-clients` removes them.
 //! - `calzero --version` — which calzero this is (`version`).
 
 mod ui;
@@ -31,6 +36,8 @@ fn main() {
         ["--answer", calendar, id, reply] => answer(calendar, id, reply, false),
         ["--answer", calendar, id, reply, "--all"] => answer(calendar, id, reply, true),
         ["--update"] => update(),
+        ["--import-clients", file] => import_clients(file),
+        ["--forget-clients"] => forget_clients(),
         ["--version" | "-V"] => {
             println!("{}", calzero::version::THIS.line());
             0
@@ -47,7 +54,7 @@ fn main() {
     std::process::exit(code);
 }
 
-const HELP: &str = "usage: calzero [--next | --join | --answer <calendar> <event id> yes|no|maybe [--all] | --update | --version]";
+const HELP: &str = "usage: calzero [--next | --join | --answer <calendar> <event id> yes|no|maybe [--all] | --update | --import-clients <file> | --forget-clients | --version]";
 
 fn update() -> i32 {
     use calzero::update::{self, How};
@@ -92,6 +99,70 @@ fn update() -> i32 {
             println!("calzero {version} is out: {url}");
             0
         }
+    }
+}
+
+fn import_clients(file: &str) -> i32 {
+    use calzero::clients::{self, Clients};
+    let text = if file == "-" {
+        std::io::read_to_string(std::io::stdin())
+    } else {
+        std::fs::read_to_string(file)
+    };
+    let clients = match text {
+        Ok(text) => Clients::parse(&text).map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    let kept = clients.and_then(|c| {
+        async_io::block_on(clients::keep(&c)).map_err(|e| e.to_string())?;
+        Ok(c.names().join(", "))
+    });
+    match kept {
+        Ok(names) => {
+            println!("calzero: your own clients are in the keyring: {names}");
+            tell_about_clients()
+        }
+        Err(why) => {
+            eprintln!("calzero: {file}: {why}; nothing was changed");
+            1
+        }
+    }
+}
+
+fn forget_clients() -> i32 {
+    match async_io::block_on(calzero::clients::forget()) {
+        Ok(()) => {
+            println!("calzero: your own clients are out of the keyring");
+            tell_about_clients()
+        }
+        Err(why) => {
+            eprintln!("calzero: {why}; nothing was changed");
+            1
+        }
+    }
+}
+
+/// Has a running calzero connect its accounts with the clients the keyring
+/// has now; without one, the next start does.
+fn tell_about_clients() -> i32 {
+    use std::io::ErrorKind;
+    match calzero::control::send(&calzero::control::Request::Clients) {
+        Ok(reply) if reply == "ok" => 0,
+        // One from before `--import-clients`.
+        Ok(reply) => {
+            eprintln!("calzero: the running calzero did not take them ({reply}); restart it");
+            1
+        }
+        Err(e) => match e.kind() {
+            // None runs.
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused => 0,
+            _ => {
+                eprintln!(
+                    "calzero: could not tell a running calzero ({e}); restart it if one runs"
+                );
+                1
+            }
+        },
     }
 }
 

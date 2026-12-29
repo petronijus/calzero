@@ -75,13 +75,14 @@ in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/PLAN.md`](docs/PLAN.md).
 | 🙋 **Guests** | suggestions from people you met, contacts and the Workspace directory; optional or required; RSVP with a note |
 | 🔍 **Availability** | guests' free/busy over the grid (`E F`); Meet with (`F`): their calendars side by side and suggested times |
 | 🌍 **Time zones** | up to four zone columns, travel to a zone (`Z`), a prompt when the system's zone changes |
-| 📹 **Video calls** | Google Meet or your own link, Microsoft Teams as a build option; join with `Ctrl+J` |
+| 📹 **Video calls** | Google Meet or your own link, Microsoft Teams with an app of your own; join with `Ctrl+J` |
 | 🏝 **Out of office** | Google's own out-of-office events, declining the invitations they cover (`Shift+O`) |
 | 🧭 **Command menu and search** | every action and setting by name with its key (`Ctrl+K`); event search (`/`); one-line quick add (`Q`) |
 | 📥 **Invitations** | an inbox of pending invitations (`I`) and desktop notifications with Yes, No and Maybe |
 | 🔔 **Reminders** | desktop notifications with snooze; a meeting alert with Join a minute before |
 | 🧩 **Omarchy bar** | the next meeting in the bar with join and RSVP (`calzero --next`) |
 | 📤 **Export** | selected events as an iCalendar file (`E X`); any event opens in Google Calendar (`O`) |
+| 🔑 **Your own clients** | for a Workspace that blocks calzero, Teams meetings or address suggestions: kept in the keyring (`calzero --import-clients`) |
 | ⬆️ **Updates** | a newer release offered under the toolbar; the macOS app and the tar.gz install it (`Ctrl+Shift+U`, signature checked) and restart into it when you say |
 | ⚙️ **Settings** | region, week start, clock, date format, theme, the browser links open in, notifications, each calendar's defaults, conferencing (`Ctrl+,`); `/` searches them |
 
@@ -201,17 +202,16 @@ depends on the package:
 
 **From source** (any distribution): a build from source signs in with a
 Google OAuth client of your own, a free Desktop client in your Google Cloud
-project. Address suggestions, Teams meetings and a Workspace's internal app
-are optional build settings:
-[Building your own calzero](docs/development.md#building-your-own-calzero).
+project, handed to it once:
+[Clients of your own](docs/development.md#clients-of-your-own).
 On Arch:
 
 ```sh
 sudo pacman -S rust just lefthook gitleaks uv \
   vulkan-icd-loader wayland libxkbcommon libxkbcommon-x11 fontconfig freetype2 openssl
 git clone https://github.com/petronijus/calzero && cd calzero
-export CALZERO_GOOGLE_CLIENT_ID=… CALZERO_GOOGLE_CLIENT_SECRET=…
 just setup && just package && just install
+calzero --import-clients clients.txt
 ```
 
 Elsewhere, the same libraries under their names, then `just build`

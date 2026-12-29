@@ -95,6 +95,7 @@ fn main() {
 
 async fn run(email: &str, calendar: &str) -> Result<usize, BoxError> {
     let keyring = TokenStore::connect().await?;
+    calzero::clients::load().await?;
     let known = Store::open_read_only(&Store::default_path()?)
         .and_then(|s| s.account_clients())
         .unwrap_or_default();
@@ -102,7 +103,7 @@ async fn run(email: &str, calendar: &str) -> Result<usize, BoxError> {
         .load(email)
         .await?
         .ok_or("no refresh token for that account in the keyring")?;
-    let client = OAuthClient::for_account(email, known.get(email).map(|c| c.kind))?;
+    let client = OAuthClient::for_account(email, known.get(email).map(|c| c.kind), &refresh)?;
     let mut api = GoogleCalendar::connect(client, refresh);
     let mut differ = 0;
     for (name, rich) in cases() {

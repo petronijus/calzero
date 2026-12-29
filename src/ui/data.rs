@@ -15,9 +15,10 @@ use std::time::Duration;
 use async_channel::{Receiver, Sender};
 use calzero::account::{self, Keyring, SignedIn};
 use calzero::auth::{AccountClient, ClientKind, OAuthClient};
+use calzero::clients::Clients;
 use calzero::google::{GoogleCalendar, HttpTransport, OAuthCredentials};
 use calzero::ms;
-use calzero::secrets::TokenStore;
+use calzero::secrets::{RefreshToken, TokenStore};
 use calzero::store::{self, CalendarKey, Store};
 use calzero::sync::poller;
 use calzero::view::calls::{Calls, CustomLink, KEY_CALLS};
@@ -846,77 +847,88 @@ impl From<store::Error> for LoadError {
     }
 }
 
-/// An account that could not be polled at start.
+/// An account that could not be handed to the poller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unpolled {
     /// `None`: no account could be (the keyring is unavailable).
     pub account: Option<String>,
-    /// No token on this machine: the account signs in again.
-    pub needs_sign_in: bool,
+    pub why: Why,
     /// What went wrong, for the status line; never a token.
     pub problem: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// No token on this machine: the account signs in again.
+    NoToken,
+    /// The client that got its token is not there.
+    NoClient,
+    /// The keyring did not read. What the poller had before still belongs
+    /// together; `again`, when asking once more by itself makes sense.
+    Unread { again: bool },
 }
 
 /// An account handed to the poller, for its lookup workers too.
 pub struct Added {
     pub email: String,
     pub client: OAuthClient,
-    pub refresh: calzero::secrets::RefreshToken,
+    pub refresh: RefreshToken,
 }
 
-/// Reads each account's refresh token from the keyring and hands the
-/// account to the poller. Returns the accounts that could not be added
-/// (no token, keyring error, no OAuth client in this build) and the ones
-/// that were.
+/// Reads the user's own OAuth clients (`calzero::clients`) and each
+/// account's refresh token from the keyring and hands the account to the
+/// poller, in place of what it had. Returns the accounts that could not be
+/// added and the ones that were.
 pub async fn add_accounts(
     accounts: Vec<String>,
     clients: HashMap<String, AccountClient>,
     commands: Sender<Command>,
 ) -> (Vec<Unpolled>, Vec<Added>) {
-    let mut unpolled = Vec::new();
-    let mut added = Vec::new();
+    let none = |again, problem| {
+        let all = Unpolled {
+            account: None,
+            why: Why::Unread { again },
+            problem,
+        };
+        (vec![all], Vec::new())
+    };
     let keyring = match TokenStore::connect().await {
         Ok(k) => k,
-        Err(e) => {
-            return (
-                vec![Unpolled {
-                    account: None,
-                    needs_sign_in: false,
-                    problem: format!("keyring unavailable: {e}"),
-                }],
-                Vec::new(),
-            );
-        }
+        Err(e) => return none(e.may_pass(), format!("keyring unavailable: {e}")),
     };
+    // Without them no account is connected: a token works only with the
+    // client that got it, and asked with another it looks revoked.
+    if let Err(e) = calzero::clients::load().await {
+        let problem = format!("your own OAuth clients could not be read: {e}");
+        return none(e.may_pass(), problem);
+    }
+    let mut unpolled = Vec::new();
+    let mut added = Vec::new();
     for email in accounts {
-        let refresh = match keyring.load(&email).await {
-            Ok(Some(t)) => t,
-            Ok(None) => {
-                unpolled.push(Unpolled {
-                    problem: format!("{email}: not signed in on this machine"),
-                    account: Some(email),
-                    needs_sign_in: true,
-                });
-                continue;
+        let connected = match keyring.load(&email).await {
+            // With the client the token belongs to.
+            Ok(Some(refresh)) => {
+                let known = clients.get(&email).map(|c| c.kind);
+                match OAuthClient::for_account(&email, known, &refresh) {
+                    Ok(client) => Ok((client, refresh)),
+                    Err(e) => Err((Why::NoClient, e.to_string())),
+                }
             }
-            Err(e) => {
-                unpolled.push(Unpolled {
-                    problem: format!("{email}: {e}"),
-                    account: Some(email),
-                    needs_sign_in: false,
-                });
-                continue;
-            }
+            Ok(None) => Err((Why::NoToken, "not signed in on this machine".into())),
+            Err(e) => Err((
+                Why::Unread {
+                    again: e.may_pass(),
+                },
+                e.to_string(),
+            )),
         };
-        // The client the token belongs to: the one it signed in with.
-        let known = clients.get(&email).map(|c| c.kind);
-        let client = match OAuthClient::built_in(ClientKind::for_known_account(&email, known)) {
-            Ok(c) => c,
-            Err(e) => {
+        let (client, refresh) = match connected {
+            Ok(both) => both,
+            Err((why, problem)) => {
                 unpolled.push(Unpolled {
-                    problem: format!("{email}: {e}"),
+                    problem: format!("{email}: {problem}"),
                     account: Some(email),
-                    needs_sign_in: false,
+                    why,
                 });
                 continue;
             }
@@ -965,6 +977,21 @@ pub trait AccountOps {
     /// with `revoke` (see [`account::sign_out`]); its data is the
     /// poller's to delete.
     fn sign_out(&self, account: String, revoke: bool) -> BoxFuture<Result<(), String>>;
+    /// Connects the accounts again, each with the client it has now (see
+    /// [`add_accounts`]).
+    fn connect(
+        &self,
+        accounts: Vec<String>,
+        clients: HashMap<String, AccountClient>,
+        commands: Sender<Command>,
+    ) -> BoxFuture<(Vec<Unpolled>, Vec<Added>)>;
+    /// Notes beside `account`'s token in the keyring which client got it,
+    /// as `refresh` says.
+    fn note_issuer(&self, account: String, refresh: RefreshToken) -> BoxFuture<Result<(), String>>;
+    /// The user's own OAuth clients, as last read from the keyring.
+    fn clients(&self) -> Arc<Clients>;
+    /// Removes them from the keyring.
+    fn forget_clients(&self) -> BoxFuture<Result<(), String>>;
     /// Whether a signed-in account gets lookup workers that ask Google
     /// about people (`false` in the UI tests: nothing reaches Google).
     fn looks_up(&self) -> bool;
@@ -976,6 +1003,31 @@ pub struct GoogleAccounts;
 impl AccountOps for GoogleAccounts {
     fn looks_up(&self) -> bool {
         true
+    }
+
+    fn connect(
+        &self,
+        accounts: Vec<String>,
+        clients: HashMap<String, AccountClient>,
+        commands: Sender<Command>,
+    ) -> BoxFuture<(Vec<Unpolled>, Vec<Added>)> {
+        Box::pin(add_accounts(accounts, clients, commands))
+    }
+
+    fn note_issuer(&self, account: String, refresh: RefreshToken) -> BoxFuture<Result<(), String>> {
+        Box::pin(async move {
+            let keyring = TokenStore::connect().await.map_err(|e| e.to_string())?;
+            let noted = keyring.note_issuer(&account, &refresh).await;
+            noted.map_err(|e| e.to_string())
+        })
+    }
+
+    fn clients(&self) -> Arc<Clients> {
+        calzero::clients::current()
+    }
+
+    fn forget_clients(&self) -> BoxFuture<Result<(), String>> {
+        Box::pin(async { calzero::clients::forget().await.map_err(|e| e.to_string()) })
     }
 
     fn start_sign_in(
@@ -1024,7 +1076,7 @@ pub struct PendingConnect {
 /// app's is [`MicrosoftConferencing`]; the UI tests put in their own, so
 /// nothing reaches Microsoft or the keyring.
 pub trait MsOps {
-    /// Whether this build carries a Microsoft app at all; without one there
+    /// Whether the user brought a Microsoft app at all; without one there
     /// is no Teams conferencing.
     fn configured(&self) -> bool;
     /// Starts connecting a Microsoft account (`again` re-selects one); the
@@ -1053,7 +1105,7 @@ pub struct MicrosoftConferencing;
 
 impl MsOps for MicrosoftConferencing {
     fn configured(&self) -> bool {
-        ms::auth::MsApp::built_in().is_ok()
+        ms::auth::MsApp::current().is_ok()
     }
 
     fn start_connect(
@@ -1061,7 +1113,7 @@ impl MsOps for MicrosoftConferencing {
         again: Option<String>,
         cancel: Receiver<()>,
     ) -> Result<PendingConnect, String> {
-        let app = ms::auth::MsApp::built_in().map_err(|e| e.to_string())?;
+        let app = ms::auth::MsApp::current().map_err(|e| e.to_string())?;
         let sign_in = ms::auth::SignIn::start(app, again.as_deref()).map_err(|e| e.to_string())?;
         let url = sign_in.url().to_owned();
         Ok(PendingConnect {
@@ -1105,7 +1157,7 @@ impl MsOps for MicrosoftConferencing {
         end: Timestamp,
     ) -> BoxFuture<Result<String, String>> {
         Box::pin(async move {
-            let app = ms::auth::MsApp::built_in().map_err(|e| e.to_string())?;
+            let app = ms::auth::MsApp::current().map_err(|e| e.to_string())?;
             let keys = TokenStore::connect().await.map_err(|e| e.to_string())?;
             let refresh = keys
                 .load_microsoft(&account)

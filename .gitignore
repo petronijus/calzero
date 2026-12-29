@@ -30,5 +30,7 @@ client_secret*.json
 /packaging/release/
 /packaging/aur/
 
-# The builder's own build of a release (just own-repo): checkout, packages
+# Own builds of a release from before 0.21.0; they carry their builder's
+# clients, so this stays while a checkout may still have them
 /packaging/own/
+

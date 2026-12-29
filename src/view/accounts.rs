@@ -28,9 +28,9 @@ pub enum Row {
 
 /// The dialog's rows: the accounts in their order (each with whether it
 /// must sign in again and the client it last signed in with, if known),
-/// then one "add" row per kind of account a build
-/// with `workspace` offers ([`ClientKind::offered_with`]); the app's is
-/// [`Workspace::built_in`].
+/// then one "add" row per kind of account there
+/// is a client for with `workspace` ([`ClientKind::offered_with`]); the
+/// app's is `clients::current().workspace()`.
 pub fn rows(
     accounts: impl IntoIterator<Item = (String, bool, Option<ClientKind>)>,
     workspace: Option<&Workspace>,

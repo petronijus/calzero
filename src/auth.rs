@@ -10,22 +10,22 @@
 //!
 //! Each account kind has its own OAuth client (docs/PLAN.md, Decisions):
 //! one for any Google account and, optionally, one for a Google Workspace
-//! that only admits its own Internal app. The clients' ids and secrets and
-//! the Workspace's domains are compiled in from the build environment (see
-//! [`OAuthClient::built_in`] and [`Workspace::built_in`]); a desktop
-//! client's secret is not confidential to Google, but it never enters the
-//! repository.
+//! that only admits its own Internal app. calzero carries only its own, for
+//! any account ([`OAuthClient::built_in`]); a Workspace's, or another in
+//! place of calzero's, is the user's to bring ([`crate::clients`]). A
+//! desktop client's secret is not confidential to Google, but it never
+//! enters the repository.
 
 use std::borrow::Cow;
 use std::fmt;
 use std::io;
-use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Deserialize;
 
+use crate::clients;
 use crate::http;
 use crate::oauth::{self, Loopback};
 use crate::secrets::RefreshToken;
@@ -53,7 +53,7 @@ pub const SCOPES: [&str; 6] = [
 /// request started with it does not race the deadline.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 
-/// A Google Workspace this build has an OAuth client of its own for: an
+/// A Google Workspace the user has an OAuth client of its own for: an
 /// Internal app in the Workspace's organisation, which signs in that
 /// organisation's accounts and nobody else's. Workspaces that admit
 /// External apps need none; their accounts sign in as any Google account.
@@ -81,19 +81,6 @@ impl Workspace {
             .filter(|n| !n.is_empty())
             .map_or(first, str::to_owned);
         Some(Self { name, domains })
-    }
-
-    /// The Workspace compiled into this build, from the environment at
-    /// build time: `CALZERO_GOOGLE_WORKSPACE_DOMAINS` and, optionally,
-    /// `CALZERO_GOOGLE_WORKSPACE_NAME`. `None` in a build without one.
-    pub fn built_in() -> Option<&'static Workspace> {
-        static BUILT_IN: LazyLock<Option<Workspace>> = LazyLock::new(|| {
-            Workspace::parse(
-                option_env!("CALZERO_GOOGLE_WORKSPACE_NAME"),
-                option_env!("CALZERO_GOOGLE_WORKSPACE_DOMAINS")?,
-            )
-        });
-        BUILT_IN.as_ref()
     }
 
     pub fn name(&self) -> &str {
@@ -124,17 +111,13 @@ pub enum ClientKind {
     /// Any Google account: a consumer one, or one of a Workspace that
     /// admits External apps.
     Google,
-    /// An account of the build's [`Workspace`], through its Internal app.
+    /// An account of the user's [`Workspace`], through its Internal app.
     Workspace,
 }
 
 impl ClientKind {
-    /// The kinds of account this build can add: any Google account, and
-    /// the Workspace's when the build has one.
-    pub fn offered() -> Vec<ClientKind> {
-        Self::offered_with(Workspace::built_in())
-    }
-
+    /// The kinds of account that can be added: any Google account, and the
+    /// Workspace's when there is one.
     pub fn offered_with(workspace: Option<&Workspace>) -> Vec<ClientKind> {
         let mut kinds = vec![ClientKind::Google];
         kinds.extend(workspace.map(|_| ClientKind::Workspace));
@@ -157,18 +140,10 @@ impl ClientKind {
         }
     }
 
-    /// The client an existing account signs in with again: the one it
-    /// last signed in with (`known`, from the store), else the one its
-    /// e-mail domain says ([`ClientKind::for_account`]; accounts from
-    /// before the store kept it).
-    pub fn for_known_account(email: &str, known: Option<ClientKind>) -> Self {
-        known.unwrap_or_else(|| Self::for_account(email))
-    }
-
-    /// The client an account's e-mail domain says: the build's Workspace's
-    /// for its domains, else any account's.
+    /// The client an account's e-mail domain says: the Workspace's for its
+    /// domains, else any account's.
     pub fn for_account(email: &str) -> Self {
-        Self::for_account_with(email, Workspace::built_in())
+        Self::for_account_with(email, clients::current().workspace())
     }
 
     pub fn for_account_with(email: &str, workspace: Option<&Workspace>) -> Self {
@@ -179,7 +154,7 @@ impl ClientKind {
     }
 
     pub fn label(self) -> Cow<'static, str> {
-        match (self, Workspace::built_in()) {
+        match (self, clients::current().workspace()) {
             (ClientKind::Google, _) => "Google account".into(),
             (ClientKind::Workspace, Some(w)) => format!("{} Workspace account", w.name).into(),
             (ClientKind::Workspace, None) => "Workspace account".into(),
@@ -248,45 +223,37 @@ impl OAuthClient {
         }
     }
 
-    /// The client compiled into this build, from the environment at build
-    /// time (`tools/dev/with-oauth.sh`). For any account:
-    /// `CALZERO_GOOGLE_CLIENT_ID` / `_SECRET`; calzero's official builds
-    /// carry its own Desktop client (Google Cloud project `calzero-app`),
-    /// a build from source names one of its own. For a Workspace's
-    /// accounts: `CALZERO_GOOGLE_WORKSPACE_CLIENT_ID` / `_SECRET` with the
-    /// [`Workspace`]'s domains. A build without a kind's client cannot
-    /// sign that kind of account in ([`Error::NotConfigured`]).
+    /// The client this calzero carries, for any Google account: calzero's
+    /// own Desktop client (Google Cloud project `calzero-app`), compiled
+    /// into the official packages from `CALZERO_GOOGLE_CLIENT_ID` and
+    /// `_SECRET`. A build from source carries none. It is the only one that
+    /// is ever compiled in: a Workspace's, or any other, is the user's
+    /// ([`crate::clients`]), so no binary names anybody's organisation.
     ///
     /// No client is in the source: an installed app's secret is not
     /// confidential once it ships (RFC 8252, section 8.5; PKCE protects
     /// each sign-in), but a public repository is not where it belongs.
-    pub fn built_in(kind: ClientKind) -> Result<Self, Error> {
-        let configured = |id: Option<&'static str>, secret: Option<&'static str>| match (id, secret)
-        {
-            (Some(id), Some(secret)) if !id.is_empty() && !secret.is_empty() => Some((id, secret)),
-            _ => None,
-        };
-        match kind {
-            ClientKind::Google => configured(
-                option_env!("CALZERO_GOOGLE_CLIENT_ID"),
-                option_env!("CALZERO_GOOGLE_CLIENT_SECRET"),
-            )
-            .map(|(id, secret)| Self::new(id, secret)),
-            ClientKind::Workspace => Workspace::built_in()
-                .zip(configured(
-                    option_env!("CALZERO_GOOGLE_WORKSPACE_CLIENT_ID"),
-                    option_env!("CALZERO_GOOGLE_WORKSPACE_CLIENT_SECRET"),
-                ))
-                .map(|(w, (id, secret))| Self::for_workspace(w.clone(), id, secret)),
-        }
-        .ok_or(Error::NotConfigured(kind))
+    pub fn built_in() -> Option<Self> {
+        let set = |value: Option<&'static str>| value.filter(|v| !v.is_empty());
+        let id = set(option_env!("CALZERO_GOOGLE_CLIENT_ID"))?;
+        let secret = set(option_env!("CALZERO_GOOGLE_CLIENT_SECRET"))?;
+        Some(Self::new(id, secret))
     }
 
-    /// The build's client for an account signed in before: the kind it
-    /// signed in with when the store knows it (`known`, from
-    /// `Store::account_clients`), else as its e-mail domain says.
-    pub fn for_account(email: &str, known: Option<ClientKind>) -> Result<Self, Error> {
-        Self::built_in(ClientKind::for_known_account(email, known))
+    /// The client an account's `refresh` token works with; `known` is the
+    /// kind it signed in with (`Store::account_clients`). See
+    /// [`clients::Clients::of_token`].
+    pub fn for_account(
+        email: &str,
+        known: Option<ClientKind>,
+        refresh: &RefreshToken,
+    ) -> Result<Self, Error> {
+        clients::current().of_token(email, known, refresh)
+    }
+
+    /// The Workspace whose accounts alone it signs in, if it is one's.
+    pub fn workspace(&self) -> Option<&Workspace> {
+        self.workspace.as_ref()
     }
 
     pub fn kind(&self) -> ClientKind {
@@ -392,8 +359,10 @@ impl Tokens {
 
 #[derive(Debug)]
 pub enum Error {
-    /// This build has no OAuth client for that kind of account.
+    /// There is no OAuth client for that kind of account.
     NotConfigured(ClientKind),
+    /// The client that got the account's token is not there any more.
+    OtherClient,
     /// The loopback listener or a browser connection failed.
     Io(io::Error),
     /// Google could not be reached (network, TLS, timeout).
@@ -427,19 +396,15 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::NotConfigured(kind) => {
-                let vars = match kind {
-                    ClientKind::Google => "CALZERO_GOOGLE_CLIENT_ID and _SECRET",
-                    ClientKind::Workspace => {
-                        "CALZERO_GOOGLE_WORKSPACE_DOMAINS, _CLIENT_ID and _CLIENT_SECRET"
-                    }
-                };
-                write!(
-                    f,
-                    "this build has no OAuth client for a {kind}; build it with {vars} \
-                     (docs/development.md, \"Building your own calzero\")"
-                )
-            }
+            Error::NotConfigured(kind) => write!(
+                f,
+                "no OAuth client for a {kind}; import yours with calzero --import-clients \
+                 (docs/development.md, \"Clients of your own\")"
+            ),
+            Error::OtherClient => f.write_str(
+                "signed in with an OAuth client that is gone; import it again with calzero \
+                 --import-clients, or sign in again",
+            ),
             Error::Io(e) => write!(f, "sign-in listener: {e}"),
             Error::Http(e) => write!(f, "Google could not be reached: {e}"),
             Error::Denied(reason) => write!(f, "Google did not grant access ({reason})"),
@@ -662,7 +627,7 @@ fn tokens_from_response(
     Ok(Tokens {
         identity,
         access: AccessToken::new(response.access_token, response.expires_in, issued),
-        refresh: RefreshToken::new(refresh),
+        refresh: RefreshToken::new(refresh).issued_to(client.id()),
         granted_scopes,
     })
 }
@@ -1011,13 +976,9 @@ mod tests {
     }
 
     #[test]
-    fn a_known_client_wins_over_the_domain_and_names_round_trip() {
+    fn the_kinds_names_round_trip() {
         for kind in [ClientKind::Google, ClientKind::Workspace] {
             assert_eq!(ClientKind::parse(kind.as_str()), Some(kind));
-            assert_eq!(
-                ClientKind::for_known_account("a@gmail.com", Some(kind)),
-                kind
-            );
         }
         assert_eq!(ClientKind::parse("acme"), None);
         let work = AccountClient {
@@ -1068,18 +1029,18 @@ mod tests {
     }
 
     #[test]
-    fn a_build_without_a_google_client_says_how_to_get_one() {
-        // No client is in the source: a build signs Google accounts in only
-        // with one from its environment, and says which variables it lacks.
-        if option_env!("CALZERO_GOOGLE_CLIENT_ID").is_some() {
-            return;
-        }
-        let Err(e) = OAuthClient::built_in(ClientKind::Google) else {
-            panic!("a client without CALZERO_GOOGLE_CLIENT_ID");
+    fn an_account_without_a_client_says_how_to_bring_one() {
+        // The tests import no clients, and no build carries a Workspace's.
+        let Err(e) = OAuthClient::for_account(
+            "a@work.example",
+            Some(ClientKind::Workspace),
+            &RefreshToken::new("r"),
+        ) else {
+            panic!("a Workspace's client nobody imported");
         };
-        assert!(matches!(e, Error::NotConfigured(ClientKind::Google)));
+        assert!(matches!(e, Error::NotConfigured(ClientKind::Workspace)));
         let message = e.to_string();
-        assert!(message.contains("CALZERO_GOOGLE_CLIENT_ID"), "{message}");
+        assert!(message.contains("--import-clients"), "{message}");
         assert!(message.contains("docs/development.md"), "{message}");
     }
 }

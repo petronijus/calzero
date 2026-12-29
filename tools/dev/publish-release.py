@@ -21,10 +21,6 @@ calzero's homepage and privacy policy are the user site's /calzero/):
 tools/dev/repo-build.sh in the build container, with the keys of
 private/signing-env.sh.
 
-When the build environment (private/build-env.sh) names a repository of
-the builder's own (CALZERO_OWN_REPO) and this is an Arch machine, the
-builder's own build of the release goes there too (tools/dev/own-repo.sh).
-
 The tag must be on GitHub (`git push --follow-tags`): this only uploads.
 """
 
@@ -97,6 +93,14 @@ def exported(path: Path) -> dict[str, str]:
         fail(f"{path} failed: {result.stderr.decode().strip()}")
     pairs = [entry.split("=", 1) for entry in result.stdout.decode().split("\0") if "=" in entry]
     return dict(pairs)
+
+
+def refuse_private(*files: Path) -> None:
+    """Stops when a file has a word that must not be public: the packages
+    were looked at when they were built, the notes are written here."""
+    check = ROOT / "tools" / "dev" / "private-words.py"
+    if subprocess.run([str(check), "--require", *map(str, files)], check=False).returncode != 0:
+        fail("nothing was published")
 
 
 def sign_and_build_repositories(folder: Path, version: str) -> Path:
@@ -250,6 +254,7 @@ def main() -> None:
                 body = "\n\n".join([paragraphs[0], install, *kept])
             notes = Path(tmp) / "notes.md"
             notes.write_text(body)
+            refuse_private(notes)
             gh("release", "upload", args.tag, *map(str, packages), str(sums), str(signature), "--clobber")
             gh("release", "edit", args.tag, "--notes-file", str(notes))
         else:
@@ -257,6 +262,7 @@ def main() -> None:
                 fail("a new release needs --summary (its notes' first sentence)")
             notes = Path(tmp) / "notes.md"
             notes.write_text(f"{args.summary}\n\n{install}\n\n{changelog_section(version)}\n")
+            refuse_private(notes)
             gh(
                 "release", "create", args.tag, *map(str, packages), str(sums), str(signature),
                 "--title", f"calzero {version}", "--notes-file", str(notes), "--verify-tag",
@@ -266,21 +272,6 @@ def main() -> None:
     print("publish-release: the apt, dnf and pacman repositories on https://petronijus.github.io/calzero-packages/")
     for p in packages:
         print(f"  {p.name}")
-    own_repo(args.tag)
-
-
-def own_repo(tag: str) -> None:
-    """The builder's own build of the release into their own repository,
-    when the build environment names one and this machine builds Arch
-    packages."""
-    build_env = ROOT / "private" / "build-env.sh"
-    if not build_env.is_file() or not exported(build_env).get("CALZERO_OWN_REPO"):
-        return
-    if not shutil.which("makepkg"):
-        print(f"publish-release: not an Arch machine; build your own with `just own-repo {tag}` on one")
-        return
-    if subprocess.run([str(ROOT / "tools" / "dev" / "own-repo.sh"), tag], check=False).returncode != 0:
-        fail(f"your own build failed; the release is published, run `just own-repo {tag}` again")
 
 
 if __name__ == "__main__":

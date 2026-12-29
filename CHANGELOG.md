@@ -10,6 +10,33 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Added
+
+- Clients of your own, without building calzero. What used to be build
+  settings (a Workspace's internal app, a Microsoft app for Teams meetings,
+  a Mapy.com key for address suggestions, a Google client in place of
+  calzero's) is now handed to any calzero once: `calzero --import-clients
+  <file>` checks it and keeps it in the system keyring, a running calzero
+  takes it over at once, and updates leave it alone. Settings › Accounts ›
+  "Your own clients" names what there is and removes it (`Delete`), as
+  `calzero --forget-clients` does; the accounts keep their tokens.
+  `docs/development.md`, "Clients of your own".
+- calzero remembers which client each account signed in with and never asks
+  Google with another one, which would look like a revoked sign-in. An
+  account whose client is gone says so and keeps its sign-in.
+
+### Changed
+
+- A build carries at most one client, calzero's own for Google
+  (`CALZERO_GOOGLE_CLIENT_ID` and `_SECRET`, which the official packages
+  have). The other `CALZERO_*` variables do nothing at build time any more:
+  import them instead. `just own-macos`, `just own-repo` and the build
+  script `private/build-env.sh` are gone with them.
+- A keyring that could not be read at the start is asked again by itself,
+  after a minute and then less and less often, and when you sign an account
+  in; the accounts come back without a new sign-in. After you dismiss its
+  prompt it is left alone until then.
+
 ## [0.20.0] - 2026-12-28
 
 ### Changed

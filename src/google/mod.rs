@@ -132,6 +132,12 @@ pub trait Credentials: Send {
         &mut self,
         renew: bool,
     ) -> impl Future<Output = Result<AccessToken, auth::Error>> + Send;
+
+    /// The refresh token, saying that the client it is used with got it,
+    /// when nobody has noted that yet ([`RefreshToken::client_id`]).
+    fn unnoted(&self) -> Option<RefreshToken> {
+        None
+    }
 }
 
 /// Access tokens refreshed from the account's refresh token, kept in
@@ -162,6 +168,12 @@ impl Credentials for OAuthCredentials {
         let access = auth::refresh(&self.client, &self.refresh).await?;
         self.access = Some(access.clone());
         Ok(access)
+    }
+
+    fn unnoted(&self) -> Option<RefreshToken> {
+        let refresh = &self.refresh;
+        let unnoted = refresh.client_id().is_none();
+        unnoted.then(|| refresh.clone().issued_to(self.client.id()))
     }
 }
 
@@ -348,6 +360,11 @@ impl<T: Transport, C: Credentials> CalendarApi<T, C> {
             credentials,
             retry: RetryPolicy::default(),
         }
+    }
+
+    /// See [`Credentials::unnoted`].
+    pub fn unnoted(&self) -> Option<RefreshToken> {
+        self.credentials.unnoted()
     }
 
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {

@@ -9,8 +9,10 @@
 //! calendars and events from the store. Nothing changes when Google or
 //! the keyring cannot be reached, so it can be tried again.
 
+use std::time::{Duration, Instant};
+
 use calzero::account::SignedIn;
-use calzero::auth::{AccountClient, Workspace};
+use calzero::auth::AccountClient;
 use calzero::google::GoogleCalendar;
 use calzero::sync::schedule::AccountState;
 use calzero::sync::{self};
@@ -20,9 +22,25 @@ use gpui_kit::*;
 
 use super::ACCOUNTS_CONTEXT;
 use super::calendar::CalendarView;
-use super::data::Command;
+use super::data::{Added, Command, Unpolled, Why};
 use super::style::{self, palette};
 use super::widgets;
+
+/// The accounts the keyring did not read for.
+#[derive(Default)]
+pub struct Unread {
+    accounts: Vec<String>,
+    /// How often in a row it did not.
+    tries: u32,
+    /// When it is asked again; `None` when it is not, by itself.
+    pub(super) next: Option<Instant>,
+}
+
+/// How long the keyring is left alone after `tries` times it did not read:
+/// a minute (at login it may only be starting), doubled up to an hour.
+fn ask_keyring_again_in(tries: u32) -> Duration {
+    Duration::from_secs(60 << tries.saturating_sub(1).min(6)).min(Duration::from_secs(3600))
+}
 
 impl CalendarView {
     /// The dialog's rows, from the accounts the view knows.
@@ -33,7 +51,7 @@ impl CalendarView {
                 let known = self.status.account_clients.get(a).map(|c| c.kind);
                 (a.clone(), needs, known)
             }),
-            Workspace::built_in(),
+            self.account_ops.clients().workspace(),
         )
     }
 
@@ -143,6 +161,11 @@ impl CalendarView {
     fn accounts_busy(&self) -> Option<String> {
         if !self.status.accounts_ready || self.commands.is_none() {
             Some("the accounts are still loading; try again in a moment".into())
+        } else if self.connecting {
+            Some(
+                "the keyring is being read; answer its question if there is one, then try again"
+                    .into(),
+            )
         } else {
             None
         }
@@ -153,6 +176,16 @@ impl CalendarView {
             Effect::SignIn { kind, again } => {
                 if let Some(busy) = self.accounts_busy() {
                     self.end_sign_in(Err(busy), &[]);
+                    return;
+                }
+                // The keyring did not read when the accounts were connected.
+                // Which clients the user has is not known then, and a token
+                // of another client would replace the account's: the keyring
+                // is asked again first, and may bring the accounts back.
+                if let Some(problem) = self.status.problems.get(&None).cloned() {
+                    self.clients_changed(cx);
+                    let again = format!("{problem}; asking again, try in a moment");
+                    self.end_sign_in(Err(again), &[]);
                     return;
                 }
                 let (cancel, cancelled) = async_channel::bounded::<()>(1);
@@ -258,6 +291,11 @@ impl CalendarView {
         // problem is over too.
         self.status.problems.remove(&Some(email.clone()));
         self.status.problems.remove(&None);
+        self.unread.accounts.retain(|a| *a != email);
+        self.status.connected.insert(email.clone());
+        if self.connecting {
+            self.signed_in_since.push(email.clone());
+        }
         if !self.status.account_order.contains(&email) {
             self.status.account_order.push(email.clone());
         }
@@ -302,6 +340,124 @@ impl CalendarView {
         cx.notify();
     }
 
+    /// The user's own OAuth clients changed in the keyring: every account
+    /// connects again, each with the client its token belongs to.
+    pub(super) fn clients_changed(&mut self, cx: &mut Context<Self>) {
+        // A demo's fictional accounts have no clients.
+        self.clients_stale = !super::data::demo();
+        self.catch_up_with_clients(cx);
+    }
+
+    /// Connects accounts again: all of them after a change of clients, the
+    /// ones the keyring did not read for when their time comes. Waits until
+    /// nothing else changes accounts (the clock asks again until then): a
+    /// sign-out crossing it could see its account handed back to the poller.
+    pub(super) fn catch_up_with_clients(&mut self, cx: &mut Context<Self>) {
+        let busy = self.accounts_busy().is_some()
+            || self.signing_out.is_some()
+            || self.sign_in_cancel.is_some();
+        let Some(commands) = self.commands.clone().filter(|_| !busy) else {
+            return;
+        };
+        let now = cx.background_executor().now();
+        let accounts = if std::mem::take(&mut self.clients_stale) {
+            self.unread.tries = 0;
+            self.status.account_order.clone()
+        } else if self.unread.next.is_some_and(|at| at <= now) {
+            self.unread.accounts.clone()
+        } else {
+            return;
+        };
+        self.unread.next = None;
+        self.connecting = true;
+        self.signed_in_since.clear();
+        let known = self.status.account_clients.clone();
+        let connecting = self.account_ops.connect(accounts.clone(), known, commands);
+        cx.spawn(async move |this, cx| {
+            let (mut unpolled, added) = cx.background_executor().spawn(connecting).await;
+            let _ = this.update(cx, |v, cx| {
+                v.connecting = false;
+                // A sign-in that ended meanwhile (cancelled ones may) knows
+                // better: once more, with its token.
+                let since = std::mem::take(&mut v.signed_in_since);
+                unpolled.retain(|u| u.account.as_ref().is_none_or(|a| !since.contains(a)));
+                v.clients_stale |= !since.is_empty();
+                // Said before.
+                v.status.problems.remove(&None);
+                for a in accounts {
+                    v.status.problems.remove(&Some(a));
+                }
+                for u in &unpolled {
+                    // Its token has no client, or is gone: nothing asks
+                    // with what it had before. One the keyring did not
+                    // read for goes on with it.
+                    if let (Some(a), Why::NoToken | Why::NoClient) = (&u.account, u.why) {
+                        v.disconnect(a.clone());
+                    }
+                }
+                v.accounts_connected(unpolled, added, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// `account` stays, its events too, but is not asked about any more.
+    fn disconnect(&mut self, account: String) {
+        self.forget_lookups(&account);
+        self.status.connected.remove(&account);
+        if let Some(c) = &self.commands {
+            let _ = c.try_send(Command::RemoveAccount { email: account });
+        }
+    }
+
+    /// The accounts were handed to the poller: their lookups start, the
+    /// ones left out say why, and the keyring is asked again for those it
+    /// did not read for.
+    pub(super) fn accounts_connected(
+        &mut self,
+        unpolled: Vec<Unpolled>,
+        added: Vec<Added>,
+        cx: &mut Context<Self>,
+    ) {
+        for a in added {
+            self.status.connected.insert(a.email.clone());
+            self.start_lookups(a.email, a.client, a.refresh, cx);
+        }
+        let mut unread = Vec::new();
+        let mut again = false;
+        for u in unpolled {
+            if let Some(a) = &u.account
+                && !self.status.account_order.contains(a)
+            {
+                // Signed out meanwhile.
+                continue;
+            }
+            if let Why::Unread { again: worth_it } = u.why {
+                again |= worth_it;
+                match &u.account {
+                    Some(a) => unread.push(a.clone()),
+                    None => unread.clone_from(&self.status.account_order),
+                }
+            }
+            match u.account {
+                Some(a) if u.why == Why::NoToken => {
+                    self.status.accounts.insert(a, AccountState::NeedsSignIn);
+                }
+                account => {
+                    self.status.problems.insert(account, u.problem);
+                }
+            }
+        }
+        self.unread.tries = if again { self.unread.tries + 1 } else { 0 };
+        self.unread.next =
+            again.then(|| cx.background_executor().now() + ask_keyring_again_in(self.unread.tries));
+        self.unread.accounts = unread;
+        self.status.accounts_ready = true;
+        self.catch_up_with_clients(cx);
+        cx.notify();
+    }
+
     /// The poller stopped polling `account` and deleted its data.
     pub(super) fn forgotten(
         &mut self,
@@ -314,6 +470,7 @@ impl CalendarView {
                 self.forget_lookups(&account);
                 self.status.account_order.retain(|a| *a != account);
                 self.status.accounts.remove(&account);
+                self.status.connected.remove(&account);
                 self.status.problems.remove(&Some(account.clone()));
                 self.status.failures.retain(|(a, _), _| *a != account);
                 self.end_sign_out(&account, Ok(()));
@@ -339,9 +496,16 @@ impl CalendarView {
     }
 }
 
+/// Whether an account could not be connected; the status line says why.
+pub(super) fn left_out(status: &super::calendar::Status, email: &str) -> bool {
+    let said = |account| status.problems.contains_key(&account);
+    !status.connected.contains(email) && (said(Some(email.to_owned())) || said(None))
+}
+
 /// How an account stands, for its row.
-fn state_text(state: Option<&AccountState>) -> (&'static str, bool) {
+fn state_text(state: Option<&AccountState>, left_out: bool) -> (&'static str, bool) {
     match state {
+        Some(AccountState::Active) | None if left_out => ("not syncing", true),
         Some(AccountState::Active) | None => ("signed in", false),
         Some(AccountState::Unreachable { .. }) => ("offline", false),
         Some(AccountState::NeedsSignIn) => ("needs to sign in again", true),
@@ -365,7 +529,10 @@ pub fn render(
         let here = i == selected && browsing;
         let (label, detail, warn) = match row {
             Row::Account { email, .. } => {
-                let (text, warn) = state_text(view.status.accounts.get(email));
+                let (text, warn) = state_text(
+                    view.status.accounts.get(email),
+                    left_out(&view.status, email),
+                );
                 let detail = match &phase {
                     Phase::SigningOut(x) if x == email => "signing out…",
                     Phase::SigningIn { again: Some(x), .. } if x == email => "signing in…",

@@ -8,7 +8,7 @@
 # What goes in differs from `just package` (the builder's own package):
 # only calzero's own Google OAuth client, from the release build
 # environment ($CALZERO_RELEASE_ENV, else private/release-env.sh), and
-# nothing from the caller's shell or private/build-env.sh — no Workspace,
+# nothing from the caller's shell — no Workspace,
 # no Mapy.com key, no Microsoft Entra app. It builds only a release: HEAD
 # on a tag vX.Y.Z with a clean tree, so the version and commit the packages
 # report are ones anybody can check out.
@@ -18,7 +18,8 @@
 # or docker builds the image once. The packages land in
 # packaging/release/vX.Y.Z/ (ignored by git), are installed and started
 # (`calzero --version`) in Debian, Ubuntu, Fedora and Arch containers, and
-# must carry the release environment's client.
+# must carry the release environment's client and none of the words in
+# private/words.txt (tools/dev/private-words.py).
 #
 # --on <host> builds on another machine over ssh (a Linux box with podman,
 # e.g. claudebox when the release is cut on the MacBook): it checks the tag
@@ -84,6 +85,11 @@ release_vars() {
         echo "  it exports CALZERO_REPO_GPG_KEY, which signs the rpm (docs/development.md, \"Releasing\")" >&2
         return 2
     fi
+    # What must not be in a package, for the build's check (here or on
+    # another machine, which has no private overlay).
+    local words
+    words=$(tools/dev/private-words.py --require --pattern) || return 2
+    printf 'CALZERO_PRIVATE_PATTERN=%s\n' "$words"
     # From the signing environment only the repository key: the rpm is
     # signed in the build; SHA256SUMS is signed when it is published.
     # shellcheck disable=SC2016 # the inner shell expands them, not this one
@@ -137,7 +143,7 @@ while IFS='=' read -r name value; do
     [[ -n $name ]] || continue
     export "$name=$value"
     names+=(--env "$name")
-done <<<"$vars"
+done < <(printf '%s\n' "$vars")
 if [[ -z ${CALZERO_GOOGLE_CLIENT_ID:-} || -z ${CALZERO_GOOGLE_CLIENT_SECRET:-} ]]; then
     echo "package-public: the release environment has no Google OAuth client" >&2
     exit 1
@@ -218,6 +224,8 @@ for arch in "${archs[@]}"; do
         echo "package-public: the $arch tar.gz does not carry the release client" >&2
         exit 1
     }
+    # The other packages are made of the same files.
+    "$repo/tools/dev/private-words.py" --require "calzero-$version-linux-$arch.tar.gz"
 done
 
 sha256sum -- *.deb *.rpm *.pkg.tar.zst *.tar.gz >SHA256SUMS-linux

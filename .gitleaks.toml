@@ -5,8 +5,9 @@
 useDefault = true
 
 # A Google OAuth client secret. No OAuth client lives in the source, not
-# even calzero's own Desktop client: builds take them from the environment
-# (tools/dev/with-oauth.sh; docs/development.md).
+# even calzero's own Desktop client: the official packages take it from
+# their environment, everybody else's is in their keyring
+# (docs/development.md).
 [[rules]]
 id = "google-oauth-client-secret"
 description = "Google OAuth client secret"

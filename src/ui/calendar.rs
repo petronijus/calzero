@@ -1,7 +1,7 @@
 //! The calendar window's root view: the period on screen, its data, the
 //! poller's state, the sidebar, and the actions that move through time.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -145,6 +145,15 @@ pub struct CalendarView {
     pub(super) sign_in_seq: u64,
     pub(super) signing_out: Option<Task<()>>,
     pub(super) account_ops: Rc<dyn AccountOps>,
+    /// The user's own OAuth clients changed and the accounts are still
+    /// connected with the ones before.
+    pub(super) clients_stale: bool,
+    pub(super) unread: super::accounts::Unread,
+    /// The keyring is being read to connect accounts again.
+    pub(super) connecting: bool,
+    /// Accounts signed in since that began: it may have read what was
+    /// there before.
+    pub(super) signed_in_since: Vec<String>,
     /// Connecting a Microsoft account and making Teams meetings with it.
     pub(super) ms_ops: Rc<dyn MsOps>,
     /// The connected Microsoft account (Teams conferencing), if any.
@@ -304,6 +313,8 @@ pub(super) struct Status {
     /// The client each account last signed in with, where the store
     /// knows it (see `Store::account_clients`).
     pub account_clients: HashMap<String, AccountClient>,
+    /// The accounts the poller has a token and a client for.
+    pub connected: HashSet<String>,
     pub accounts: BTreeMap<String, AccountState>,
     /// Accounts that could not be polled at start, by account (`None`:
     /// all of them); cleared when the account signs in.
@@ -521,6 +532,10 @@ impl CalendarView {
             sign_in_seq: 0,
             signing_out: None,
             account_ops: Rc::new(GoogleAccounts),
+            clients_stale: false,
+            unread: Default::default(),
+            connecting: false,
+            signed_in_since: Vec::new(),
             ms_ops: Rc::new(MicrosoftConferencing),
             microsoft: None,
             calls: Default::default(),
@@ -702,21 +717,7 @@ impl CalendarView {
             }
             let (unpolled, added) = adding.await;
             let _ = this.update(cx, |v, cx| {
-                for a in added {
-                    v.start_lookups(a.email, a.client, a.refresh, cx);
-                }
-                for u in unpolled {
-                    match u.account {
-                        Some(a) if u.needs_sign_in => {
-                            v.status.accounts.insert(a, AccountState::NeedsSignIn);
-                        }
-                        account => {
-                            v.status.problems.insert(account, u.problem);
-                        }
-                    }
-                }
-                v.status.accounts_ready = true;
-                cx.notify();
+                v.accounts_connected(unpolled, added, cx);
             });
             while let Ok(update) = updates.recv().await {
                 if this.update(cx, |v, cx| v.on_update(update, cx)).is_err() {
@@ -762,6 +763,17 @@ impl CalendarView {
             }
             Update::Account { account, state } => {
                 self.status.accounts.insert(account, state);
+            }
+            Update::TokenWorked { account, refresh } => {
+                // Not noted now, the next start finds out again.
+                let noting = self.account_ops.note_issuer(account, refresh);
+                cx.background_executor()
+                    .spawn(async move {
+                        if let Err(e) = noting.await {
+                            eprintln!("calzero: an account's OAuth client was not noted: {e}");
+                        }
+                    })
+                    .detach();
             }
             Update::Forgotten { account, result } => self.forgotten(account, result, cx),
             Update::Written { request, result } => self.written(request, result, cx),
@@ -841,6 +853,7 @@ impl CalendarView {
         if day != self.today || self.invites_due() {
             self.refresh_invites(false, cx);
         }
+        self.catch_up_with_clients(cx);
         // The store did not read: nothing else may ask for it soon.
         if self.load_failed && self.loading.is_none() {
             self.reload(cx);

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::auth::{self, AccessToken};
 use crate::google::{Outgoing, Response, RetryPolicy, test_token};
+use crate::secrets::RefreshToken;
 
 pub(super) const ACCOUNT: &str = "alex@example.com";
 pub(super) const HOLIDAYS: &str = "cs.czech#holiday@group.v.calendar.google.com";
@@ -110,6 +111,7 @@ impl Transport for Arc<FakeGoogle> {
 pub(super) struct FakeCredentials {
     pub(super) refreshes: usize,
     pub(super) revoked: bool,
+    pub(super) unnoted: Option<RefreshToken>,
 }
 
 impl Credentials for FakeCredentials {
@@ -121,6 +123,10 @@ impl Credentials for FakeCredentials {
             self.refreshes += 1;
         }
         Ok(test_token(&format!("t{}", self.refreshes)))
+    }
+
+    fn unnoted(&self) -> Option<RefreshToken> {
+        self.unnoted.clone()
     }
 }
 

@@ -1,4 +1,5 @@
-//! OAuth refresh tokens in the system keyring: the Secret Service on Linux
+//! OAuth refresh tokens, and the user's own OAuth clients
+//! ([`crate::clients`]), in the system keyring: the Secret Service on Linux
 //! (gnome-keyring, KeePassXC, KWallet's compatibility layer — whatever owns
 //! `org.freedesktop.secrets` on the desktop) and the login Keychain on macOS.
 //!
@@ -11,6 +12,8 @@
 
 use std::fmt;
 
+use sha2::{Digest, Sha256};
+
 /// The attributes that identify calzero' items. `application` keeps them
 /// apart from every other app's secrets; `kind` tells a Google calendar
 /// account's refresh token apart from the Microsoft identity used for Teams
@@ -18,19 +21,65 @@ use std::fmt;
 const APPLICATION: &str = "calzero";
 const KIND_GOOGLE: &str = "google-refresh-token";
 const KIND_MICROSOFT: &str = "microsoft-refresh-token";
+/// Which OAuth client got a Google account's token: an item of its own, so
+/// an older calzero still reads the token.
+const KIND_ISSUER: &str = "google-token-client";
+/// The user's own OAuth clients: one item, not an account's.
+const KIND_CLIENTS: &str = "oauth-clients";
+const CLIENTS: &str = "own";
 
 /// An OAuth refresh token. `Debug` and `Display` never print it.
 #[derive(Clone, PartialEq, Eq)]
-pub struct RefreshToken(String);
+pub struct RefreshToken {
+    token: String,
+    client_id: Option<String>,
+}
 
 impl RefreshToken {
     pub fn new(token: impl Into<String>) -> Self {
-        Self(token.into())
+        Self {
+            token: token.into(),
+            client_id: None,
+        }
+    }
+
+    /// The same token, got by the OAuth client `client_id`.
+    pub fn issued_to(self, client_id: impl Into<String>) -> Self {
+        Self {
+            client_id: Some(client_id.into()),
+            ..self
+        }
     }
 
     /// The token itself, for the token endpoint request only.
     pub fn expose(&self) -> &str {
-        &self.0
+        &self.token
+    }
+
+    /// The OAuth client that got it, the only one it works with. `None`
+    /// when nobody noted it (a token an older calzero stored).
+    pub fn client_id(&self) -> Option<&str> {
+        self.client_id.as_deref()
+    }
+
+    /// What the keyring keeps beside the token: its client and which token
+    /// that was, so it says nothing about one stored later.
+    fn issuer(&self) -> Option<String> {
+        let id = self.client_id()?;
+        Some(format!("{id}\n{}", self.fingerprint()))
+    }
+
+    /// With its client, when `issuer` is about this very token.
+    fn with_issuer(self, issuer: Option<&str>) -> Self {
+        match issuer.and_then(|i| i.split_once('\n')) {
+            Some((id, of)) if of == self.fingerprint() => self.issued_to(id),
+            _ => self,
+        }
+    }
+
+    fn fingerprint(&self) -> String {
+        let digest = Sha256::digest(self.token.as_bytes());
+        digest.iter().map(|b| format!("{b:02x}")).collect()
     }
 }
 
@@ -53,12 +102,20 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Keyring(e) => write!(f, "keyring: {e}"),
-            Error::Corrupt => f.write_str("keyring item is not a calzero token"),
+            Error::Corrupt => f.write_str("the keyring item was not written by calzero"),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    /// Whether asking again by itself makes sense: not after the user
+    /// dismissed the keyring's prompt, which would only come up again.
+    pub fn may_pass(&self) -> bool {
+        matches!(self, Error::Keyring(e) if !backend::dismissed(e))
+    }
+}
 
 impl From<backend::Error> for Error {
     fn from(e: backend::Error) -> Self {
@@ -81,13 +138,37 @@ impl TokenStore {
     }
 
     /// Stores or replaces the refresh token for `account` (the Google
-    /// account's e-mail address).
+    /// account's e-mail address), and which client got it. Without the
+    /// latter the token is still good, so that alone is no failure.
     pub async fn store(&self, account: &str, token: &RefreshToken) -> Result<(), Error> {
         let _one = ONE_AT_A_TIME.lock().await;
-        Ok(self
-            .keyring
+        self.keyring
             .store(APPLICATION, KIND_GOOGLE, account, token.expose())
-            .await?)
+            .await?;
+        if let Err(e) = self.store_issuer(account, token).await {
+            eprintln!("calzero: the OAuth client of {account}'s token was not noted: {e}");
+        }
+        Ok(())
+    }
+
+    async fn store_issuer(&self, account: &str, token: &RefreshToken) -> Result<(), Error> {
+        if let Some(issuer) = token.issuer() {
+            self.keyring
+                .store(APPLICATION, KIND_ISSUER, account, &issuer)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Notes which client got `account`'s token (`token` says it), unless
+    /// another one was stored since.
+    pub async fn note_issuer(&self, account: &str, token: &RefreshToken) -> Result<(), Error> {
+        let _one = ONE_AT_A_TIME.lock().await;
+        let stored = self.keyring.load(APPLICATION, KIND_GOOGLE, account).await?;
+        if stored.as_deref() == Some(token.expose().as_bytes()) {
+            self.store_issuer(account, token).await?;
+        }
+        Ok(())
     }
 
     /// The refresh token for `account`, if one is stored. A token the app
@@ -101,7 +182,9 @@ impl TokenStore {
             if let Err(e) = self.keyring.delete(FORMER, KIND_GOOGLE, account).await {
                 eprintln!("calzero: the former chronos keyring item for {account} stays: {e}");
             }
-            return Ok(Some(token_of(secret)?));
+            let issuer = self.keyring.load(APPLICATION, KIND_ISSUER, account).await?;
+            let issuer = issuer.and_then(|i| String::from_utf8(i).ok());
+            return Ok(Some(token_of(secret)?.with_issuer(issuer.as_deref())));
         }
         let Some(secret) = self.keyring.load(FORMER, KIND_GOOGLE, account).await? else {
             return Ok(None);
@@ -124,6 +207,11 @@ impl TokenStore {
         self.keyring
             .delete(APPLICATION, KIND_GOOGLE, account)
             .await?;
+        // The token is gone, so the sign-out has worked: a note that stays
+        // is about that token alone and says nothing of a later one.
+        if let Err(e) = self.keyring.delete(APPLICATION, KIND_ISSUER, account).await {
+            eprintln!("calzero: the note on {account}'s OAuth client stays: {e}");
+        }
         Ok(self.keyring.delete(FORMER, KIND_GOOGLE, account).await?)
     }
 
@@ -150,6 +238,35 @@ impl TokenStore {
             Some(secret) => Ok(Some(token_of(secret)?)),
             None => Ok(None),
         }
+    }
+
+    /// Keeps the user's own OAuth clients (`NAME=value` lines), in place
+    /// of the ones there.
+    pub async fn store_clients(&self, lines: &str) -> Result<(), Error> {
+        let _one = ONE_AT_A_TIME.lock().await;
+        Ok(self
+            .keyring
+            .store(APPLICATION, KIND_CLIENTS, CLIENTS, lines)
+            .await?)
+    }
+
+    /// The user's own OAuth clients, if any were kept.
+    pub async fn load_clients(&self) -> Result<Option<String>, Error> {
+        let _one = ONE_AT_A_TIME.lock().await;
+        self.keyring
+            .load(APPLICATION, KIND_CLIENTS, CLIENTS)
+            .await?
+            .map(|kept| String::from_utf8(kept).map_err(|_| Error::Corrupt))
+            .transpose()
+    }
+
+    /// Removes the user's own OAuth clients. Removing none is not an error.
+    pub async fn delete_clients(&self) -> Result<(), Error> {
+        let _one = ONE_AT_A_TIME.lock().await;
+        Ok(self
+            .keyring
+            .delete(APPLICATION, KIND_CLIENTS, CLIENTS)
+            .await?)
     }
 
     /// Removes the Microsoft refresh token for `account` (disconnecting the
@@ -200,12 +317,16 @@ mod backend {
 
     /// The label the keyring UI (Seahorse, KeePassXC) shows for the item.
     fn label(kind: &str, account: &str) -> String {
-        let provider = if kind == super::KIND_MICROSOFT {
-            "Microsoft"
-        } else {
-            "Google"
-        };
-        format!("calzero: {provider} refresh token for {account}")
+        match kind {
+            super::KIND_CLIENTS => "calzero: your own OAuth clients".to_owned(),
+            super::KIND_ISSUER => format!("calzero: OAuth client of {account}'s Google token"),
+            super::KIND_MICROSOFT => format!("calzero: Microsoft refresh token for {account}"),
+            _ => format!("calzero: Google refresh token for {account}"),
+        }
+    }
+
+    pub fn dismissed(e: &Error) -> bool {
+        matches!(e, Error::DBus(oo7::dbus::Error::Dismissed))
     }
 
     pub struct Keyring(oo7::Keyring);
@@ -267,6 +388,13 @@ mod backend {
 
     /// `errSecItemNotFound`.
     const NOT_FOUND: i32 = -25300;
+    /// `errSecUserCanceled` and `errSecAuthFailed`: the user closed the
+    /// Keychain's question, or denied it.
+    const REFUSED: [i32; 2] = [-128, -25293];
+
+    pub fn dismissed(e: &Error) -> bool {
+        REFUSED.contains(&e.code())
+    }
 
     pub(super) fn keychain_account(kind: &str, account: &str) -> String {
         format!("{kind}:{account}")
@@ -320,6 +448,19 @@ mod tests {
         let token = RefreshToken::new("1//0secret-refresh-token");
         let shown = format!("{token:?} {:?}", Some(token.clone()));
         assert!(!shown.contains("secret"), "{shown}");
+    }
+
+    #[test]
+    fn a_tokens_client_is_known_only_for_that_token() {
+        let token = RefreshToken::new("1//0first").issued_to("some-client");
+        let noted = token.issuer().unwrap();
+        assert!(!noted.contains("first"), "nothing of the token itself");
+        let read = |t: &str, noted| RefreshToken::new(t).with_issuer(noted);
+        assert_eq!(read("1//0first", Some(&noted)), token);
+        // Stored since by a calzero that notes no client, or never noted.
+        assert_eq!(read("1//0second", Some(&noted)).client_id(), None);
+        assert_eq!(read("1//0first", None).client_id(), None);
+        assert_eq!(RefreshToken::new("1//0first").issuer(), None);
     }
 
     #[cfg(not(target_os = "macos"))]
