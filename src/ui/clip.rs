@@ -17,6 +17,7 @@ use calzero::view::edit;
 use calzero::view::occurrence::Occurrence;
 use calzero::view::selection::EventKey;
 use gpui_kit::*;
+use jiff::civil::Date;
 use serde_json::{Value, json};
 
 use super::calendar::CalendarView;
@@ -113,15 +114,39 @@ impl CalendarView {
         self.delete_selected(false, window, cx);
     }
 
+    /// The day view, a week or a few days: not the month, nor the agenda.
+    pub(super) fn shows_hours(&self) -> bool {
+        !self.agenda && self.period.kind().is_time_grid()
+    }
+
+    /// The day and exact minute under the mouse, if they are in sight: on
+    /// the hours, or, for the day of an all-day event, above them too.
+    fn pointed_at(&self, all_day: bool) -> Option<(Date, f64)> {
+        let at = self.cursor.filter(|_| self.shows_hours())?;
+        let mut sight = self.scroll.bounds();
+        if all_day {
+            let bottom = sight.bottom();
+            sight.origin.y = self.days_top();
+            sight.size.height = bottom - sight.origin.y;
+        }
+        self.minute_at_point(at).filter(|_| sight.contains(&at))
+    }
+
     /// `Ctrl+V`: copies of the kept events, the earliest at the time
     /// under the mouse (its day for all-day events).
     pub(super) fn paste(&mut self, cx: &mut Context<Self>) {
-        let Some((day, minute)) = self.cursor else {
-            self.status.notice = Some("Point at the time to paste at".into());
+        let first = self.clipboard.iter().min_by_key(|o| o.start(&self.zone));
+        let all_day = first.is_some_and(|o| matches!(o.time, EventTime::AllDay { .. }));
+        let Some((day, minute)) = self.pointed_at(all_day) else {
+            self.status.notice = Some(if self.shows_hours() {
+                "Point at the time to paste at".into()
+            } else {
+                "Paste in a view with hours, at the time under the mouse".into()
+            });
             cx.notify();
             return;
         };
-        let Some(first) = self.clipboard.iter().min_by_key(|o| o.start(&self.zone)) else {
+        let Some(first) = first else {
             return;
         };
         let slot = (minute as i64).div_euclid(calzero::view::create::SNAP_MINUTES)

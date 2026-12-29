@@ -96,6 +96,7 @@ actions!(
         ZoomHoursIn,
         ZoomHoursOut,
         ResetHourZoom,
+        FitDay,
         CycleAllDayLane,
         ToggleSidebar,
         TogglePanelDock,
@@ -379,9 +380,10 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-right", NextPeriod, grid),
         KeyBinding::new("shift-left", PreviousPeriod, grid),
         KeyBinding::new("ctrl-r", Refresh, None),
-        // Shift+Ctrl+. / , / 0. GPUI may report the shifted character
+        // Shift+Ctrl+. / , / 0 / 9. GPUI may report the shifted character
         // instead of shift plus the key, so every spelling is bound: US
-        // (`>`, `<`, `)`) and Czech QWERTY (`:`, `?`; its Shift+é is 0).
+        // (`>`, `<`, `)`, `(`) and Czech QWERTY (`:`, `?`; its Shift+é is 0,
+        // Shift+í 9).
         KeyBinding::new("ctrl-shift-.", ZoomHoursIn, grid),
         KeyBinding::new("ctrl->", ZoomHoursIn, grid),
         KeyBinding::new("ctrl-:", ZoomHoursIn, grid),
@@ -390,6 +392,8 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-?", ZoomHoursOut, grid),
         KeyBinding::new("ctrl-shift-0", ResetHourZoom, grid),
         KeyBinding::new("ctrl-)", ResetHourZoom, grid),
+        KeyBinding::new("ctrl-shift-9", FitDay, grid),
+        KeyBinding::new("ctrl-(", FitDay, grid),
         KeyBinding::new("ctrl-shift-a", CycleAllDayLane, grid),
         KeyBinding::new("ctrl-shift-d", ToggleDeclined, grid_or_list),
         KeyBinding::new("ctrl-shift-e", ToggleWeekends, grid_or_list),
@@ -895,6 +899,17 @@ pub fn run() -> i32 {
                     let quits = closing.update(cx, |v, cx| v.may_quit("Closing", cx));
                     quits.unwrap_or(true)
                 });
+                // Holds the view past its window, which may close first.
+                let ending = view.clone();
+                cx.on_app_quit(move |cx| {
+                    let kept = ending.update(cx, |v, cx| v.keep_prefs(cx));
+                    async move {
+                        if let Some(kept) = kept {
+                            kept.await;
+                        }
+                    }
+                })
+                .detach();
                 view
             });
             // The window opens asynchronously; requests that came first wait

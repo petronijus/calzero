@@ -340,7 +340,9 @@ The two things that can sink the project are checked before anything else.
   collapsible (`Shift+Mod+A`); multi-day spans; overlap layout; one block
   for the same event on several calendars (same iCalUID).
   `src/view/density.rs`, `src/view/occurrence.rs` (2026-11-15): zoom steps
-  of 4–24 hours per screen, the top hour kept; the all-day lane shows
+  of 4–24 hours per screen, the top hour kept (since 2026-12-29 any height
+  between, by a pinch or Ctrl + wheel around the mouse, and the widest is
+  the whole day fitted below the lane, `Shift+Ctrl+9`); the all-day lane shows
   three rows with "+N" per day (click: every row), `Shift+Ctrl+A` cycles
   capped → every row → collapsed (a count per day) → capped; hours and
   collapse are stored in the store's new `settings` table (schema 2).

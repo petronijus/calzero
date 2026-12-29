@@ -64,7 +64,7 @@ in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/PLAN.md`](docs/PLAN.md).
 
 | Area | What you get |
 |---|---|
-| 🗓 **Views** | day, 2–9 days, week, month and an agenda list; hour zoom, hidden weekends and declined events |
+| 🗓 **Views** | day, 2–9 days, week, month and an agenda list; hours zoomed by a pinch or Ctrl + wheel up to the whole day; hidden weekends and declined events |
 | 👥 **Accounts** | several Google accounts side by side, personal and Workspace, added and removed in the app (`A`) |
 | 🔄 **Sync** | incremental per calendar (`syncToken`), again at once on wake and when the network returns |
 | ✍️ **Create and edit** | click, drag or `C`; every field from the keyboard (`E` chords), days from a calendar, an emoji for the title; drag to move and resize with snapping |
@@ -101,6 +101,7 @@ action by name, and the full keymap is `key_bindings` in
 |---|---|
 | `D` `W` `M` · `2`–`9` | day, week, month · that many days |
 | `T` · `Shift+←` `Shift+→` · `.` | today · previous, next period · go to a date |
+| `Ctrl+Shift+.` `Ctrl+Shift+,` · `Ctrl+Shift+0` · `Ctrl+Shift+9` | taller, shorter hours · the usual height · the whole day |
 | `C` · `Q` | create an event · quick add in one line |
 | `N` `B` · `Enter` | next, previous event · open it |
 | `E T` `E U` `E S` `E D` `E R` | edit the title, its emoji, start, day, repeat (and more `E` chords) |

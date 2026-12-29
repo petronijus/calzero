@@ -4,9 +4,10 @@
 //! The period before and the period after are laid out beside the shown
 //! one, in one strip that the pan shifts sideways (`calzero::view::pan`).
 
-use calzero::event::{EventTime, Status as EventStatus};
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
+use calzero::event::{EventTime, Status as EventStatus};
 use calzero::view::density::{LANE_ROWS, Lane};
 use calzero::view::grid::{
     Bar, TimedBlock, bars_first, bars_per_column, in_all_day_lane, lane_fit, nested_columns,
@@ -42,39 +43,10 @@ pub fn render(
     cx: &mut Context<CalendarView>,
 ) -> impl IntoElement {
     let p = palette();
-    let size = window.viewport_size();
     let period_px = view.period_px(window);
     // Columns per period: its shown days (the same number for each).
     let n = view.period.days().len().max(1);
     let col_w = period_px / n as f32;
-    let hour_px = view
-        .prefs
-        .density
-        .hour_px(f32::from(size.height) - style::TOOLBAR_PX - style::DAY_HEADER_PX);
-
-    // The window resized or the zoom changed: keep the same hour on top.
-    let offset = view.scroll.offset();
-    if view.last_hour_px > 0.0 && view.last_hour_px != hour_px {
-        let y = f32::from(offset.y) * hour_px / view.last_hour_px;
-        view.scroll.set_offset(point(offset.x, px(y)));
-    }
-    view.last_hour_px = hour_px;
-    // Re-applied on every frame while the window settles (a tiling window
-    // manager resizes it right after it opens), never after.
-    if let Some(since) = view.scroll_pending {
-        if since.elapsed() >= SCROLL_SETTLE {
-            view.scroll_pending = None;
-        } else {
-            let hour = if view.period.contains(view.today) {
-                let now = view.now.to_zoned(view.zone.clone());
-                (f32::from(now.hour()) - 2.0).max(0.0)
-            } else {
-                style::FIRST_HOUR
-            };
-            view.scroll.set_offset(point(px(0.0), px(-hour * hour_px)));
-        }
-    }
-
     let periods = [view.period.prev(), view.period, view.period.next()];
     let days: Vec<Date> = periods.iter().flat_map(|q| q.days()).collect();
     // On whole pixels, like the column edges (`column_edge`).
@@ -92,24 +64,6 @@ pub fn render(
         .retain(|d, _| days.iter().zip(&seen).any(|(day, s)| *s && day == d));
     let shown = view.drawn_items();
     let items: &[Occurrence] = &shown;
-    let min_span = (style::MIN_BLOCK_PX / hour_px * 60.0).ceil() as i64;
-    // An event that starts once a longer one's title can be read is drawn
-    // over it, indented (as the old app does); sooner, they share the
-    // width.
-    let readable = ((style::LINE_PX + 4.0) / hour_px * 60.0).ceil() as i64;
-    let seen_days: Vec<Date> = days
-        .iter()
-        .zip(&seen)
-        .filter_map(|(d, s)| s.then_some(*d))
-        .collect();
-    let columns = nested_columns(
-        items,
-        &seen_days,
-        &view.zone,
-        min_span,
-        readable,
-        style::CASCADE_INDENT_PX / col_w.max(1.0),
-    );
     let peek = view.lane_peek_shown(cx);
     if view.lane_peek_moves(cx) {
         window.request_animation_frame();
@@ -151,6 +105,49 @@ pub fn render(
     let height = |lines: usize| (lines + ghost_line).max(1) as f32 * style::ROW_PX + 4.0;
     let base_h = height(base_lines);
     let lane_h = base_h + (height(lane_lines) - base_h) * peek;
+
+    // Fitting the hours scrolls them, so what is drawn is let go for it; a
+    // list made for this frame (a drag, a new event) is kept.
+    let made = match shown {
+        Cow::Owned(items) => Some(items),
+        Cow::Borrowed(_) => None,
+    };
+    let hour_px = view.fit_hours(base_h, window, cx);
+    // Re-applied on every frame while the window settles (a tiling window
+    // manager resizes it right after it opens), never after.
+    if let Some(since) = view.scroll_pending {
+        if since.elapsed() >= SCROLL_SETTLE {
+            view.scroll_pending = None;
+        } else {
+            let hour = if view.period.contains(view.today) {
+                let now = view.now.to_zoned(view.zone.clone());
+                (f32::from(now.hour()) - 2.0).max(0.0)
+            } else {
+                style::FIRST_HOUR
+            };
+            view.scroll.set_offset(point(px(0.0), px(-hour * hour_px)));
+        }
+    }
+    let shown = made.map_or_else(|| view.drawn_items(), Cow::Owned);
+    let items: &[Occurrence] = &shown;
+    let min_span = (style::MIN_BLOCK_PX / hour_px * 60.0).ceil() as i64;
+    // An event that starts once a longer one's title can be read is drawn
+    // over it, indented (as the old app does); sooner, they share the
+    // width.
+    let readable = ((style::LINE_PX + 4.0) / hour_px * 60.0).ceil() as i64;
+    let seen_days: Vec<Date> = days
+        .iter()
+        .zip(&seen)
+        .filter_map(|(d, s)| s.then_some(*d))
+        .collect();
+    let columns = nested_columns(
+        items,
+        &seen_days,
+        &view.zone,
+        min_span,
+        readable,
+        style::CASCADE_INDENT_PX / col_w.max(1.0),
+    );
     let c = Ctx {
         view,
         items,
@@ -425,6 +422,7 @@ pub fn render(
         .min_h_0()
         .on_scroll(cx.listener(|v, e: &ScrollEvent, w, cx| v.on_scroll(e, w, cx)))
         .relative()
+        .child(super::wheel::zoom_layer(cx))
         .child(header)
         .child(div().flex_none().h(px(base_h)))
         .child(body)

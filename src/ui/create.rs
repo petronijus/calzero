@@ -973,6 +973,28 @@ impl CalendarView {
         self.minute_under(day, position)
     }
 
+    /// The mouse moved with the left button held: what it drags follows.
+    pub(super) fn drag_to(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.event_drag.is_some() {
+            self.event_drag_to(e, cx);
+        } else if self.box_drag.is_some()
+            || matches!(self.create_drag, Some(CreateDrag::Timed { .. }))
+        {
+            self.grid_drag(e, cx);
+        }
+    }
+
+    /// The hours moved under a mouse held still: what it drags goes where
+    /// the mouse now is.
+    pub(super) fn drag_in_place(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let still = MouseMoveEvent {
+            position: window.mouse_position(),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: window.modifiers(),
+        };
+        self.drag_to(&still, cx);
+    }
+
     /// The pressed mouse moved anywhere in the window (over events too):
     /// the new event or the box follows it, once it moved a few pixels
     /// (less is still a click).

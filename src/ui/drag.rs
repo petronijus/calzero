@@ -35,6 +35,8 @@ pub struct EventDrag {
     pub snap: Snap,
     /// Started with `Alt`: copies, not a move.
     pub copies: bool,
+    /// `Ctrl` is held to zoom the hours, not to change the event at once.
+    ctrl_zoomed: bool,
 }
 
 impl CalendarView {
@@ -58,6 +60,7 @@ impl CalendarView {
             moved: false,
             snap: Snap::from_modifiers(e.modifiers.alt && e.modifiers.control, false),
             copies: e.modifiers.alt && !e.modifiers.control,
+            ctrl_zoomed: false,
         });
     }
 
@@ -72,6 +75,7 @@ impl CalendarView {
         let before = (drag.to, drag.moved, drag.snap);
         drag.to = at;
         let (alt, control) = (e.modifiers.alt, e.modifiers.control);
+        drag.ctrl_zoomed &= control;
         // `Alt` made this a copy at the press; it snaps to hours only in a
         // move.
         drag.snap = if drag.copies {
@@ -86,6 +90,14 @@ impl CalendarView {
         }
     }
 
+    /// The hours were zoomed with `Ctrl`: held on, it no longer means that
+    /// a drag in progress changes its event at once, asking nothing.
+    pub(super) fn ctrl_zooms(&mut self) {
+        if let Some(drag) = &mut self.event_drag {
+            drag.ctrl_zoomed = true;
+        }
+    }
+
     /// Where the drag in progress puts the events it carries (none until
     /// it is a drag).
     pub(super) fn drag_preview(&self, items: &[Occurrence]) -> Vec<(EventKey, EventTime)> {
@@ -97,7 +109,7 @@ impl CalendarView {
 
     /// The button went up: a drag sends its change (or makes its copies);
     /// a click on an event's body opens its panel beside it (as the old
-    /// app does). `Ctrl` held: at once, nobody told.
+    /// app does). `Ctrl` held: at once, nobody told, unless it zoomed.
     pub(super) fn event_drag_release(
         &mut self,
         instant: bool,
@@ -127,7 +139,7 @@ impl CalendarView {
         if drag.copies {
             self.duplicate_to(moves, cx);
         } else {
-            self.change_times(moves, instant, window, cx);
+            self.change_times(moves, instant && !drag.ctrl_zoomed, window, cx);
         }
         cx.notify();
     }

@@ -12,7 +12,7 @@ use calzero::sync::poller::Update;
 use calzero::sync::schedule::{AccountState, Activity, PollConfig, Target};
 use calzero::view::accounts::AccountsDialog;
 use calzero::view::color::{next_in_palette, previous_in_palette};
-use calzero::view::density::Lane;
+use calzero::view::density::{Density, Lane};
 use calzero::view::emoji::Step;
 use calzero::view::goto;
 use calzero::view::list::{move_within_account, step_selection};
@@ -98,6 +98,7 @@ pub struct CalendarView {
     /// What the arrows still have to scroll the hours.
     pub(super) hours_glide: calzero::view::glide::Glide,
     pub(super) wheel: super::wheel::Wheel,
+    pub(super) hour_zoom: super::wheel::HourZoom,
     /// Since when the time grid wants to scroll to the morning (or to two
     /// hours before now): re-applied while the window settles, for at most
     /// [`SCROLL_SETTLE`].
@@ -283,8 +284,9 @@ pub struct CalendarView {
     pub(super) outside_writes: std::collections::HashSet<u64>,
     /// The events `Ctrl+C`/`Ctrl+X` kept (`clip.rs`).
     pub(super) clipboard: Vec<calzero::view::occurrence::Occurrence>,
-    /// The day and exact minute under the mouse on the grid, for `Ctrl+V`.
-    pub(super) cursor: Option<(Date, f64)>,
+    /// Where the mouse is, unless on the event's panel, for `Ctrl+V`: the
+    /// time there changes as the hours scroll and zoom under it.
+    pub(super) cursor: Option<Point<Pixels>>,
     pub(super) _series_tasks: Vec<Task<()>>,
     /// Where each day column was last drawn, to read a click's time.
     pub(super) column_bounds:
@@ -507,6 +509,7 @@ impl CalendarView {
             lane_peek: Default::default(),
             hours_glide: Default::default(),
             wheel: Default::default(),
+            hour_zoom: Default::default(),
             scroll_pending: Some(Instant::now()),
             last_hour_px: 0.0,
             last_period_px: 0.0,
@@ -977,21 +980,19 @@ impl CalendarView {
     }
 
     fn zoom_in(&mut self, _: &ZoomHoursIn, _: &mut Window, cx: &mut Context<Self>) {
-        if self.prefs.density.zoom_in() {
-            self.prefs_changed(cx);
-        }
+        self.zoom_by_key(Density::zoom_in, cx);
     }
 
     fn zoom_out(&mut self, _: &ZoomHoursOut, _: &mut Window, cx: &mut Context<Self>) {
-        if self.prefs.density.zoom_out() {
-            self.prefs_changed(cx);
-        }
+        self.zoom_by_key(Density::zoom_out, cx);
     }
 
     fn reset_zoom(&mut self, _: &ResetHourZoom, _: &mut Window, cx: &mut Context<Self>) {
-        if self.prefs.density.reset_zoom() {
-            self.prefs_changed(cx);
-        }
+        self.zoom_by_key(|d, _| d.reset_zoom(), cx);
+    }
+
+    fn fit_day(&mut self, _: &FitDay, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_by_key(|d, _| d.show_day(), cx);
     }
 
     fn cycle_lane(&mut self, _: &CycleAllDayLane, _: &mut Window, cx: &mut Context<Self>) {
@@ -1722,7 +1723,11 @@ fn drag_watch(cx: &mut Context<CalendarView>) -> impl IntoElement {
                     return;
                 }
                 let _ = on_move.update(cx, |v, cx| {
-                    v.cursor = v.minute_at_point(e.position);
+                    // "Paste under the mouse" is picked in the menu with the
+                    // mouse too: under it stays what was there before.
+                    if v.commands_menu.is_none() {
+                        v.cursor = Some(e.position);
+                    }
                     if e.pressed_button.is_none() {
                         // The button went up outside the window.
                         if v.create_drag.take().is_some()
@@ -1731,14 +1736,8 @@ fn drag_watch(cx: &mut Context<CalendarView>) -> impl IntoElement {
                         {
                             cx.notify();
                         }
-                    } else if e.pressed_button == Some(MouseButton::Left) && v.event_drag.is_some()
-                    {
-                        v.event_drag_to(e, cx);
-                    } else if e.pressed_button == Some(MouseButton::Left)
-                        && (v.box_drag.is_some()
-                            || matches!(v.create_drag, Some(CreateDrag::Timed { .. })))
-                    {
-                        v.grid_drag(e, cx);
+                    } else if e.pressed_button == Some(MouseButton::Left) {
+                        v.drag_to(e, cx);
                     }
                 });
             });
@@ -1784,7 +1783,12 @@ impl CalendarView {
             window.request_animation_frame();
         }
         self.step_hours(window, cx);
+        self.step_hour_zoom(window, cx);
         let p = palette();
+        if !self.shows_hours() {
+            // Nothing is placed by columns that are no longer drawn.
+            self.column_bounds.borrow_mut().clear();
+        }
         let body = if self.agenda {
             super::agenda::render(self, cx).into_any_element()
         } else if self.period.kind().is_time_grid() {
@@ -1987,6 +1991,7 @@ impl CalendarView {
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::reset_zoom))
+            .on_action(cx.listener(Self::fit_day))
             .on_action(cx.listener(Self::cycle_lane))
             .on_action(cx.listener(Self::toggle_declined))
             .on_action(cx.listener(Self::toggle_weekends))

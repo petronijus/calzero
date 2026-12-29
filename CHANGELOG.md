@@ -10,10 +10,30 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Added
+
+- The hours of the day views stretch and shrink under your fingers: pinch on
+  a touchpad, or turn the wheel with Ctrl held (on macOS Cmd too). The time
+  under the mouse stays where it is, any height between four hours on the
+  screen and the whole day is possible, and calzero remembers it.
+- The whole day fits the window: zoom out all the way, or press
+  `Ctrl+Shift+9`. It keeps fitting when the window changes or a week has more
+  all-day events, and the hour labels thin out where they would touch.
+
 ### Changed
 
+- The widest zoom used to be 24 hours counted without the all-day events, so
+  the evening was cut off below the window; it is the whole day now.
 - Building the optimised calzero for arm64 takes under 5 GB of memory instead
   of more than 7, so it fits a machine with 8 GB.
+
+### Fixed
+
+- `Ctrl+V` pastes at the time under the mouse also when the hours scrolled or
+  zoomed under it since it last moved; it used to be the time from before.
+- `Ctrl+V` in the month or the agenda, or with the mouse on the toolbar, no
+  longer puts the copy at a time that is not in sight: it says where to point.
+- A preference changed right before calzero ends is stored before it does.
 
 ## [0.21.0] - 2026-12-29
 

@@ -75,7 +75,7 @@ impl Glide {
 }
 
 /// The lines GPUI reports for one notch of a wheel.
-const NOTCH_LINES: f32 = 3.0;
+pub const NOTCH_LINES: f32 = 3.0;
 /// A pause after which parts of a notch no longer count together.
 const FORGET_AFTER: Duration = Duration::from_millis(600);
 

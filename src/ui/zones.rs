@@ -399,6 +399,7 @@ pub fn gutter(view: &CalendarView, day: Date, hour_px: f32, grid_h: f32) -> Div 
             style::clock().of(&z),
         )
     });
+    let every = grid::hour_label_every(hour_px);
     div()
         .flex()
         .flex_none()
@@ -422,6 +423,9 @@ pub fn gutter(view: &CalendarView, day: Date, hour_px: f32, grid_h: f32) -> Div 
                         .enumerate()
                         .filter_map(move |(i, label)| {
                             let hour = i + 1;
+                            if !hour.is_multiple_of(every) {
+                                return None;
+                            }
                             if minute.is_some_and(|m| {
                                 grid::hour_label_under_now(hour, m, hour_px, style::NOW_BUBBLE_PX)
                             }) {

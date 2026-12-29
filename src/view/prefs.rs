@@ -747,6 +747,11 @@ mod tests {
     use jiff::civil::date;
     use std::collections::HashMap;
 
+    const ROOM: density::Room = density::Room {
+        screen: 960.0,
+        grid: 900.0,
+    };
+
     #[test]
     fn auto_meet_follows_the_account_kind() {
         assert!(AutoMeet::Every.adds(false) && AutoMeet::Every.adds(true));
@@ -782,13 +787,13 @@ mod tests {
             ..Prefs::default()
         };
         stored.hidden_days.toggle_weekends();
-        stored.density.zoom_out();
+        stored.density.zoom_out(ROOM);
         // Before the store opened, the user zoomed in and closed the sidebar.
         let mut now = before;
-        now.density.zoom_in();
+        now.density.zoom_in(ROOM);
         now.sidebar = false;
         let merged = Prefs::overlay(stored, before, now);
-        assert_eq!(merged.density.hours_per_screen(), 10);
+        assert_eq!(merged.density.zoom(), density::Zoom::Hours(10_000));
         assert!(!merged.sidebar);
         assert!(!merged.show_declined, "kept");
         assert_eq!(merged.hidden_days, stored.hidden_days, "kept");
@@ -848,7 +853,7 @@ mod tests {
             ..Prefs::default()
         };
         p.hidden_days.toggle_weekends();
-        p.density.zoom_in();
+        p.density.zoom_in(ROOM);
         let stored: HashMap<&str, String> = p.to_settings().into_iter().collect();
         assert_eq!(Prefs::load(|k| stored.get(k).cloned()), p);
 

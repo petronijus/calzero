@@ -7751,6 +7751,439 @@ fn without_motion_a_notch_jumps(cx: &mut TestAppContext) {
     assert_eq!(h.read(|v| v.pan.offset()), 0.0);
 }
 
+/// A pinch at `y` in the window: `deltas` one event each, between a start
+/// and an end.
+fn pinch(h: &mut Harness<'_>, y: f32, deltas: &[f32]) {
+    use gpui::TouchPhase::{Ended, Moved, Started};
+    let moves = deltas.iter().map(|d| (*d, Moved));
+    for (delta, phase) in std::iter::once((0.0, Started))
+        .chain(moves)
+        .chain([(0.0, Ended)])
+    {
+        h.cx.simulate_event(gpui::PinchEvent {
+            position: gpui::point(gpui::px(900.0), gpui::px(y)),
+            delta,
+            phase,
+            ..Default::default()
+        });
+    }
+    h.cx.run_until_parked();
+}
+
+/// The hour of the day at `y` in the window.
+fn hour_at(h: &mut Harness<'_>, y: f32) -> f32 {
+    h.read(|v| {
+        let top = f32::from(v.scroll.bounds().top() + v.scroll.offset().y);
+        (y - top) / v.last_hour_px
+    })
+}
+
+/// How far the hours can be scrolled; none when the whole day shows.
+fn hours_beyond(h: &mut Harness<'_>) -> f32 {
+    h.read(|v| f32::from(v.scroll.max_offset().y).abs())
+}
+
+/// The hours at noon in the middle, scrolled there by nobody else.
+fn at_noon(h: &mut Harness<'_>) {
+    h.cx.update(|window, cx| {
+        h.view.update(cx, |v, _| {
+            v.scroll_pending = None;
+            let y = -7.0 * v.last_hour_px;
+            v.scroll.set_offset(gpui::point(gpui::px(0.0), gpui::px(y)));
+        });
+        window.refresh();
+    });
+    h.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_pinch_stretches_the_hours_around_the_mouse_and_is_kept(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    at_noon(&mut h);
+    let (before, under) = (h.read(|v| v.last_hour_px), hour_at(&mut h, 500.0));
+    pinch(&mut h, 500.0, &[0.05; 6]);
+    let after = h.read(|v| v.last_hour_px);
+    // macOS tells each event's growth, the others the fingers' scale.
+    let grown = if cfg!(target_os = "macos") {
+        1.05f32.powi(6)
+    } else {
+        1.3
+    };
+    let want = before * grown;
+    assert!((after - want).abs() < 0.5, "{after}, not {want}");
+    let now = hour_at(&mut h, 500.0);
+    assert!((now - under).abs() < 0.02, "{under} went to {now}");
+    // Let go, it is stored; nothing else waits for it.
+    let kept = h.setting("view.hours_per_screen").expect("stored");
+    let hours: f32 = kept.parse().expect("hours");
+    assert!((hours - 12.0 / grown).abs() < 0.02, "{kept}");
+    // Over the month there are no hours to zoom.
+    h.keys("m");
+    pinch(&mut h, 500.0, &[0.2]);
+    assert_eq!(h.setting("view.hours_per_screen"), Some(kept));
+}
+
+#[gpui::test]
+fn pinched_together_the_whole_day_fits_and_stays_fitted(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    at_noon(&mut h);
+    assert!(hours_beyond(&mut h) > 100.0);
+    pinch(&mut h, 500.0, &[-0.3; 8]);
+    assert_eq!(h.setting("view.hours_per_screen").as_deref(), Some("day"));
+    assert!(hours_beyond(&mut h) < 0.5);
+    let tall = h.read(|v| v.last_hour_px);
+    // A lower window, a week with another all-day lane, a bar on top.
+    h.cx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(700.0)));
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.last_hour_px) < tall);
+    assert!(hours_beyond(&mut h) < 0.5);
+    h.keys("shift-right");
+    assert!(hours_beyond(&mut h) < 0.5);
+    h.keys("shift-left ctrl-shift-a");
+    assert!(hours_beyond(&mut h) < 0.5);
+    let without = h.read(|v| v.last_hour_px);
+    offer_update(&mut h, calzero::update::Package::Apt { repo: true });
+    assert!(h.read(|v| v.last_hour_px) < without, "the bar takes room");
+    assert!(hours_beyond(&mut h) < 0.5);
+    // Back to the usual height by its key, and to the day by its own.
+    h.keys("ctrl-shift-0");
+    assert!(hours_beyond(&mut h) > 100.0);
+    h.keys("ctrl-shift-9");
+    assert!(hours_beyond(&mut h) < 0.5);
+}
+
+#[gpui::test]
+fn the_wheel_with_ctrl_zooms_and_without_it_scrolls(cx: &mut TestAppContext) {
+    let mut h = open_moving(cx);
+    at_noon(&mut h);
+    let at = gpui::point(gpui::px(900.0), gpui::px(500.0));
+    let ctrl = |h: &mut Harness<'_>, y: f32| {
+        h.cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0 * y)),
+            modifiers: gpui::Modifiers::control(),
+            ..Default::default()
+        });
+    };
+    let (before, under) = (h.read(|v| v.last_hour_px), hour_at(&mut h, 500.0));
+    ctrl(&mut h, 1.0);
+    assert!(h.read(|v| v.last_hour_px) < before * 1.1, "no jump");
+    hours_by_frame(&mut h);
+    let after = h.read(|v| v.last_hour_px);
+    assert!((after / before - 1.15).abs() < 0.01, "{before} {after}");
+    let now = hour_at(&mut h, 500.0);
+    assert!((now - under).abs() < 0.02, "{under} went to {now}");
+    // Stored once it rests.
+    h.cx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    h.cx.run_until_parked();
+    let kept = h.setting("view.hours_per_screen").expect("stored");
+    assert!((kept.parse::<f32>().expect("hours") - 12.0 / 1.15).abs() < 0.05);
+    // Down: shorter hours, never a scroll.
+    ctrl(&mut h, -1.0);
+    hours_by_frame(&mut h);
+    assert!((h.read(|v| v.last_hour_px) / before - 1.0).abs() < 0.01);
+    let (height, y) = h.read(|v| (v.last_hour_px, v.scroll.offset().y));
+    notch(&mut h, 0.0, -1.0);
+    hours_by_frame(&mut h);
+    assert_eq!(h.read(|v| v.last_hour_px), height);
+    assert!(h.read(|v| v.scroll.offset().y) < y);
+}
+
+#[gpui::test]
+fn a_pinch_over_a_dialog_leaves_the_hours(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let before = h.read(|v| v.last_hour_px);
+    h.keys("ctrl-,");
+    let dialog = h.cx.debug_bounds("settings").map(|b| b.center().y);
+    pinch(&mut h, dialog.map_or(400.0, f32::from), &[0.2; 3]);
+    assert_eq!(h.read(|v| v.last_hour_px), before);
+}
+
+#[gpui::test]
+fn a_zoom_not_at_rest_is_stored_when_calzero_ends(cx: &mut TestAppContext) {
+    let h = open(cx);
+    h.cx.simulate_event(gpui::PinchEvent {
+        position: gpui::point(gpui::px(900.0), gpui::px(500.0)),
+        delta: 0.5,
+        phase: gpui::TouchPhase::Moved,
+        ..Default::default()
+    });
+    assert_eq!(h.setting("view.hours_per_screen"), None);
+    let mut quit = || {
+        let kept =
+            h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.keep_prefs(cx)));
+        kept.expect("a store").detach();
+        h.cx.run_until_parked();
+        h.setting("view.hours_per_screen")
+    };
+    assert_eq!(quit().as_deref(), Some("8.0"));
+    assert_eq!(quit().as_deref(), Some("8.0"), "nothing more to store");
+}
+
+/// The wheel turned by `notches` at `at`, with `modifiers`.
+fn wheel(
+    h: &mut Harness<'_>,
+    at: gpui::Point<gpui::Pixels>,
+    notches: f32,
+    modifiers: gpui::Modifiers,
+) {
+    h.cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0 * notches)),
+        modifiers,
+        ..Default::default()
+    });
+    h.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn after_a_zoom_ctrl_v_pastes_where_the_still_mouse_now_is(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    at_noon(&mut h);
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, gpui::Modifiers::none());
+    h.keys("escape ctrl-c");
+    let at = at_hour(&mut h, "2026-11-19", 17.05);
+    h.cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    h.keys("ctrl-shift-9");
+    let hour = hour_at(&mut h, f32::from(at.y));
+    assert!((hour - 17.05).abs() > 0.5, "another time: {hour}");
+    h.writes();
+    h.keys("ctrl-v");
+    let pasted = next_insert(&mut h);
+    let slot = (hour * 4.0).floor() / 4.0;
+    let want = format!(
+        "2026-11-19T{:02}:{:02}:00+01:00",
+        slot as u32,
+        (slot.fract() * 60.0) as u32
+    );
+    assert_eq!(body(&pasted)["start"]["dateTime"], want);
+}
+
+#[gpui::test]
+fn ctrl_v_pastes_only_where_the_mouse_shows_a_time(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    at_noon(&mut h);
+    let none = gpui::Modifiers::none();
+    let mine = at_hour(&mut h, "2026-11-16", 9.5);
+    h.cx.simulate_click(mine, none);
+    h.keys("escape ctrl-c");
+    h.writes();
+    let thursday = at_hour(&mut h, "2026-11-19", 15.05);
+    // On a day's header no hour is under the mouse.
+    let header = gpui::point(
+        thursday.x,
+        h.read(|v| v.days_top()) + gpui::px(super::style::DAY_HEADER_PX / 2.0),
+    );
+    h.cx.simulate_mouse_move(header, None, none);
+    h.keys("ctrl-v");
+    assert!(h.writes().is_empty());
+    assert!(
+        h.read(|v| v.status.notice.clone())
+            .is_some_and(|n| n.contains("Point at"))
+    );
+    // The month and the agenda show other days there than the week did.
+    for view in ["m", "l"] {
+        h.cx.simulate_mouse_move(thursday, None, none);
+        h.keys(view);
+        assert!(h.read(|v| !v.shows_hours()), "{view}");
+        h.keys("ctrl-v");
+        h.cx.simulate_mouse_move(thursday, None, none);
+        h.keys("ctrl-v");
+        assert!(h.writes().is_empty(), "{view}");
+        h.keys("w");
+    }
+    // Picked in the menu with the mouse: where that was before.
+    h.cx.simulate_mouse_move(thursday, None, none);
+    h.keys("ctrl-k");
+    h.cx.simulate_input("paste under");
+    let row = at_hour(&mut h, "2026-11-18", 12.0);
+    h.cx.simulate_mouse_move(row, None, none);
+    h.keys("enter");
+    let pasted = next_insert(&mut h);
+    assert_eq!(
+        body(&pasted)["start"]["dateTime"],
+        "2026-11-19T15:00:00+01:00"
+    );
+}
+
+#[gpui::test]
+fn an_all_day_event_is_pasted_on_the_day_whose_header_is_pointed_at(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let mut trip = timed("trip", "", "");
+    trip["start"] = json!({"date": "2026-11-17"});
+    trip["end"] = json!({"date": "2026-11-18"});
+    h.store_put(cal, trip);
+    h.reload();
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, _| {
+            let key = calzero::view::selection::EventKey {
+                cal,
+                id: "trip".into(),
+            };
+            v.selection.set(vec![key]);
+        })
+    });
+    h.keys("ctrl-c");
+    let x = at_hour(&mut h, "2026-11-20", 12.0).x;
+    let y = h.read(|v| v.days_top()) + gpui::px(super::style::DAY_HEADER_PX / 2.0);
+    let none = gpui::Modifiers::none();
+    h.cx.simulate_mouse_move(gpui::point(x, y), None, none);
+    h.writes();
+    h.keys("ctrl-v");
+    assert_eq!(body(&next_insert(&mut h))["start"]["date"], "2026-11-20");
+    // Not from the toolbar above it.
+    h.cx.simulate_mouse_move(gpui::point(x, gpui::px(5.0)), None, none);
+    h.keys("ctrl-v");
+    assert!(h.writes().is_empty());
+}
+
+#[gpui::test]
+fn a_day_long_drag_rests_though_the_lane_changes_the_fitted_hours(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let cal = h.keys[0];
+    let mut trip = timed("trip", "", "");
+    trip["start"] = json!({"date": "2026-11-16"});
+    trip["end"] = json!({"date": "2026-11-18"});
+    h.store_put(cal, trip);
+    h.reload();
+    h.keys("ctrl-shift-9");
+    let none = gpui::Modifiers::none();
+    let height = h.read(|v| v.last_hour_px);
+    let edge = at_hour(&mut h, "2026-11-16", 10.0 - 2.0 / height);
+    let mut lane_grew = false;
+    for y in 0..30 {
+        let mut to = at_hour(&mut h, "2026-11-17", 9.0);
+        to.y += gpui::px(2.0 * y as f32 - 30.0);
+        drag(&mut h, edge, to, none);
+        let rests = h.read(|v| v.event_drag.as_ref().map(|d| d.to));
+        lane_grew |= h.read(|v| v.last_hour_px) < height;
+        for _ in 0..3 {
+            h.cx.update(|window, _| window.refresh());
+            h.cx.run_until_parked();
+            assert_eq!(h.read(|v| v.event_drag.as_ref().map(|d| d.to)), rests);
+        }
+        h.cx.update(|_, cx| {
+            h.view.update(cx, |v, cx| {
+                v.event_drag = None;
+                cx.notify();
+            })
+        });
+        h.cx.run_until_parked();
+    }
+    assert!(lane_grew, "it was a day long in some");
+}
+
+#[gpui::test]
+fn ctrl_held_to_zoom_in_a_drag_does_not_skip_the_question(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let mut meeting = timed(
+        "meeting",
+        "2026-11-19T13:00:00+01:00",
+        "2026-11-19T14:00:00+01:00",
+    );
+    meeting["attendees"] = json!([{"email": ME, "self": true}, {"email": "guest@example.com"}]);
+    let cal = h.keys[0];
+    h.store_put(cal, meeting);
+    h.reload();
+    at_noon(&mut h);
+    let (none, ctrl) = (gpui::Modifiers::none(), gpui::Modifiers::control());
+    let left = gpui::MouseButton::Left;
+    let from = at_hour(&mut h, "2026-11-19", 13.5);
+    let to = at_hour(&mut h, "2026-11-20", 15.5);
+    drag(&mut h, from, to, none);
+    wheel(&mut h, to, -20.0, ctrl);
+    assert!(hours_beyond(&mut h) < 0.5, "the whole day");
+    // It is where the mouse now is, though that has not moved.
+    let (dragged, under) = h.read(|v| {
+        let drag = v.event_drag.as_ref().expect("still dragged");
+        (drag.to, v.minute_at_point(to).expect("on the grid"))
+    });
+    assert_eq!(dragged, under);
+    h.cx.simulate_mouse_up(to, left, ctrl);
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.ask.is_some()), "guests: it asks");
+    assert!(h.writes().is_empty());
+    h.keys("escape");
+    // Ctrl let go and pressed again is meant: at once, as without a zoom.
+    let from = at_hour(&mut h, "2026-11-19", 13.5);
+    let to = at_hour(&mut h, "2026-11-20", 15.5);
+    drag(&mut h, from, to, none);
+    wheel(&mut h, to, 1.0, ctrl);
+    h.cx.simulate_mouse_move(to, left, none);
+    h.cx.simulate_mouse_move(to, left, ctrl);
+    h.cx.simulate_mouse_up(to, left, ctrl);
+    h.cx.run_until_parked();
+    assert!(h.read(|v| v.ask.is_none()));
+    let sent = h.writes();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].send, calzero::google::write::SendUpdates::None);
+}
+
+#[gpui::test]
+fn a_key_pressed_while_a_scroll_coasts_does_not_zoom(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    at_noon(&mut h);
+    let fingers = |h: &mut Harness<'_>, y: f32, modifiers, touch_phase, after_ms| {
+        h.cx.executor()
+            .advance_clock(std::time::Duration::from_millis(after_ms));
+        h.cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(gpui::px(900.0), gpui::px(500.0)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(y))),
+            modifiers,
+            touch_phase,
+            ..Default::default()
+        });
+        h.cx.run_until_parked();
+        h.read(|v| (v.last_hour_px, f32::from(v.scroll.offset().y)))
+    };
+    let (none, ctrl) = (gpui::Modifiers::none(), gpui::Modifiers::control());
+    use gpui::TouchPhase::{Ended, Moved, Started};
+    let (height, y) = fingers(&mut h, 0.0, none, Started, 0);
+    fingers(&mut h, -20.0, none, Moved, 16);
+    fingers(&mut h, 0.0, none, Ended, 16);
+    // The fingers are off; what macOS sends after them goes on scrolling.
+    assert_eq!(fingers(&mut h, -20.0, ctrl, Moved, 16), (height, y - 40.0));
+    assert_eq!(fingers(&mut h, -5.0, ctrl, Moved, 16), (height, y - 45.0));
+    // Fingers put down with Ctrl zoom, whatever comes after.
+    fingers(&mut h, 0.0, ctrl, Started, 16);
+    let (taller, _) = fingers(&mut h, 50.0, ctrl, Moved, 16);
+    assert!((taller / height - 0.2f32.exp()).abs() < 0.01);
+    assert!(fingers(&mut h, 25.0, none, Moved, 16).0 > taller);
+    // After a pause it is another scroll.
+    let (height, y) = fingers(&mut h, 0.0, none, Moved, 200);
+    assert_eq!(fingers(&mut h, -10.0, none, Moved, 16), (height, y - 10.0));
+}
+
+#[gpui::test]
+fn a_notch_right_after_a_zoom_still_scrolls(cx: &mut TestAppContext) {
+    let mut h = open_moving(cx);
+    at_noon(&mut h);
+    // How far a notch goes by itself.
+    let y = |h: &mut Harness<'_>| h.read(|v| f32::from(v.scroll.offset().y));
+    let before = y(&mut h);
+    notch(&mut h, 0.0, -1.0);
+    hours_by_frame(&mut h);
+    let alone = before - y(&mut h);
+    assert!(alone > 30.0);
+    let at = gpui::point(gpui::px(900.0), gpui::px(500.0));
+    let height = h.read(|v| v.last_hour_px);
+    let under = hour_at(&mut h, 500.0);
+    wheel(&mut h, at, 1.0, gpui::Modifiers::control());
+    notch(&mut h, 0.0, -1.0);
+    hours_by_frame(&mut h);
+    let now = h.read(|v| v.last_hour_px);
+    assert!((now / height - 1.15).abs() < 0.01, "the whole zoom");
+    // As far; what it scrolled before the zoom ended grew with the hours.
+    let scrolled = (hour_at(&mut h, 500.0) - under) * now;
+    assert!(
+        (alone - 1.0..alone * 1.15 + 1.0).contains(&scrolled),
+        "{scrolled}, alone {alone}"
+    );
+}
+
 /// Drags row `from` of the list to `to` and lets it go there.
 fn drag_row(h: &mut Harness<'_>, from: usize, to: gpui::Point<gpui::Pixels>) {
     let left = gpui::MouseButton::Left;

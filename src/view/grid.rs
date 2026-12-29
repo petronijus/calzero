@@ -26,6 +26,9 @@ use crate::layout::{Placement, Span, cascade};
 /// Minutes in the grid of one day.
 pub const DAY_MINUTES: i64 = 24 * 60;
 
+/// About how high an hour's label is around its line.
+const HOUR_LABEL_PX: f32 = 14.0;
+
 /// A timed event's block in one day column.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimedBlock {
@@ -69,8 +72,15 @@ pub struct MonthWeek {
     pub timed: Vec<Vec<usize>>,
 }
 
-/// Whether the time grid shows `time` in the all-day lane: an all-day
-/// event, or a timed one that lasts 24 hours or more.
+/// How many hours apart their labels stand when an hour is `hour_px` high:
+/// each its own while they fit under each other.
+pub fn hour_label_every(hour_px: f32) -> usize {
+    [1, 2, 3, 4, 6]
+        .into_iter()
+        .find(|&n| n as f32 * hour_px >= HOUR_LABEL_PX)
+        .unwrap_or(12)
+}
+
 /// Whether the hour label at the top of hour `hour` (1–23) sits under the
 /// bubble that shows the current time on the left of the grid, so it is
 /// left out: the bubble (`bubble_px` high, centred on the now line) would
@@ -78,10 +88,11 @@ pub struct MonthWeek {
 pub fn hour_label_under_now(hour: usize, minute_of_day: f32, hour_px: f32, bubble_px: f32) -> bool {
     let label_y = hour as f32 * hour_px;
     let now_y = minute_of_day * hour_px / 60.0;
-    // The label is about 14 px high around its line; the bubble, `bubble_px`.
-    (label_y - now_y).abs() < (bubble_px + 14.0) / 2.0
+    (label_y - now_y).abs() < (bubble_px + HOUR_LABEL_PX) / 2.0
 }
 
+/// Whether the time grid shows `time` in the all-day lane: an all-day
+/// event, or a timed one that lasts 24 hours or more.
 pub fn in_all_day_lane(time: &EventTime) -> bool {
     match time {
         EventTime::AllDay { .. } => true,
@@ -417,6 +428,15 @@ fn wall_minute(t: Timestamp, zone: &TimeZone) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hour_labels_thin_out_before_they_touch() {
+        assert_eq!(super::hour_label_every(80.0), 1);
+        assert_eq!(super::hour_label_every(14.0), 1);
+        assert_eq!(super::hour_label_every(13.0), 2);
+        assert_eq!(super::hour_label_every(6.0), 3);
+        assert_eq!(super::hour_label_every(0.0), 12);
+    }
+
     #[test]
     fn the_hour_label_under_the_now_bubble_is_left_out() {
         // 48 px an hour, bubble 16 px: labels within 15 px of the line go.

@@ -398,6 +398,12 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
         ),
         (
             "View",
+            "Fit the whole day",
+            "zoom hours screen density",
+            Box::new(FitDay),
+        ),
+        (
+            "View",
             "Expand or collapse the all-day lane",
             "",
             Box::new(CycleAllDayLane),
