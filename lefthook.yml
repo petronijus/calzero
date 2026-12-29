@@ -12,6 +12,9 @@ pre-commit:
       stage_fixed: true
     - name: secrets
       run: gitleaks git --pre-commit --staged --no-banner --redact
+    - name: private words
+      # An employer, a Workspace's domain: listed in the private overlay.
+      run: tools/dev/private-words.py --staged
     - name: docs
       # No glob: renaming a file or a recipe breaks docs the commit never
       # touches. The whole run takes well under a second.
@@ -21,8 +24,15 @@ commit-msg:
   jobs:
     - name: conventional commit
       run: tools/dev/commit-msg.sh {1}
+    - name: private words
+      run: tools/dev/private-words.py --message {1}
 
 pre-push:
   jobs:
+    # Once more, of every commit and tag that goes out: one made without
+    # these hooks, or before a word was listed (.lefthook/pre-push/).
+    - script: private-words.sh
+      runner: sh
+      use_stdin: true
     - name: fast lane
       run: just check
