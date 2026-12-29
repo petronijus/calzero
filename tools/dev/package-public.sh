@@ -169,30 +169,41 @@ if ! $engine image inspect "$image" >/dev/null 2>&1; then
     $engine build -t "$image" -f packaging/linux/Containerfile packaging/linux
 fi
 
-rm -rf "$out"
+# Docker on a Mac shares the checkout with the container slowly, and lets it
+# not set a large file's mode there: the build stays in the cache volume.
+target=()
+[[ $(uname -s) == Darwin ]] && target=(--env CARGO_TARGET_DIR=/cache/target)
+
+# No release build needs more memory than this, so it fits a small machine and
+# a Mac's Docker: a build that outgrows it fails here, on a big one too.
+memory=(--memory 8g --memory-swap 8g)
+
+# What an earlier run left; a macOS package beside it stays.
 mkdir -p "$out"
+rm -rf "$out"/*.deb "$out"/*.rpm "$out"/*.pkg.tar.zst "$out"/*.tar.gz "$out/SHA256SUMS-linux"
 export CALZERO_VERSION=$version
 export CALZERO_COMMIT CALZERO_COMMIT_DATE
 CALZERO_COMMIT=$(git rev-parse --short HEAD)
 CALZERO_COMMIT_DATE=$(TZ=Europe/Prague git show -s --format=%cd --date=short-local HEAD)
 for arch in "${archs[@]}"; do
     echo "package-public: $tag for $arch"
-    $engine run --rm "${as_me[@]}" \
+    $engine run --rm "${as_me[@]}" "${memory[@]}" \
         -v "$repo:/src" -v "$cache_mount" -w /src \
         --env CARGO_HOME=/cache/cargo \
         --env CALZERO_VERSION --env CALZERO_COMMIT --env CALZERO_COMMIT_DATE \
-        "${names[@]}" \
+        ${target[@]+"${target[@]}"} "${names[@]}" \
         "$image" tools/dev/linux-build.sh "$arch" "/src/packaging/release/$tag"
 done
 
 # Every package carries the release environment's client (its id, not
 # printed, is in the binary), and installs and starts where it is meant to:
 # a distribution's own package manager in its own container. aarch64 runs
-# only where this machine can run arm64 containers (qemu binfmt).
+# only where this machine can run arm64 containers (its own, or qemu binfmt).
 cd "$out"
 smoke() {
     local arch=$1 platform=$2 image=$3 file=$4 install=$5
-    if [[ $platform == linux/arm64 && ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]]; then
+    if [[ $platform == linux/arm64 && ! $(uname -m) =~ ^(arm64|aarch64)$ &&
+        ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]]; then
         echo "package-public: $file not started (no arm64 emulation here)"
         return 0
     fi
@@ -210,12 +221,28 @@ for arch in "${archs[@]}"; do
         aarch64) deb=arm64 rpm=aarch64 platform=linux/arm64 ;;
     esac
     apt="apt-get update -qq && apt-get install -y -qq"
-    smoke "$arch" "$platform" docker.io/library/debian:12 "calzero_${version}-1_$deb.deb" "$apt"
-    smoke "$arch" "$platform" docker.io/library/ubuntu:24.04 "calzero_${version}-1_$deb.deb" "$apt"
-    smoke "$arch" "$platform" registry.fedoraproject.org/fedora:latest "calzero-$version-1.$rpm.rpm" "dnf install -y -q"
+    # Together, one architecture at a time: a tag holds one platform's image.
+    tests=()
+    smoke "$arch" "$platform" docker.io/library/debian:12 "calzero_${version}-1_$deb.deb" "$apt" &
+    tests+=($!)
+    smoke "$arch" "$platform" docker.io/library/ubuntu:24.04 "calzero_${version}-1_$deb.deb" "$apt" &
+    tests+=($!)
+    smoke "$arch" "$platform" registry.fedoraproject.org/fedora:latest "calzero-$version-1.$rpm.rpm" "dnf install -y -q" &
+    tests+=($!)
     if [[ $arch == x86_64 ]]; then
+        # pacman filters its downloader's system calls, which emulation
+        # (x86_64 on an arm64 host) cannot do.
+        pacman=pacman
+        [[ $(uname -m) == x86_64 ]] || pacman="pacman --disable-sandbox-syscalls"
         smoke "$arch" "$platform" docker.io/library/archlinux:latest "calzero-$version-1-$arch.pkg.tar.zst" \
-            "pacman -Sy --noconfirm --needed archlinux-keyring >/dev/null && pacman -U --noconfirm"
+            "$pacman -Sy --noconfirm --needed archlinux-keyring >/dev/null && $pacman -U --noconfirm" &
+        tests+=($!)
+    fi
+    failed=0
+    for test in "${tests[@]}"; do wait "$test" || failed=1; done
+    if ((failed)); then
+        echo "package-public: not every $arch package installs and starts" >&2
+        exit 1
     fi
     # grep reads to the end (no -q): stopping early would kill tar with
     # SIGPIPE, which pipefail reports as a failed check.

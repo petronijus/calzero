@@ -10,6 +10,11 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Changed
+
+- Building the optimised calzero for arm64 takes under 5 GB of memory instead
+  of more than 7, so it fits a machine with 8 GB.
+
 ## [0.21.0] - 2026-12-29
 
 ### Added

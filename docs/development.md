@@ -238,16 +238,20 @@ git tag `vX.Y.Z` and a `CHANGELOG.md` section. Write the notes under
    - **Linux:** `just package-public` (`tools/dev/package-public.sh`)
      builds in a Debian 12 container (`packaging/linux/Containerfile`,
      podman or docker), so the binary asks for glibc 2.36 at most and runs
-     on older distributions than the builder's Arch. For x86_64 and
-     aarch64 (cross-compiled) it makes a deb, an rpm and an Arch package
+     on older distributions than the builder's Arch. The image builds both
+     architectures on a host of either, one natively and one
+     cross-compiled, so Docker on an Apple silicon Mac does it too. The
+     container gets 8 GB of memory and a build that needs more fails, on
+     any machine (`.cargo/config.toml` says what kept arm64 above that).
+     For x86_64 and aarch64 it makes a deb, an rpm and an Arch package
      (nfpm, `packaging/linux/nfpm.yaml`) and a tar.gz, all from the tree
      `tools/dev/stage.sh` lays out (the PKGBUILD stages with it too). The
      rpm is signed and its signature checked (`rpmkeys --checksig`). The
      x86_64 packages are installed and started (`calzero --version`) in
      Debian 12, Ubuntu 24.04, Fedora and Arch containers; aarch64 ones
-     only where the machine runs arm64 containers. Away from the Linux
-     desktop (on the MacBook), `just package-public --on <host>` builds on
-     a Linux machine with podman over ssh: a clone of its own
+     only where the machine runs arm64 containers (an Apple silicon Mac
+     runs both). `just package-public --on <host>` builds on
+     a Linux machine with podman over ssh instead: a clone of its own
      (`~/build/calzero`) checks the tag out, the release environment goes
      over ssh's stdin, the packages come back.
    - **macOS:** `just package-macos` (`tools/dev/package-macos.sh`) builds a

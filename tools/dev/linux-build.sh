@@ -10,8 +10,9 @@
 # The environment carries the release: CALZERO_VERSION, CALZERO_COMMIT,
 # CALZERO_COMMIT_DATE and calzero's OAuth client (CALZERO_GOOGLE_CLIENT_*),
 # all set by package-public.sh, and the repository's signing key
-# (CALZERO_REPO_GPG_KEY, armored, base64) the rpm is signed with. The checkout is /src; target/linux/ holds
-# the build, so a second release reuses what did not change.
+# (CALZERO_REPO_GPG_KEY, armored, base64) the rpm is signed with. The checkout
+# is /src; target/linux/ (or CARGO_TARGET_DIR) holds the build, so a second
+# release reuses what did not change.
 set -euo pipefail
 
 if [[ $# -ne 2 ]]; then
@@ -21,7 +22,7 @@ fi
 arch=$1
 out=$2
 case $arch in
-    x86_64) triple=x86_64-unknown-linux-gnu nfpm_arch=amd64 objdump=objdump machine=x86-64 ;;
+    x86_64) triple=x86_64-unknown-linux-gnu nfpm_arch=amd64 objdump=x86_64-linux-gnu-objdump machine=x86-64 ;;
     aarch64) triple=aarch64-unknown-linux-gnu nfpm_arch=arm64 objdump=aarch64-linux-gnu-objdump machine=aarch64 ;;
     *)
         echo "linux-build: no architecture $arch (x86_64 or aarch64)" >&2
@@ -34,7 +35,7 @@ esac
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$repo"
-export CARGO_TARGET_DIR="$repo/target/linux"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repo/target/linux}"
 cargo build --locked --profile dist --target "$triple"
 binary="$CARGO_TARGET_DIR/$triple/dist/calzero"
 
@@ -46,10 +47,11 @@ if [[ $(printf '%s\n%s\n' "$newest" "$image" | sort -V | tail -n 1) != "$image" 
     echo "linux-build: $binary asks for glibc $newest, newer than $image" >&2
     exit 1
 fi
-file -b "$binary" | grep -q "$machine" || {
-    echo "linux-build: $binary is not $arch: $(file -b "$binary")" >&2
+kind=$(file -b "$binary")
+if [[ $kind != *"$machine"* ]]; then
+    echo "linux-build: $binary is not $arch: $kind" >&2
     exit 1
-}
+fi
 
 staged="$CARGO_TARGET_DIR/$triple/staged"
 rm -rf "$staged"
@@ -77,10 +79,11 @@ rm -f "$config"
 # The rpm's signature checks with the key's public half.
 rpmkeys --dbpath "$keys/rpmdb" --import "$keys/public.asc"
 rpm="$out/calzero-$CALZERO_VERSION-1.$arch.rpm"
-rpmkeys --dbpath "$keys/rpmdb" --checksig "$rpm" | grep -q 'signatures OK' || {
-    echo "linux-build: $rpm is not signed with the repository key" >&2
+checked=$(rpmkeys --dbpath "$keys/rpmdb" --checksig "$rpm") || true
+if [[ $checked != *"signatures OK"* ]]; then
+    echo "linux-build: $rpm is not signed with the repository key: $checked" >&2
     exit 1
-}
+fi
 
 # The tar.gz: the same tree in a directory of its own, for any other
 # distribution (unpack, copy usr/ to /usr or ~/.local).
