@@ -9062,40 +9062,400 @@ fn a_newer_release_is_offered_under_the_toolbar_and_put_off_with_alt_u(cx: &mut 
     );
 }
 
+/// GitHub and the disk as the update tests want them.
+#[derive(Default)]
+struct FakeUpdates {
+    /// The newest release; without one GitHub is out of reach.
+    release: std::sync::Mutex<Option<calzero::update::Version>>,
+    /// What the next downloads end with, first to last; then they work.
+    fails: std::sync::Mutex<Vec<calzero::update::Error>>,
+    /// The versions put in place, and what each look was newer than.
+    done: std::sync::Mutex<Vec<calzero::update::Version>>,
+    looks: std::sync::Mutex<Vec<Option<calzero::update::Version>>>,
+    tidied: std::sync::atomic::AtomicUsize,
+    restarts: std::sync::Mutex<Vec<std::path::PathBuf>>,
+}
+
+/// Its handle: the view and the test share it.
+#[derive(Clone, Default)]
+struct Fake(std::sync::Arc<FakeUpdates>);
+
+impl super::update::UpdateOps for Fake {
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn detect(&self) -> calzero::update::Install {
+        let bundle = "/Applications/calzero.app".into();
+        calzero::update::Install::MacApp { bundle }
+    }
+
+    fn tidy(&self, _: &calzero::update::Install) {
+        self.0
+            .tidied
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn check(
+        &self,
+        have: Option<calzero::update::Version>,
+    ) -> Result<Option<calzero::update::Available>, calzero::update::Error> {
+        self.0.looks.lock().unwrap().push(have);
+        let Some(newest) = *self.0.release.lock().unwrap() else {
+            return Err(calzero::update::Error::Network("offline".into()));
+        };
+        Ok((Some(newest) > have).then(|| release_of(newest, self.detect())))
+    }
+
+    fn stage(
+        &self,
+        available: &calzero::update::Available,
+    ) -> Result<super::update::PutInPlace, calzero::update::Error> {
+        let mut fails = self.0.fails.lock().unwrap();
+        if !fails.is_empty() {
+            return Err(fails.remove(0));
+        }
+        let (all, version) = (self.0.clone(), available.release.version);
+        Ok(Box::new(move || {
+            all.done.lock().unwrap().push(version);
+            let start = "/nonexistent/calzero.app".into();
+            Ok(calzero::update::apply::InPlace { version, start })
+        }))
+    }
+
+    fn restart(&self, program: &std::path::Path) -> Result<(), calzero::update::Error> {
+        self.0.restarts.lock().unwrap().push(program.into());
+        Ok(())
+    }
+}
+
+/// A release with every file `install` needs.
+fn release_of(
+    version: calzero::update::Version,
+    install: calzero::update::Install,
+) -> calzero::update::Available {
+    use calzero::update::{Asset, Available, Release, verify};
+    let own = install.asset_name(version).unwrap();
+    let files = [own.as_str(), verify::SUMS, verify::SIGNATURE];
+    let assets = files.map(|name| Asset {
+        name: name.into(),
+        url: format!("https://example.com/{name}"),
+    });
+    Available {
+        release: Release {
+            version,
+            page: "https://example.com".into(),
+            assets: assets.into(),
+        },
+        install,
+    }
+}
+
+/// calzero as an official build with `fake`'s GitHub, where `version` is
+/// the newest.
+fn updates(h: &mut Harness<'_>, version: calzero::update::Version) -> Fake {
+    let fake = Fake::default();
+    fake.newest(version);
+    let ops = std::sync::Arc::new(fake.clone());
+    h.cx.update(|_, cx| h.view.update(cx, |v, _| v.updates.ops = ops));
+    fake
+}
+
+impl Fake {
+    fn newest(&self, version: calzero::update::Version) {
+        *self.0.release.lock().unwrap() = Some(version);
+    }
+
+    fn done(&self) -> Vec<calzero::update::Version> {
+        self.0.done.lock().unwrap().clone()
+    }
+}
+
+fn look(h: &mut Harness<'_>, by_hand: bool) {
+    h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.look_for_update(by_hand, cx)));
+    h.cx.run_until_parked();
+}
+
+fn set_install_updates(h: &mut Harness<'_>, on: bool) {
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.prefs.update_install = on;
+            v.update_settings_changed(cx);
+        })
+    });
+    h.cx.run_until_parked();
+}
+
+fn installed(h: &mut Harness<'_>) -> Option<calzero::update::Version> {
+    h.read(|v| v.updates.installed.as_ref().map(|i| i.next.version))
+}
+
+/// What the bar shows, if it is there.
+fn on_the_bar(h: &mut Harness<'_>) -> Option<super::update::Step> {
+    let (step, shown) = h.read(|v| v.updates.step());
+    assert_eq!(h.cx.debug_bounds("update-bar").is_some(), shown);
+    shown.then_some(step)
+}
+
 #[gpui::test]
-fn an_installed_update_waits_for_the_user_and_quit_waits_for_an_install(cx: &mut TestAppContext) {
+fn a_newer_calzero_installs_itself_and_runs_from_the_next_start(cx: &mut TestAppContext) {
+    use super::update::Step;
+    use calzero::update::Version;
+    let mut h = open(cx);
+    let fake = updates(&mut h, Version(9, 0, 0));
+    h.cx.update(|_, cx| h.view.update(cx, |v, cx| v.start_update_looks(cx)));
+    h.cx.executor()
+        .advance_clock(std::time::Duration::from_secs(59));
+    h.cx.run_until_parked();
+    assert_eq!(installed(&mut h), None, "the calendar first");
+    h.cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    h.cx.run_until_parked();
+    assert_eq!(fake.0.tidied.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(installed(&mut h), Some(Version(9, 0, 0)));
+    assert_eq!(fake.done(), [Version(9, 0, 0)]);
+    // Said, with the restart on offer; put away, it stays so after a look.
+    assert!(matches!(on_the_bar(&mut h), Some(Step::Restart(_))));
+    h.keys("alt-u");
+    assert_eq!(on_the_bar(&mut h), None);
+    look(&mut h, false);
+    assert_eq!(on_the_bar(&mut h), None);
+    assert_eq!(fake.done().len(), 1, "not twice");
+    // One that comes out before the restart takes its place.
+    fake.newest(Version(9, 1, 0));
+    look(&mut h, false);
+    assert_eq!(
+        fake.0.looks.lock().unwrap().last(),
+        Some(&Some(Version(9, 0, 0)))
+    );
+    assert_eq!(installed(&mut h), Some(Version(9, 1, 0)));
+    assert!(matches!(on_the_bar(&mut h), Some(Step::Restart(_))));
+    assert!(h.commands.try_recv().is_err(), "nothing sent to Google");
+}
+
+#[gpui::test]
+fn with_installing_turned_off_a_newer_calzero_is_offered(cx: &mut TestAppContext) {
+    use super::update::Step;
+    use calzero::update::Version;
+    let mut h = open(cx);
+    let fake = updates(&mut h, Version(9, 0, 0));
+    set_install_updates(&mut h, false);
+    look(&mut h, false);
+    assert!(fake.done().is_empty());
+    assert!(matches!(on_the_bar(&mut h), Some(Step::Get { .. })));
+    // Turned on, the one on offer comes.
+    set_install_updates(&mut h, true);
+    assert_eq!(installed(&mut h), Some(Version(9, 0, 0)));
+}
+
+#[gpui::test]
+fn turned_off_while_it_downloads_an_unseen_update_is_only_offered(cx: &mut TestAppContext) {
+    use super::update::{State, UpdateOps as _};
+    use calzero::update::Version;
+    let mut h = open(cx);
+    let fake = updates(&mut h, Version(9, 0, 0));
+    let available = release_of(Version(9, 0, 0), fake.detect());
+    let mut ready = |asked, look, install| {
+        h.cx.update(|_, cx| {
+            h.view.update(cx, |v, _| {
+                v.prefs.update_check = look;
+                v.prefs.update_install = install;
+                v.quit_held = true;
+                v.updates.state = State::Installing {
+                    version: Version(9, 0, 0),
+                    asked,
+                    replacing: false,
+                };
+                let goes_on = v.may_replace_calzero(&available);
+                assert_eq!(goes_on, v.updates.holds_quit());
+                // A quit held for something else does not let this one go.
+                assert_eq!(goes_on, !v.quit_held);
+                goes_on
+            })
+        })
+    };
+    assert!(ready(false, true, true));
+    assert!(ready(true, false, false));
+    assert!(!ready(false, true, false));
+    assert!(!ready(false, false, true));
+    assert!(h.read(|v| matches!(v.updates.state, State::Available(_))));
+}
+
+#[gpui::test]
+fn a_release_put_off_does_not_install_itself(cx: &mut TestAppContext) {
+    use calzero::update::Version;
+    let mut h = open(cx);
+    let fake = updates(&mut h, Version(9, 0, 0));
+    set_install_updates(&mut h, false);
+    look(&mut h, false);
+    h.keys("alt-u");
+    assert_eq!(on_the_bar(&mut h), None);
+    // Nor when the setting comes on, nor by the next look.
+    set_install_updates(&mut h, true);
+    look(&mut h, false);
+    assert!(fake.done().is_empty());
+    assert_eq!(on_the_bar(&mut h), None);
+    // The one after it does, and asked for by hand so does this one.
+    h.keys("ctrl-shift-u");
+    assert_eq!(installed(&mut h), Some(Version(9, 0, 0)));
+    fake.newest(Version(9, 1, 0));
+    look(&mut h, false);
+    assert_eq!(installed(&mut h), Some(Version(9, 1, 0)));
+}
+
+#[gpui::test]
+fn the_key_does_what_the_bar_says_when_one_waits_and_a_newer_one_is_out(cx: &mut TestAppContext) {
+    use super::update::{State, Step, UpdateOps as _};
+    use calzero::update::Version;
+    let mut h = open(cx);
+    let fake = updates(&mut h, Version(9, 0, 0));
+    look(&mut h, false);
+    set_install_updates(&mut h, false);
+    fake.newest(Version(9, 1, 0));
+    look(&mut h, false);
+    let version_of = |step: Option<Step>| match step {
+        Some(Step::Get { available, .. }) => ("get", available.release.version),
+        Some(Step::Restart(next)) => ("restart", next.version),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        version_of(on_the_bar(&mut h)),
+        ("get", Version(9, 1, 0)),
+        "the newer one first"
+    );
+    // Put off: the restart into the one installed is left, and the key does
+    // that rather than get the one refused.
+    h.keys("alt-u");
+    assert_eq!(
+        version_of(on_the_bar(&mut h)),
+        ("restart", Version(9, 0, 0))
+    );
+    // Also while a newer one comes unseen.
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.updates.state = State::Installing {
+                version: Version(9, 1, 0),
+                asked: false,
+                replacing: false,
+            };
+            cx.notify();
+        })
+    });
+    h.cx.run_until_parked();
+    assert_eq!(
+        version_of(on_the_bar(&mut h)),
+        ("restart", Version(9, 0, 0))
+    );
+    // About to restart, nothing is replaced any more.
+    let available = release_of(Version(9, 1, 0), fake.detect());
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.prefs.update_install = true;
+            v.update_calzero(cx);
+            assert!(!v.may_replace_calzero(&available));
+        })
+    });
+    h.cx.run_until_parked();
+    assert_eq!(
+        *fake.0.restarts.lock().unwrap(),
+        [std::path::PathBuf::from("/nonexistent/calzero.app")]
+    );
+    assert_eq!(fake.done(), [Version(9, 0, 0)]);
+}
+
+#[gpui::test]
+fn what_is_offered_stays_on_the_bar_while_calzero_looks_again(cx: &mut TestAppContext) {
+    use super::update::Step;
+    use calzero::update::Version;
+    let mut h = open(cx);
+    let fake = updates(&mut h, Version(9, 0, 0));
+    set_install_updates(&mut h, false);
+    look(&mut h, false);
+    // Offline: what was offered still is, during the look and after it.
+    *fake.0.release.lock().unwrap() = None;
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.look_for_update(false, cx);
+            assert!(v.updates.looking.is_some());
+            assert!(matches!(v.updates.step(), (Step::Get { .. }, true)));
+        })
+    });
+    h.cx.run_until_parked();
+    assert!(matches!(on_the_bar(&mut h), Some(Step::Get { .. })));
+    // The key during an unseen look: that one answers.
+    h.keys("alt-u");
+    h.cx.update(|_, cx| {
+        h.view.update(cx, |v, cx| {
+            v.updates.state = super::update::State::Idle;
+            v.look_for_update(false, cx);
+            v.update_calzero(cx);
+        })
+    });
+    h.cx.run_until_parked();
+    let notice = h.read(|v| v.status.notice.clone()).unwrap();
+    assert!(notice.contains("offline"), "{notice}");
+    assert_eq!(fake.0.looks.lock().unwrap().len(), 3);
+}
+
+#[gpui::test]
+fn an_update_that_fails_unseen_is_offered_and_a_bad_one_says_why(cx: &mut TestAppContext) {
+    use super::update::Step;
+    use calzero::update::{Error, Version};
+    let mut h = open(cx);
+    let fake = updates(&mut h, Version(9, 0, 0));
+    *fake.0.fails.lock().unwrap() = vec![
+        Error::Network("offline".into()),
+        Error::Untrusted("a checksum does not match".into()),
+    ];
+    let why = |h: &mut Harness<'_>| match on_the_bar(h) {
+        Some(Step::Get { why, .. }) => why,
+        other => panic!("{other:?}"),
+    };
+    look(&mut h, false);
+    assert_eq!(why(&mut h), None);
+    look(&mut h, false);
+    let said = why(&mut h);
+    assert!(said.as_ref().is_some_and(|w| w.contains("checksum")));
+    // Not downloaded again by itself, and the reason stays.
+    look(&mut h, false);
+    assert_eq!(why(&mut h), said);
+    assert!(fake.done().is_empty());
+    h.keys("ctrl-shift-u");
+    assert_eq!(installed(&mut h), Some(Version(9, 0, 0)));
+}
+
+#[gpui::test]
+fn quitting_waits_for_an_update_only_where_it_would_break_it(cx: &mut TestAppContext) {
     use super::update::State;
     use calzero::update::Version;
     let mut h = open(cx);
-    let set = |h: &mut Harness<'_>, state: State| {
+    let mut installing = |asked, replacing| {
         h.cx.update(|_, cx| {
             h.view.update(cx, |v, cx| {
-                v.updates.state = state;
+                v.updates.state = State::Installing {
+                    version: Version(9, 0, 0),
+                    asked,
+                    replacing,
+                };
                 cx.notify();
             })
         });
         h.cx.run_until_parked();
+        let shown = h.cx.debug_bounds("update-bar").is_some();
+        (shown, h.read(|v| v.quit_waits()))
     };
-    // Being installed: Ctrl+Q is held once, with why.
-    set(&mut h, State::Installing(Version(9, 0, 0)));
+    let waits = Some("An update is being installed");
+    // Unseen and still downloading, it holds nobody.
+    assert_eq!(installing(false, false), (false, None));
+    assert_eq!(installing(false, true), (false, waits));
+    assert_eq!(installing(true, false), (true, waits));
+    // Asked for while it goes on unseen, it shows.
+    installing(false, false);
+    h.keys("ctrl-shift-u");
     assert!(h.cx.debug_bounds("update-bar").is_some());
     h.keys("ctrl-q");
     let notice = h.read(|v| v.status.notice.clone()).unwrap();
     assert!(notice.contains("An update is being installed"), "{notice}");
-    // Installed: nothing restarts by itself; the bar offers it.
-    set(
-        &mut h,
-        State::Installed {
-            version: Version(9, 0, 0),
-            program: "/nonexistent/calzero".into(),
-        },
-    );
-    assert!(h.cx.debug_bounds("update-yes").is_some());
-    // Put away: the bar goes, the state stays.
-    h.keys("alt-u");
-    assert!(h.cx.debug_bounds("update-bar").is_none());
-    assert!(h.read(|v| matches!(v.updates.state, State::Installed { .. })));
-    assert!(h.commands.try_recv().is_err(), "nothing sent to Google");
 }
 
 #[gpui::test]

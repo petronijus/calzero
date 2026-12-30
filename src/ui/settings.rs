@@ -662,6 +662,7 @@ impl CalendarView {
         };
         match row.change(&mut self.prefs, forward) {
             Effect::Stored => cx.notify(),
+            Effect::Updates => self.update_settings_changed(cx),
             Effect::Look => self.apply_look(cx),
             Effect::Region => {
                 self.apply_look(cx);
@@ -1578,6 +1579,10 @@ fn row_value(view: &CalendarView, row: Row, cx: &App) -> String {
             Some(account) => format!("{account} · Enter to disconnect"),
             None if view.ms_busy => "Working…".to_owned(),
             None => "Not connected · Enter to connect".to_owned(),
+        },
+        Row::UpdateInstall => match view.updates_elsewhere() {
+            Some(who) => who.into(),
+            None => row.value(&view.prefs),
         },
         Row::OwnClients => match view.account_ops.clients().names() {
             names if names.is_empty() => match view.no_clients() {

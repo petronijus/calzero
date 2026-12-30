@@ -79,7 +79,7 @@ fn update() -> i32 {
             println!("calzero {version} is out; installing it…");
             let done = update::apply::stage(&available).and_then(update::apply::install);
             match done {
-                Ok(_) => {
+                Ok(update::apply::InPlace { version, .. }) => {
                     println!(
                         "calzero {version} is installed; a running calzero gets it when it restarts"
                     );

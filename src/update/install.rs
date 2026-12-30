@@ -1,12 +1,54 @@
 //! How this calzero is installed, which decides how it is updated: from
 //! where its binary is and which package database, if any, lists it.
 
+use std::fs::Metadata;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use super::Version;
 
 /// Where calzero's repositories live (README, "Updates").
 pub const REPOSITORY_HOST: &str = "petronijus.github.io/calzero-packages";
+
+/// The program this process runs, as it was when it started: an update puts
+/// another one in its place, and the system then names the old one
+/// `… (deleted)` (Linux) or not at all.
+#[derive(Debug)]
+pub struct Running {
+    exe: Option<PathBuf>,
+    /// Which file it is, wherever it is moved to.
+    pub(crate) file: Option<FileId>,
+}
+
+/// A file, whatever its name: its device and number on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileId(u64, u64);
+
+impl From<Metadata> for FileId {
+    fn from(m: Metadata) -> Self {
+        FileId(m.dev(), m.ino())
+    }
+}
+
+impl FileId {
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        path.metadata().ok().map(Self::from)
+    }
+}
+
+impl Running {
+    /// Looked up once, the first time it is asked for: a calzero that may
+    /// be replaced while it runs asks as it starts.
+    pub fn this() -> &'static Self {
+        static THIS: OnceLock<Running> = OnceLock::new();
+        THIS.get_or_init(|| {
+            let exe = std::env::current_exe().and_then(|p| p.canonicalize()).ok();
+            let file = exe.as_deref().and_then(FileId::of);
+            Running { exe, file }
+        })
+    }
+}
 
 /// How this calzero is installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,12 +97,28 @@ impl Package {
 }
 
 impl Install {
-    /// This calzero's, from the running binary. Blocking (reads the
+    /// This calzero's, from where it was started; one that is not there
+    /// any more was removed, and is not put back. Blocking (reads the
     /// package databases).
     pub fn detect() -> Self {
-        match std::env::current_exe().and_then(|p| p.canonicalize()) {
-            Ok(exe) => Self::classify(&exe, &System),
-            Err(_) => Install::Other,
+        match &Running::this().exe {
+            Some(exe) if exe.is_file() => Self::classify(exe, &System),
+            _ => Install::Other,
+        }
+    }
+
+    /// Whether calzero replaces itself here, rather than the system's
+    /// package manager or the user.
+    pub fn updates_itself(&self) -> bool {
+        self.folder().is_some()
+    }
+
+    /// Where one that updates itself lays the new calzero out.
+    pub(crate) fn folder(&self) -> Option<&Path> {
+        match self {
+            Install::MacApp { bundle } => bundle.parent(),
+            Install::Tarball { prefix } => Some(prefix),
+            Install::Package(_) | Install::Other => None,
         }
     }
 
@@ -88,8 +146,12 @@ impl Install {
                 .and_then(Path::parent)
                 .and_then(Path::parent)
                 .filter(|b| b.extension().is_some_and(|e| e == "app"));
+            // The app itself too: one that another user installed can be
+            // neither moved aside nor removed.
+            let ours =
+                |b: &Path| b.parent().is_some_and(|dir| probe.writable(dir)) && probe.may_change(b);
             return match bundle {
-                Some(b) if b.parent().is_some_and(|dir| probe.writable(dir)) => Install::MacApp {
+                Some(b) if ours(b) => Install::MacApp {
                     bundle: b.to_owned(),
                 },
                 _ => Install::Other,
@@ -126,6 +188,9 @@ pub(crate) trait Probe {
     fn is_macos(&self) -> bool;
     /// Whether the user can create files in `dir`.
     fn writable(&self, dir: &Path) -> bool;
+    /// Whether the user has the right to change `dir`, asked without
+    /// touching it: a file made in an app would break its signature.
+    fn may_change(&self, dir: &Path) -> bool;
     /// The package that owns `exe`, if a package manager does.
     fn package_of(&self, exe: &Path) -> Option<Package>;
     /// Whether `dir` is a directory.
@@ -153,6 +218,10 @@ impl Probe for System {
             let _ = std::fs::remove_file(&probe);
         }
         made
+    }
+
+    fn may_change(&self, dir: &Path) -> bool {
+        rustix::fs::access(dir, rustix::fs::Access::WRITE_OK).is_ok()
     }
 
     fn is_dir(&self, dir: &Path) -> bool {

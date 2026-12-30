@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::install::{Probe, lists_repository, pacman_lists_repository, pacman_owner};
+use super::install::{FileId, Probe, lists_repository, pacman_lists_repository, pacman_owner};
 use super::verify::{Sums, trusted_comment};
 use super::*;
 
@@ -147,6 +147,9 @@ impl Probe for Fake {
     fn writable(&self, dir: &Path) -> bool {
         self.writable.iter().any(|w| w == dir)
     }
+    fn may_change(&self, dir: &Path) -> bool {
+        self.writable(dir)
+    }
     fn package_of(&self, _: &Path) -> Option<Package> {
         self.package
     }
@@ -198,12 +201,14 @@ fn an_install_is_told_by_where_calzero_is_and_who_owns_it() {
     };
     let exe = "/Applications/calzero.app/Contents/MacOS/calzero";
     assert_eq!(
-        at(exe, &mac(&["/Applications"])),
+        at(exe, &mac(&["/Applications", "/Applications/calzero.app"])),
         Install::MacApp {
             bundle: "/Applications/calzero.app".into()
         }
     );
     assert_eq!(at(exe, &mac(&[])), Install::Other);
+    // Put there by another user: it cannot be moved aside.
+    assert_eq!(at(exe, &mac(&["/Applications"])), Install::Other);
     assert_eq!(
         at("/usr/local/bin/calzero", &mac(&["/usr/local"])),
         Install::Other
@@ -314,4 +319,179 @@ fn a_tarball_update_replaces_each_file_whole_and_keeps_the_rest() {
         .collect();
     assert!(leftovers.is_empty());
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// A folder with `calzero.app` in it, whose program says it is `version`.
+fn app(dir: &Path, version: &str) -> PathBuf {
+    let program = dir.join("Contents/MacOS/calzero");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    script(&program, &format!("echo 'calzero {version} (test)'"));
+    dir.to_owned()
+}
+
+fn script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let text = path.with_extension("text");
+    std::fs::write(&text, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&text, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // By another process: were it open for writing here, a test that starts
+    // a program just then would keep Linux from running it.
+    let copied = std::process::Command::new("cp")
+        .arg(&text)
+        .arg(path)
+        .status();
+    assert!(copied.unwrap().success());
+    std::fs::remove_file(text).unwrap();
+}
+
+fn program(app: &Path) -> String {
+    std::fs::read_to_string(app.join("Contents/MacOS/calzero")).unwrap()
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).map(|d| d.flatten().collect::<Vec<_>>());
+    let mut names: Vec<_> = entries
+        .unwrap_or_default()
+        .iter()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn the_app_that_runs_stays_until_the_next_start_and_no_other() {
+    let root = temp("apps");
+    let old = root.join(".calzero-old");
+    let bundle = app(&root.join("calzero.app"), "1.0.0");
+    let running = FileId::of(&bundle.join("Contents/MacOS/calzero"));
+    let next = |version| app(&root.join(".calzero-update/calzero.app"), version);
+    super::apply::swap_app(&next("2.0.0"), &bundle, running).unwrap();
+    assert!(program(&bundle).contains("2.0.0"));
+    assert!(program(&old.join("1.app")).contains("1.0.0"));
+    // Another before any restart: nobody runs the one it replaces.
+    super::apply::swap_app(&next("3.0.0"), &bundle, running).unwrap();
+    assert!(program(&bundle).contains("3.0.0"));
+    assert_eq!(names(&old), ["1.app"]);
+    // `calzero --update` does not know which one the window runs.
+    super::apply::swap_app(&next("4.0.0"), &bundle, None).unwrap();
+    assert_eq!(names(&old), ["1.app", "2.app"]);
+    // A new app that is not there: nothing moved.
+    assert!(super::apply::swap_app(&root.join("missing.app"), &bundle, running).is_err());
+    assert!(program(&bundle).contains("4.0.0"));
+    assert_eq!(names(&old), ["1.app", "2.app"]);
+    // Cleared while the first still runs (an update in its first minute),
+    // then by the next one, with a download that was cut off.
+    super::apply::tidy_folder(&root, running).unwrap();
+    assert_eq!(names(&old), ["1.app"]);
+    next("half");
+    let now = FileId::of(&bundle.join("Contents/MacOS/calzero"));
+    super::apply::tidy_folder(&root, now).unwrap();
+    assert_eq!(names(&root), ["calzero.app"]);
+    super::apply::tidy_folder(&root, now).unwrap();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn one_calzero_updates_at_a_time_and_leaves_no_lock_behind() {
+    use super::apply::Lock;
+    let root = temp("lock");
+    let held = Lock::take(&root).unwrap();
+    assert_eq!(Lock::take(&root).unwrap_err(), Error::Busy);
+    drop(held);
+    assert!(names(&root).is_empty());
+    // One that died left its file: nobody holds it.
+    std::fs::write(root.join(".calzero-update.lock"), "").unwrap();
+    drop(Lock::take(&root).unwrap());
+    // Many at once: never two of them.
+    let inside = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| {
+                for _ in 0..200 {
+                    let Ok(_held) = Lock::take(&root) else {
+                        continue;
+                    };
+                    use std::sync::atomic::Ordering::SeqCst;
+                    assert_eq!(inside.fetch_add(1, SeqCst), 0);
+                    std::thread::yield_now();
+                    inside.fetch_sub(1, SeqCst);
+                }
+            });
+        }
+    });
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_newer_calzero_in_place_is_never_replaced_by_an_older_one() {
+    use super::apply::{InPlace, in_place};
+    let root = temp("in-place");
+    let bundle = app(&root.join("calzero.app"), "0.17.0");
+    let install = Install::MacApp {
+        bundle: bundle.clone(),
+    };
+    let there = Some(InPlace {
+        version: V17,
+        start: bundle.clone(),
+    });
+    assert_eq!(in_place(&install, V17), there);
+    assert_eq!(in_place(&install, Version(0, 16, 9)), there);
+    assert_eq!(in_place(&install, Version(0, 18, 0)), None);
+    // One that does not start is no reason to stay with it.
+    script(&bundle.join("Contents/MacOS/calzero"), "exit 1");
+    assert_eq!(in_place(&install, V17), None);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_tool_that_hangs_is_stopped() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+    let begun = Instant::now();
+    let slow = super::apply::output(
+        Command::new("/bin/sleep").arg("30"),
+        Duration::from_millis(100),
+    );
+    assert!(matches!(slow, Err(Error::Tool(why)) if why.contains("did not finish")));
+    assert!(begun.elapsed() < Duration::from_secs(10));
+    // More than a pipe holds, on both sides.
+    let both = "yes | head -c 300000; yes | head -c 300000 >&2";
+    let said = super::apply::output(
+        Command::new("/bin/sh").arg("-c").arg(both),
+        Duration::from_secs(30),
+    )
+    .unwrap();
+    assert_eq!((said.stdout.len(), said.stderr.len()), (300_000, 300_000));
+}
+
+#[test]
+fn a_look_is_due_a_day_after_the_last_answer_by_the_clock() {
+    let at = |s: &str| s.parse::<Timestamp>().unwrap();
+    let last = at("2026-12-29T10:00:00Z");
+    let mut pace = Pace::default();
+    assert!(pace.due(last));
+    pace.answered(last);
+    assert!(!pace.due(last));
+    assert!(!pace.due(at("2026-12-30T09:59:59Z")));
+    assert!(pace.due(at("2026-12-30T10:00:00Z")));
+    // Asleep for a week, or the clock was set back.
+    assert!(pace.due(at("2027-01-05T10:00:00Z")));
+    assert!(pace.due(at("2026-12-29T09:00:00Z")));
+}
+
+#[test]
+fn a_download_that_keeps_breaking_off_is_tried_less_and_less_often() {
+    let last = "2026-12-29T10:00:00Z".parse::<Timestamp>().unwrap();
+    let mut pace = Pace::default();
+    pace.answered(last);
+    let mut waits = Vec::new();
+    for _ in 0..7 {
+        pace.download_broke();
+        let due = |hours: &i64| pace.due(last + SignedDuration::from_hours(*hours));
+        waits.push((1..=48).find(due).unwrap());
+    }
+    assert_eq!(waits, [1, 2, 4, 8, 16, 24, 24]);
+    pace.settled();
+    assert!(!pace.due(last + SignedDuration::from_hours(23)));
 }

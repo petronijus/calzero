@@ -810,6 +810,8 @@ pub use control::{join, print_next};
 /// When a calzero already runs, its window comes forward instead and this
 /// one ends at once.
 pub fn run() -> i32 {
+    // Where it runs from, before an update can put another one there.
+    calzero::update::Running::this();
     // One calzero: the lock says whether another runs; then this one only
     // brings that one's window forward (it may still be starting).
     let _lock = match control::lock() {

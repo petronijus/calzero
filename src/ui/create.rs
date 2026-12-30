@@ -780,8 +780,7 @@ impl CalendarView {
     /// What quitting now would leave undone or half done (an update's
     /// restart waits for it too); `None` when nothing.
     pub(super) fn quit_waits(&self) -> Option<&'static str> {
-        if matches!(self.updates.state, super::update::State::Installing(_)) {
-            // Cut off between its renames, it could leave no calzero.
+        if self.updates.holds_quit() {
             return Some("An update is being installed");
         }
         let teams = self.pending.iter().any(|p| p.waits);

@@ -42,6 +42,7 @@ pub const KEY_AWAY_OFFER: &str = "away.offer";
 pub const KEY_AWAY_NEW: &str = "away.decline_new";
 pub const KEY_AWAY_EXISTING: &str = "away.decline_existing";
 pub const KEY_UPDATE_CHECK: &str = "update.check";
+pub const KEY_UPDATE_INSTALL: &str = "update.install";
 
 /// Which new meetings (events with guests) get a call by themselves:
 /// the one their calendar prefers.
@@ -453,6 +454,9 @@ pub struct Prefs {
     /// An official build asks GitHub once a day for a newer calzero
     /// (`calzero::update`).
     pub update_check: bool,
+    /// ... and installs it unasked, where calzero can replace itself; it
+    /// runs from the next start.
+    pub update_install: bool,
 }
 
 impl Default for Prefs {
@@ -488,6 +492,7 @@ impl Default for Prefs {
             away_new: true,
             away_existing: true,
             update_check: true,
+            update_install: true,
         }
     }
 }
@@ -559,6 +564,7 @@ impl Prefs {
             away_new: get(KEY_AWAY_NEW).as_deref() != Some("0"),
             away_existing: get(KEY_AWAY_EXISTING).as_deref() != Some("0"),
             update_check: get(KEY_UPDATE_CHECK).as_deref() != Some("0"),
+            update_install: get(KEY_UPDATE_INSTALL).as_deref() != Some("0"),
         }
     }
 
@@ -625,6 +631,11 @@ impl Prefs {
                 stored.away_existing,
             ),
             update_check: pick(now.update_check, before.update_check, stored.update_check),
+            update_install: pick(
+                now.update_install,
+                before.update_install,
+                stored.update_install,
+            ),
         }
     }
 
@@ -720,6 +731,10 @@ impl Prefs {
             (
                 KEY_UPDATE_CHECK,
                 if self.update_check { "1" } else { "0" }.to_owned(),
+            ),
+            (
+                KEY_UPDATE_INSTALL,
+                if self.update_install { "1" } else { "0" }.to_owned(),
             ),
         ]
     }

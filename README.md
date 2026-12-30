@@ -83,7 +83,7 @@ in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/PLAN.md`](docs/PLAN.md).
 | 🧩 **Omarchy bar** | the next meeting in the bar with join and RSVP (`calzero --next`) |
 | 📤 **Export** | selected events as an iCalendar file (`E X`); any event opens in Google Calendar (`O`) |
 | 🔑 **Your own clients** | for a Workspace that blocks calzero, Teams meetings or address suggestions: kept in the keyring (`calzero --import-clients`) |
-| ⬆️ **Updates** | a newer release offered under the toolbar; the macOS app and the tar.gz install it (`Ctrl+Shift+U`, signature checked) and restart into it when you say |
+| ⬆️ **Updates** | the macOS app and the tar.gz install a newer release by themselves (signature checked), for the next start; or offer it first (Settings), as the packages do |
 | ⚙️ **Settings** | region, week start, clock, date format, theme, the browser links open in, notifications, each calendar's defaults, conferencing (`Ctrl+,`); `/` searches them |
 
 **On the way:** push updates (new meetings within seconds instead of at the
@@ -163,13 +163,13 @@ is unverified: **Advanced › Go to calzero**.
 
 ### Updates
 
-calzero looks for a newer release once a day and offers it under the
-toolbar (Settings › About; `Ctrl+Shift+U` looks now). How it arrives
-depends on the package:
+calzero looks for a newer release once a day (`Ctrl+Shift+U` looks now).
+How it arrives depends on the package:
 
-- **macOS app, tar.gz in `~/.local`**: `Ctrl+Shift+U` downloads it, checks
-  its signature and checksum and installs it while you go on working;
-  `Ctrl+Shift+U` again restarts into it.
+- **macOS app, tar.gz in `~/.local`**: by itself. calzero downloads it,
+  checks its signature and checksum and puts it in place while you go on
+  working; it runs from the next start, or at once with `Ctrl+Shift+U`.
+  Settings › About › Install updates has it offered under the toolbar first.
 - **Debian / Ubuntu**: calzero's apt repository, added once; then it
   updates with the system:
 

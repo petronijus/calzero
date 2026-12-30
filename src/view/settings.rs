@@ -129,7 +129,7 @@ impl Section {
             ],
             Section::Accounts => &[Row::OpenAccounts, Row::OwnClients],
             Section::Shortcuts => &[Row::OpenShortcuts],
-            Section::About => &[Row::OpenAbout, Row::UpdateCheck],
+            Section::About => &[Row::OpenAbout, Row::UpdateCheck, Row::UpdateInstall],
         }
     }
 }
@@ -174,6 +174,7 @@ pub enum Row {
     OpenShortcuts,
     OpenAbout,
     UpdateCheck,
+    UpdateInstall,
 }
 
 /// What a change needs from the window besides storing the preferences.
@@ -191,6 +192,8 @@ pub enum Effect {
     HiddenDays,
     /// Declined events in or out: the events load again.
     Reload,
+    /// A newer calzero that was only offered may install itself now.
+    Updates,
     /// Opens another dialog.
     Open(Link),
     /// The browser links open in steps to the next installed one (or
@@ -249,6 +252,7 @@ impl Row {
             Row::OpenShortcuts => "Keyboard shortcuts",
             Row::OpenAbout => "Version and build",
             Row::UpdateCheck => "Updates",
+            Row::UpdateInstall => "Install updates",
         }
     }
 
@@ -350,10 +354,15 @@ impl Row {
             Row::UpdateCheck if !crate::update::enabled() => {
                 "Come with the checkout (built from source)".into()
             }
-            Row::UpdateCheck => on_off(
-                p.update_check,
-                "Looked for daily, offered under the toolbar",
-                "Not looked for",
+            Row::UpdateCheck => on_off(p.update_check, "Looked for daily", "Not looked for"),
+            // Where calzero cannot replace itself the window says who does.
+            Row::UpdateInstall if !crate::update::enabled() => {
+                "From the checkout (built from source)".into()
+            }
+            Row::UpdateInstall => on_off(
+                p.update_install,
+                "By themselves, for the next start",
+                "Offered under the toolbar first",
             ),
         }
     }
@@ -397,6 +406,7 @@ impl Row {
             Row::OpenShortcuts => "keys keyboard bindings hotkeys",
             Row::OpenAbout => "version build",
             Row::UpdateCheck => "update upgrade new version release check github",
+            Row::UpdateInstall => "automatic update upgrade new version silent background",
         }
     }
 
@@ -418,9 +428,12 @@ impl Row {
                  signing in. Mail goes to the system's mail app.",
             ),
             Row::MeetingAlert => Some("Only meetings with a video call get it."),
-            Row::UpdateCheck => Some(
-                "Asks GitHub once a day which calzero is newest. Ctrl+Shift+U looks now, \
-                 and installs one that is out.",
+            Row::UpdateCheck => {
+                Some("Asks GitHub once a day which calzero is newest. Ctrl+Shift+U looks now.")
+            }
+            Row::UpdateInstall => Some(
+                "A newer calzero is downloaded, its signature checked, and put in place while \
+                 this one runs on. Nothing restarts by itself.",
             ),
             Row::BarAhead => Some(
                 "Beside the calendar icon in the Omarchy bar; its panel lists the meetings \
@@ -594,6 +607,10 @@ impl Row {
             Row::UpdateCheck => {
                 p.update_check = !p.update_check;
                 Effect::Stored
+            }
+            Row::UpdateInstall => {
+                p.update_install = !p.update_install;
+                Effect::Updates
             }
         }
     }

@@ -7,6 +7,7 @@
 //! checked against the system trust store (rustls platform verifier), so a
 //! CA update from the distribution applies without a rebuild.
 
+use std::io::{Read, Write};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -120,29 +121,45 @@ pub(crate) fn download_blocking(url: &str, to: &std::path::Path) -> Result<u16, 
     if !(200..300).contains(&status) {
         return Ok(status);
     }
-    let mut file = std::fs::File::create(to).map_err(DownloadError::Io)?;
+    let mut file = std::fs::File::create(to).map_err(DownloadError::Disk)?;
     let mut body = response
         .body_mut()
         .with_config()
         .limit(MAX_DOWNLOAD_BYTES)
         .reader();
-    std::io::copy(&mut body, &mut file).map_err(DownloadError::Io)?;
-    file.sync_all().map_err(DownloadError::Io)?;
+    copy(&mut body, &mut file)?;
+    file.sync_all().map_err(DownloadError::Disk)?;
     Ok(status)
+}
+
+/// `std::io::copy` that says which side failed.
+fn copy(from: &mut impl Read, to: &mut impl Write) -> Result<(), DownloadError> {
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        match from.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(n) => to.write_all(&buffer[..n]).map_err(DownloadError::Disk)?,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(DownloadError::Broken(e)),
+        }
+    }
 }
 
 /// Why a download did not land.
 #[derive(Debug)]
 pub(crate) enum DownloadError {
     Http(ureq::Error),
-    Io(std::io::Error),
+    /// The connection broke part way.
+    Broken(std::io::Error),
+    /// The file could not be written here.
+    Disk(std::io::Error),
 }
 
 impl std::fmt::Display for DownloadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DownloadError::Http(e) => write!(f, "{e}"),
-            DownloadError::Io(e) => write!(f, "{e}"),
+            DownloadError::Broken(e) | DownloadError::Disk(e) => write!(f, "{e}"),
         }
     }
 }

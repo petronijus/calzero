@@ -10,6 +10,34 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+### Added
+
+- A newer calzero installs itself: the macOS app and the tar.gz download it,
+  check its signature and put it in place while you work, and it runs from the
+  next start. Nothing restarts by itself. Settings › About › Install updates
+  turns that off; calzero then offers it under the toolbar first, as before.
+  Packages stay the package manager's.
+- A release that comes out while an installed one waits for the restart takes
+  its place.
+
+### Changed
+
+- The daily look for a newer release goes by the clock: a machine that sleeps
+  most of the day no longer looks only every few days, and one that was offline
+  looks again within the hour.
+- On macOS the new app takes the old one's place in one step, so a power loss
+  or a logout at the wrong moment cannot leave none.
+
+### Fixed
+
+- On macOS the replaced app stays, hidden beside the new one, until calzero
+  starts again: one that was deleted while it ran could be refused its sign-ins
+  by the Keychain.
+- On Linux a calzero whose program was replaced while it ran (`calzero
+  --update` in a terminal, a package upgrade) still knows how it is installed.
+- An update that finds the disk full says so, rather than that GitHub is out of
+  reach.
+
 ## [0.22.0] - 2026-12-29
 
 ### Added

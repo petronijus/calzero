@@ -299,20 +299,34 @@ git tag `vX.Y.Z` and a `CHANGELOG.md` section. Write the notes under
 
 An official build (one carrying `CALZERO_UPDATE_PUBKEY`, from a known
 commit) asks GitHub for the latest release a minute after it starts and
-then daily (`src/update/`, `src/ui/update.rs`; Settings › About › Updates
-turns it off, `Ctrl+Shift+U` looks by hand). A newer one is offered under
-the toolbar; `Alt+U` puts that release off. What `Ctrl+Shift+U` then does
-depends on how calzero is installed (`update::Install`):
+then daily, by the clock (`src/update/`, `src/ui/update.rs`; Settings ›
+About › Updates turns it off, `Ctrl+Shift+U` looks by hand). Where calzero
+can replace itself it then installs a newer one unasked and unseen, and a
+bar under the toolbar says that the next start runs it; with Settings ›
+About › Install updates off, and after a download that failed, the bar
+offers it first. `Alt+U` puts a release off: that one does not install
+itself. A download that broke off is tried again an hour later, then two,
+four, up to a day; one that failed otherwise waits for "Try again" or the
+next release. How it comes depends on how calzero is installed
+(`update::Install`):
 
 - **macOS app** in a folder the user can write: the release's
   `SHA256SUMS` must carry a valid signature of the update key naming that
   release, and the `.dmg` must match it; the app out of it must be signed
   by the Developer ID team compiled in (`CALZERO_SIGN_TEAM`, from
   `CALZERO_NOTARY_TEAM_ID` in `macos-build.sh`), accepted by Gatekeeper
-  and say its version (`--version`). Only then is `calzero.app` swapped by
-  rename. The bar then offers the restart (`Ctrl+Shift+U` again), which
-  waits for what `Ctrl+Q` waits for; `Ctrl+Q` itself waits while an
-  update is being installed.
+  and say its version (`--version`). Only then does it change places with
+  `calzero.app`, in one step (`renameatx_np`), so at every moment there is
+  one. The replaced app stays in `.calzero-old` beside it until the
+  next start (`apply::tidy`): the Keychain checks the signature of a
+  running app in its files, and refuses one whose files are gone. The bar
+  then offers the restart (`Ctrl+Shift+U` again), which waits for what
+  `Ctrl+Q` waits for; `Ctrl+Q` itself waits while files are replaced, and
+  for a download only when the user asked for it. Everything is downloaded
+  and laid out in `.calzero-update` beside the install, by one calzero at a
+  time (`.calzero-update.lock`), and an older one is never put over a newer
+  one that `calzero --update` installed meanwhile. An app that another user
+  installed is not replaced: the bar links to the release.
 - **tar.gz** in a prefix the user can write (`~/.local/bin/calzero`): the
   same checks, then each file of its `usr/` is written beside its
   destination and renamed over it, `bin/calzero` last. The prefix must
