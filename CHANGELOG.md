@@ -10,6 +10,8 @@ packages were numbered by commit count (`r71.c4c63e9`); pacman takes
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-31
+
 ### Added
 
 - A newer calzero installs itself: the macOS app and the tar.gz download it,
