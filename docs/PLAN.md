@@ -201,6 +201,10 @@ in the private overlay (`private/research/`, see [`research/`](research/README.m
   text fields, no Services, no VoiceOver) and a whole frame laid out and
   painted for every scroll step. Linux keeps GPUI; the library stays the one
   core of both. Details: [phase 7](#phase-7--the-native-macos-app).
+- 2027-01-01 — Linux gets a native app too, and GPUI goes from the project:
+  GTK 4 and libadwaita around calzero's own GL canvas, on the same desk and
+  the same drawing records as the Mac. Details:
+  [phase 8](#phase-8--the-native-linux-app-gpui-out).
 
 ## Phase 0 — feasibility (next)
 
@@ -1027,6 +1031,62 @@ window, the toolbar and their glass.
 Left for later: the event card docked at the side; the GPUI window moved onto
 the desk, so that its own copy of that logic (`src/ui/`) goes; widgets,
 Shortcuts and Spotlight.
+
+## Phase 8 — the native Linux app, GPUI out
+
+Decided 2027-01-01, on the branch `native-linux` (on top of `native-macos`).
+Performance comes first; the app then looks and behaves as one of the desktop's.
+
+- **The window** is GTK 4 and libadwaita, in Rust: header bar, sidebar,
+  popovers, dialogs, text fields with input methods, AT-SPI for screen readers,
+  the system's light and dark, its fonts and accent colour. GTK 4.14 or newer
+  (Ubuntu 24.04, Debian 13, Fedora 40, Arch).
+- **One presentation layer.** What the Mac's bridge gives to Swift (the days,
+  blocks, cards, forms as plain records) is what the Linux window draws, called
+  from Rust directly. Neither app repeats logic; UniFFI is needed for Swift only.
+- **The canvas** (days and month) is calzero's own renderer in OpenGL, with the
+  Metal one's instances: rounded boxes and glyphs in days and minutes; a scroll
+  or a pan changes the camera alone, and nothing is drawn at rest.
+- **Its own layer.** The canvas is handed to the compositor as a surface of its
+  own, so that a scroll does not redraw the window around it. Whether GTK does
+  that well enough (`GtkGraphicsOffload`) or calzero keeps a Wayland subsurface
+  is measured on the desktop. On X11 it is a part of the window.
+
+The ways of drawing a week of 70 events, measured 2027-01-01 before the choice:
+GTK 4.18 in a container on a headless Wayland compositor, with a GL driver that
+drops the drawing, so this is the work of the processor alone (medians of three
+rounds in turns). It says nothing about a graphics card.
+
+| Way | Scrolling, CPU a frame | Laid out anew, CPU a frame |
+|---|---|---|
+| Own GL canvas in the window | 0.60 ms | 0.66 ms |
+| GTK's own render nodes, kept while scrolling | 0.77 ms | – |
+| GTK's own render nodes, made with every frame | 1.03 ms | 1.08 ms |
+
+Steps:
+
+- [x] The ways of drawing measured, the toolkit chosen (2027-01-01)
+- [ ] The bridge shared by both apps, UniFFI in it for Swift only
+- [ ] The canvas: the days and the month in GL, tests that read its pixels
+- [ ] The window: sidebar, header bar, keys, moving in time, zoom
+- [ ] Creating, editing, moving, the questions, undo, copy and paste
+- [ ] People, free/busy, out of office, zones, places, search, commands,
+  settings, accounts, invitations
+- [ ] Reminders and notifications, updates, the command line and what it
+  tells a running window
+- [ ] Measured against 0.23 on the Omarchy desktop: CPU and GPU a frame,
+  memory, start; no worse in any of them
+- [ ] GPUI out: `src/ui/`, `gpui-kit`, its examples, tests and system libraries
+- [ ] The packages with GTK, built and installed in containers
+- [ ] A trial with real accounts
+
+## Phase 9 — calzero in Blood
+
+After phase 8 is done: a copy of calzero in a repository of its own, written
+anew in Blood from top to bottom. The Rust calzero stays the app people use. The
+spike of 2026-12-31 is where it starts from: a fictional week, drawn and
+scrolled for 0.8–0.9 ms of CPU a frame on the MacBook (the native app
+0.9–1.3 ms with much more around it), and about twice the GPU time.
 
 ## Performance review (2026-11-18)
 
