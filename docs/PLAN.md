@@ -194,6 +194,14 @@ in the private overlay (`private/research/`, see [`research/`](research/README.m
   them, until a GPUI release has zed-industries/gpui#471
   (`style::ui_font` names the colour fonts already).
 
+- 2026-12-31 — macOS gets an app of its own, without GPUI: AppKit and
+  SwiftUI in the system's current design (Liquid Glass, macOS 26 and newer),
+  the days and the month drawn by calzero's own Metal renderer. One toolkit
+  for both systems meant a Linux window on a Mac (its own toolbar, menus,
+  text fields, no Services, no VoiceOver) and a whole frame laid out and
+  painted for every scroll step. Linux keeps GPUI; the library stays the one
+  core of both. Details: [phase 7](#phase-7--the-native-macos-app).
+
 ## Phase 0 — feasibility (next)
 
 The two things that can sink the project are checked before anything else.
@@ -915,6 +923,75 @@ only links to in Google (a calendar's default reminders) is edited here.
     timed event, confirm a Teams link is created and joinable, and that
     removing it clears the field. No guest is e-mailed (the
     location/description patch sends `sendUpdates=none`).
+
+## Phase 7 — the native macOS app
+
+The next version's macOS app is written for the Mac. Decided 2026-12-31; the
+code is on the branch `native-macos` until it is tried with real accounts:
+
+- **The core stays in Rust.** Sync, store, time, recurrence and the views'
+  logic are the library as before. New is `src/app/`, the *desk*: what a <!-- docs-check: ignore -->
+  window knows and does (the data, selection, changes and undo, the
+  question a change asks, the open event, drafts, people, out of office,
+  reminders, updates) without any toolkit, on an executor of its own.
+- **The bridge** (`macos/bridge`, UniFFI) gives the desk to Swift as plain
+  records and calls. A change says which parts to draw again; Swift pulls
+  those, once a frame.
+- **The window** (`macos/App`, Swift 6): `NSSplitViewController`, `NSToolbar`,
+  popovers, sheets, the menu bar, SwiftUI for the sidebar, cards and settings.
+  Swift holds the focus, the text being typed, scrolling and animation, and
+  nothing a write depends on.
+- **The renderer**: rounded boxes and glyphs as instances in the calendar's
+  own units (a day, a minute). Scrolling, a pan and the time only change the
+  camera; a scene is built again for new data, a size or another zoom.
+  Nothing is drawn at rest.
+- **macOS 26 and newer**, Apple silicon and Intel. An older macOS keeps
+  0.23: its updater tries the new app before it takes it.
+
+Steps:
+
+- [x] The desk and the bridge; the days and the month in Metal (2026-12-31)
+- [x] Creating, editing, moving, the questions, undo, copy and paste
+  (2026-12-31)
+- [x] Settings, accounts, search, commands, invitations, the menu bar's next
+  meeting, notifications, updates (2026-12-31; on the demo calendars)
+- [x] People, free/busy, out of office, time zones, places, the list of days,
+  export, illustrations, the command line (2026-12-31; on the demo calendars)
+- [x] Measured against the GPUI build on the same Mac: CPU a frame, memory,
+  start (2026-12-31, below)
+- [ ] The packaged app: signed, notarized, installed over 0.23 by its updater,
+  with the sign-ins and notifications of real accounts
+- [x] What VoiceOver and Full Keyboard Access find in the windows, read from
+  outside the app; the calendar list from the keyboard (2026-12-31)
+- [ ] An hour with VoiceOver itself on, by ear
+
+Measured 2026-12-31 on a MacBook (M3 Pro), release builds, the demo
+calendars, the two windows in turns, medians of three rounds. The Mac was
+busy with other work, which held GPUI near 30 frames a second; CPU a frame
+compares better than the frame rate does.
+
+| Scene | GPUI 0.23, CPU a frame | Native, CPU a frame | Frames a second |
+|---|---|---|---|
+| The week, laid out anew each frame | 1.83 ms | 1.70 ms | 30 → 84 |
+| Scrolling the hours | 2.30 ms | 1.12 ms | 30 → 105 |
+| A pan over the days | 2.08 ms | 1.11 ms | 30 → 98 |
+| The month | 1.96 ms | 1.05 ms | 30 → 79 |
+| A pan over months | 1.97 ms | 0.94 ms | 30 → 103 |
+
+With the week left alone the native window takes 10–11 ms of CPU a second,
+GPUI 70–74 ms. Memory is no better: 77 MB against 72 MB at rest, 201–218 MB
+against 194–208 MB while every frame is drawn. The difference at rest is what
+SwiftUI keeps of its views on the heap.
+
+The start is slower: 489 ms from the launch to the first frame with events,
+GPUI 343 ms (`tools/dev/start-time.py`, medians of 21 starts in turns). It was <!-- docs-check: ignore -->
+579 ms before the store was read and the Metal pipelines were made beside the
+window, and the sidebar after the first frame. What is left is AppKit's: the
+window, the toolbar and their glass.
+
+Left for later: the event card docked at the side; the GPUI window moved onto
+the desk, so that its own copy of that logic (`src/ui/`) goes; widgets,
+Shortcuts and Spotlight.
 
 ## Performance review (2026-11-18)
 
