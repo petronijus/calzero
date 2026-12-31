@@ -959,8 +959,11 @@ Steps:
   export, illustrations, the command line (2026-12-31; on the demo calendars)
 - [x] Measured against the GPUI build on the same Mac: CPU a frame, memory,
   start (2026-12-31, below)
-- [ ] The packaged app: signed, notarized, installed over 0.23 by its updater,
-  with the sign-ins and notifications of real accounts
+- [x] The packaged app: signed, notarized by Apple, and put over 0.23.0 by the
+  updater's own code of 0.23.0, in a folder of its own on the demo calendars,
+  from a local release (a trial, nothing published; 2026-12-31)
+- [ ] The packaged app with real accounts: the sign-ins it takes over from 0.23
+  in the Keychain, and its notifications
 - [x] What VoiceOver and Full Keyboard Access find in the windows, read from
   outside the app; the calendar list from the keyboard (2026-12-31)
 - [ ] An hour with VoiceOver itself on, by ear
