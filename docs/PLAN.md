@@ -978,13 +978,26 @@ compares better than the frame rate does.
 | The month | 1.96 ms | 1.05 ms | 30 → 79 |
 | A pan over months | 1.97 ms | 0.94 ms | 30 → 103 |
 
-With the week left alone the native window takes 10–11 ms of CPU a second,
-GPUI 70–74 ms. Memory is no better: 77 MB against 72 MB at rest, 201–218 MB
-against 194–208 MB while every frame is drawn. The difference at rest is what
-SwiftUI keeps of its views on the heap.
+Measured again the same day with the Mac less busy, so that both draw all 120
+frames a second (medians of five rounds in turns, from outside the apps):
+
+| Scene | GPUI 0.23, CPU a frame | Native, CPU a frame | GPU a frame |
+|---|---|---|---|
+| The week, laid out anew each frame | 1.29 ms | 1.32 ms | 0.95 → 0.90 ms |
+| Scrolling the hours | 1.28 ms | 0.91 ms | 0.96 → 0.65 ms |
+| A pan over the days | 1.28 ms | 0.92 ms | 0.94 → 0.87 ms |
+
+So the native window saves a good quarter of the CPU where only the camera
+moves, more on a busy Mac, and nothing where the week is laid out anew. Left
+alone neither takes anything worth naming: 0.2 and 0.3 ms of CPU a second.
+(70–74 ms for GPUI stood here before; it could not be measured again.) Memory
+is no better: 99 MB against 75 MB at rest, 213–221 MB against 207 MB while
+every frame is drawn. The difference at rest is what SwiftUI keeps of its views
+on the heap.
 
 The start is slower: 489 ms from the launch to the first frame with events,
-GPUI 343 ms (`tools/dev/start-time.py`, medians of 21 starts in turns). It was <!-- docs-check: ignore -->
+GPUI 343 ms, and 409 against 274 ms on the less busy Mac
+(`tools/dev/start-time.py`, medians of 21 and 11 starts in turns). It was <!-- docs-check: ignore -->
 579 ms before the store was read and the Metal pipelines were made beside the
 window, and the sidebar after the first frame. What is left is AppKit's: the
 window, the toolbar and their glass.
