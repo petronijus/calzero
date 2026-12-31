@@ -995,6 +995,25 @@ is no better: 99 MB against 75 MB at rest, 213–221 MB against 207 MB while
 every frame is drawn. The difference at rest is what SwiftUI keeps of its views
 on the heap.
 
+Later that day the same was measured with the Mac busy (load 20–100), and there
+the native window lost frames: often 60–80 a second where GPUI held 120. Its canvas
+had two frames to draw into and the main thread waited for the second. With a
+third one it holds 118–120 in every run. A drag, measured for the first time,
+cost 1.6–2.0 ms a frame: the Swift side UniFFI writes read its buffer slowly,
+the days' names were drawn again at each step, and a scroll had AppKit look for
+the pointer's view with every frame. Medians of five rounds in turns after that (load 23–51):
+
+| Scene | GPUI, CPU a frame | Native, CPU a frame | Frames a second |
+|---|---|---|---|
+| An event dragged, a step each frame | 1.41 ms | 1.15 ms | 119 → 120 |
+| The week, laid out anew each frame | 1.46 ms | 1.23 ms | 61 → 119 |
+| Scrolling the hours | 1.32 ms | 1.24 ms | 45 → 120 |
+| A pan over the days | 1.17 ms | 0.92 ms | 120 → 120 |
+
+GPUI fell to 30–60 frames in some of these runs, and held 120 in the ones
+before. The third frame costs memory while the window draws: 232–241 MB, GPUI
+208 MB.
+
 The start is slower: 489 ms from the launch to the first frame with events,
 GPUI 343 ms, and 409 against 274 ms on the less busy Mac
 (`tools/dev/start-time.py`, medians of 21 and 11 starts in turns). It was <!-- docs-check: ignore -->
