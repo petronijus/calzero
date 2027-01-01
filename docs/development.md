@@ -8,10 +8,11 @@ for humans and coding agents. The rules themselves are in `AGENTS.md`.
 | Machine | Lanes | Notes |
 |---|---|---|
 | Omarchy desktop (Arch, x86_64) | all (`just ci`) | the target and reference machine |
-| MacBook | `just check` | GPUI builds on macOS (Metal); the app targets Linux |
+| MacBook | `just check`, `just package-macos` | GPUI builds on macOS (Metal); the `.dmg` is [released](#releasing) too |
 
 There is deliberately no hosted CI: the recipes are the CI, and the
-pre-push hook runs the fast lane on every push.
+pre-push hook runs the docs review's check and the fast lane
+([hooks](#git-hooks-lefthook)).
 
 ## Toolchain
 
@@ -21,7 +22,7 @@ pre-push hook runs the fast lane on every push.
 | Vulkan loader, Wayland, xkbcommon, fontconfig, freetype, openssl | distro | GPUI's rendering, windowing, keyboard and fonts on Linux |
 | uv (`uvx ruff`) | current | formats and lints the Python dev tooling |
 | just, lefthook, gitleaks | current | task runner, git hooks, secret scan |
-| python3 | ≥ 3.9 | the Claude Code hooks and the docs check (standard library only) |
+| python3 | ≥ 3.9 | the Claude Code hooks, the docs check and the docs review (standard library only) |
 
 `just doctor` checks all of it and prints the fix for anything missing.
 
@@ -193,7 +194,7 @@ list commits and pushes pass, but nothing is packaged or published.
 | `just lint-docs` | `tools/dev/docs-check.py`: every `just` recipe, relative link, heading anchor, repo path in inline code and `@import` the docs name exists; AGENTS.md and CLAUDE.md within 200 lines. `tools/dev/readme-check.py`: every key the README's "Why calzero" list and "Features" and "Keys" tables name is in the keymap, and each "Features" row stays one short line | pre-commit hook, `just check` |
 | `just test` | `cargo test --locked`, including the headless UI tests (`src/ui/tests.rs`: GPUI's test platform, an in-memory store, no window on the desktop) | in `just check` |
 | `just build` | `cargo build --locked --release` | in `just ci` |
-| `just docs-review` | the docs-writer agent (`claude -p`, Markdown files only) on everything changed since its last review, then the docs check; the reviewed state goes to `.claude/docs-reviewed` | before a commit that is meant to be pushed; the pre-push hook refuses without it |
+| `just docs-review` | the docs-writer agent (`claude -p`, Markdown files only) on everything changed since its last review, then `tools/dev/docs-check.py`; the reviewed state goes to `.claude/docs-reviewed` | before a commit that is meant to be pushed; the pre-push hook refuses without it |
 | `just ci` | all of the checks above, not the review | before a commit that is meant to be pushed |
 | `just prune`, `just prune-release` | `tools/dev/prune-target.py`: removes from `target/debug` and `target/release` what the current build does not use, so one build is kept; cargo lists what that is, and everything stays while cargo works or the build is not up to date | by themselves after `just check` and `just ci` (`just package` does the same in `target/dist`); dependencies build with line tables only (`Cargo.toml`, `[profile.dev.package."*"]`) |
 

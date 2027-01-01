@@ -240,7 +240,9 @@ just run       # run the app
 ```
 
 `just` alone lists every recipe. There is no hosted CI: `just ci` is the
-CI, and the pre-push hook runs the fast lane.
+CI. The pre-push hook asks for a docs review of the pushed code
+(`just docs-review`, [hooks](docs/development.md#git-hooks-lefthook)) and
+runs the fast lane.
 
 | Doc | For |
 |---|---|
@@ -252,7 +254,8 @@ CI, and the pre-push hook runs the fast lane.
 The running version: `calzero --version`, or About (`Ctrl+Shift+I`).
 
 **Stack:** Rust 2024 · GPUI and gpui-component · SQLite · Google Calendar
-API v3 and People API · oo7 (Secret Service) · just · lefthook · gitleaks.
+API v3 and People API · oo7 (Secret Service; the Keychain on macOS) · just ·
+lefthook · gitleaks.
 
 ---
 
