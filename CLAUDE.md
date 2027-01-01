@@ -24,11 +24,20 @@ Project configuration lives in `.claude/` (committed). What it does for you:
 | `test-runner` | haiku / low | after code changes and before calling work done; read-only verdict |
 | `test-writer` | sonnet / high | when test-runner reports red, and to write tests; pass `model: "opus"` for a cross-module, racy or flaky failure |
 | `calendar-integrity-reviewer` | session / high | before committing anything that touches sync, the store, auth, event editing or input handling |
-| `docs-writer` | sonnet / medium | after a change to behaviour, commands, interfaces, the toolchain or the status |
+| `docs-writer` | sonnet / medium | never by hand for a finished change: `just docs-review` runs it and records the review |
 
 Each agent runs on the cheapest model that matches the session's result;
 the reviewer keeps the session model. Escalate one call with the Agent
 tool's `model` parameter rather than editing the frontmatter.
+
+## Docs
+
+When a change is finished and about to be committed for a push, run
+`just docs-review` in the background (minutes; it edits Markdown files only).
+Read what it changed, settle its `TO DO` lines yourself (it cannot write under
+`.claude/`), and commit all of it with `.claude/docs-reviewed`. The pre-push
+hook refuses the push otherwise, from any session or directory; it lets through
+only an autosync and a machine without `claude`.
 
 ## Committing
 

@@ -54,7 +54,7 @@ input for the design, not a spec to copy.
 |---|---|
 | `just setup` | check the toolchain, install git hooks, fetch dependencies |
 | `just check` | fast lane: formatting, clippy, docs check, unit tests |
-| `just ci` | full gate: `just check` plus an optimised build |
+| `just ci` | full gate: `just check` plus an optimised build; before a commit that will be pushed, `just docs-review` as well: the docs agent corrects the docs, and the pre-push hook refuses without it |
 | `just fmt` | format everything (`tools/dev/format.sh`) |
 | `just test` | unit tests only |
 | `just run` | run the app (debug build); accounts are added in the app (`A`) |
@@ -153,7 +153,7 @@ examples/      the demo store (fictional calendars for screenshots,
                `just demo`), spikes (week grid benchmark, keyring round trip, sign-in, sync, poll,
                writes, descriptions at Google, who a guest is in the People sources, how long the views'
                event loads take)
-tools/dev/     formatter, docs check, README check, commit-msg check, toolchain doctor,
+tools/dev/     formatter, docs check, docs review, README check, commit-msg check, toolchain doctor,
                import-clients.sh, private-words.py (what must not be public),
                macos-run.sh (cargo's runner on macOS: signs, then runs),
                prune-target.py (one build kept in target/, after checks),

@@ -42,6 +42,10 @@ lint-docs:
     tools/dev/docs-check.py
     tools/dev/readme-check.py
 
+# The docs agent goes through every change since its last review (the pre-push hook asks for it)
+docs-review:
+    tools/dev/docs-review.py run
+
 # Unit tests (library and binary)
 test:
     cargo test --locked

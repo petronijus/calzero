@@ -193,7 +193,8 @@ list commits and pushes pass, but nothing is packaged or published.
 | `just lint-docs` | `tools/dev/docs-check.py`: every `just` recipe, relative link, heading anchor, repo path in inline code and `@import` the docs name exists; AGENTS.md and CLAUDE.md within 200 lines. `tools/dev/readme-check.py`: every key the README's "Why calzero" list and "Features" and "Keys" tables name is in the keymap, and each "Features" row stays one short line | pre-commit hook, `just check` |
 | `just test` | `cargo test --locked`, including the headless UI tests (`src/ui/tests.rs`: GPUI's test platform, an in-memory store, no window on the desktop) | in `just check` |
 | `just build` | `cargo build --locked --release` | in `just ci` |
-| `just ci` | all of the above | before a commit that is meant to be pushed |
+| `just docs-review` | the docs-writer agent (`claude -p`, Markdown files only) on everything changed since its last review, then the docs check; the reviewed state goes to `.claude/docs-reviewed` | before a commit that is meant to be pushed; the pre-push hook refuses without it |
+| `just ci` | all of the checks above, not the review | before a commit that is meant to be pushed |
 | `just prune`, `just prune-release` | `tools/dev/prune-target.py`: removes from `target/debug` and `target/release` what the current build does not use, so one build is kept; cargo lists what that is, and everything stays while cargo works or the build is not up to date | by themselves after `just check` and `just ci` (`just package` does the same in `target/dist`); dependencies build with line tables only (`Cargo.toml`, `[profile.dev.package."*"]`) |
 
 What the tests cover: `src/layout.rs` — overlap clusters and their exact boundaries, lane assignment and reuse, expansion into free lanes, the minimum span (zero-length events, zoom-dependent block height), overflow at extreme times, exact right edges, and a seeded property test over 5,000 random days that no two overlapping events collide on screen.
@@ -382,7 +383,7 @@ the record; the record is `CHANGELOG.md` and `docs/PLAN.md`. It stays current li
 |---|---|
 | pre-commit | formats staged files and re-stages them; gitleaks scans the staged diff; the docs check |
 | commit-msg | Conventional Commits, subject ≤ 72 characters |
-| pre-push | `just check` |
+| pre-push | the docs review covers the pushed commit (`tools/dev/docs-review.py`; an autosync and a machine without `claude` pass with a note), then `just check` |
 
 Personal overrides go into `lefthook-local.yml` (gitignored).
 
@@ -403,6 +404,7 @@ Personal overrides go into `lefthook-local.yml` (gitignored).
 
 | Symptom | Cause / fix |
 |---|---|
+| The push is refused: "has not reviewed" | `just docs-review`, commit its changes and `.claude/docs-reviewed`, push again. Only when Claude cannot run: `tools/dev/docs-review.py by-hand "<reason>"` |
 | `docs-check` names a path or recipe that is right in context (another repo's file, a future file in a plan) | write the reference so it cannot be misread, or put `<!-- docs-check: ignore -->` on that line (above a code fence: the whole block); docs that record history go to `EXCLUDE` in `tools/dev/docs-check.py` |
 | `rust-toolchain.toml` seems ignored | Arch's `rust` package has no rustup; the file only matters on rustup machines. `just doctor` checks the minimum version |
 | macOS asks for the login password several times when calzero starts | the Keychain, once per token, for a program it does not know: choose "Always Allow". After every build again: the binary is not signed (`codesign -dr - target/debug/calzero`), see [macOS](#macos). |
